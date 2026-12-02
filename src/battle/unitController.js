@@ -76,15 +76,17 @@ export class UnitController {
     }
 
     // Tick statuses (Bleeding deals damage at start of turn)
+    let bleedDamage = 0;
     for (let i = this.statuses.length - 1; i >= 0; i--) {
       const st = this.statuses[i];
       if (st.type === StatusType.BLEEDING) {
-        this.takeDamage(st.magnitude || 1, true);
+        bleedDamage += this.takeDamage(st.magnitude || 1, true);
       }
       if (st.tick()) {
         this.statuses.splice(i, 1);
       }
     }
+    return bleedDamage;
   }
 
   computeNextATDelay() {

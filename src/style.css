@@ -56,13 +56,62 @@ body {
   touch-action: none;
 }
 
-/* --- World-Projected Unit Plates --- */
-.unit-plates {
+/* --- World-Projected Unit Plates & Floating Numbers --- */
+.unit-plates,
+.floating-numbers {
   position: absolute;
   inset: 0;
   pointer-events: none;
   overflow: hidden;
-  z-index: 5;
+  z-index: 6;
+}
+
+.float-num {
+  position: absolute;
+  font-family: var(--font-mono);
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.95);
+  white-space: nowrap;
+  animation: floatUpFade 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.float-num.damage {
+  color: #f87171;
+}
+
+.float-num.crit {
+  font-size: 1.12rem;
+  color: #facc15;
+}
+
+.float-num.miss {
+  font-size: 0.82rem;
+  color: #94a3b8;
+}
+
+.float-num.heal {
+  color: #34d399;
+}
+
+.float-num.shield {
+  color: #38bdf8;
+}
+
+@keyframes floatUpFade {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -80%) scale(0.85);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -120%) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -220%) scale(1);
+  }
 }
 
 .unit-plate {

@@ -6,7 +6,7 @@ export const Faction = Object.freeze({
 export const UNIT_BLUEPRINTS = Object.freeze({
   knight: {
     archetype: 'knight', name: 'Knight', faction: Faction.RADIANT, color: 0x3b82f6,
-    maxHp: 12, armor: 1, spd: 95, moveRange: 5, attackRange: 1, baseDamage: 5, aim: 85, crit: 15,
+    maxHp: 12, armor: 1, spd: 95, moveRange: 5, attackRange: 5, baseDamage: 5, aim: 85, crit: 15,
     skills: ['shield_bash', 'aegis_stance']
   },
   ranger: {

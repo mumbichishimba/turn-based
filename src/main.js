@@ -11,6 +11,7 @@ import { VfxManager } from './battle/vfxManager.js';
 // --- DOM Elements ---
 const canvas = document.getElementById('scene-canvas');
 const unitPlatesEl = document.getElementById('unit-plates');
+const floatingNumbersEl = document.getElementById('floating-numbers');
 const atBarEl = document.getElementById('hud-at-bar');
 const actionBarEl = document.getElementById('hud-action-bar');
 const unitCardEl = document.getElementById('hud-unit-card');
@@ -219,6 +220,23 @@ let cachedTargets = new Map();
 let hoveredCell = null;
 let latestHudPayload = null;
 
+function spawnFloatingNumber(worldPos, text, tone = 'damage') {
+  const proj = worldPos.clone();
+  proj.y += 1.65;
+  proj.project(camera);
+
+  const sx = (proj.x * 0.5 + 0.5) * window.innerWidth;
+  const sy = (-proj.y * 0.5 + 0.5) * window.innerHeight;
+
+  const el = document.createElement('span');
+  el.className = `float-num ${tone}`;
+  el.textContent = text;
+  el.style.left = `${sx.toFixed(1)}px`;
+  el.style.top = `${sy.toFixed(1)}px`;
+  floatingNumbersEl.appendChild(el);
+  setTimeout(() => el.remove(), 980);
+}
+
 const combatManager = new CombatManager(grid, enemyAI, scene, (payload) => {
   latestHudPayload = payload;
   if (payload.state === CombatState.PLAYER_INPUT && payload.activeUnit) {
@@ -229,7 +247,7 @@ const combatManager = new CombatManager(grid, enemyAI, scene, (payload) => {
   }
   refreshSpatialOverlays();
   renderHud(payload);
-}, vfx);
+}, vfx, spawnFloatingNumber);
 
 function focusCameraOnCell(cell) {
   const pos = grid.gridToWorld(cell.x, cell.y, 0);
@@ -664,6 +682,7 @@ function renderActionBar(unit, state) {
   const pinned = unit.hasStatus(StatusType.PINNED);
 
   const moveRng = unit.getEffectiveMoveRange();
+  const weakDmg = Math.max(1, Math.round(unit.data.baseDamage * 0.6));
   actionBarEl.innerHTML = `
     <button class="action-btn ${inputMode === 'move' ? 'is-active' : ''}" data-act="move" ${unit.ap < 1 ? 'disabled' : ''}>
       <span class="action-key">[1] MOVE</span>
@@ -672,8 +691,8 @@ function renderActionBar(unit, state) {
     </button>
     <button class="action-btn ${inputMode === 'attack' ? 'is-active' : ''}" data-act="attack" ${unit.ap < 1 ? 'disabled' : ''}>
       <span class="action-key">[2] ATTACK</span>
-      <span class="action-label">Attack</span>
-      <span class="action-meta">1 AP · Rng ${unit.data.attackRange}</span>
+      <span class="action-label">Aether Bolt</span>
+      <span class="action-meta">1 AP · ${weakDmg} DMG · Rng ${unit.data.attackRange}</span>
     </button>
     <button class="action-btn" data-act="overwatch" ${unit.ap < 1 || pinned ? 'disabled' : ''}>
       <span class="action-key">[3] GUARD</span>

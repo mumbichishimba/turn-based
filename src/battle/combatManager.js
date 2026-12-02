@@ -19,12 +19,13 @@ export const CombatState = Object.freeze({
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class CombatManager {
-  constructor(grid, enemyAI, scene, onHudUpdate, vfx = null) {
+  constructor(grid, enemyAI, scene, onHudUpdate, vfx = null, onFloatText = null) {
     this.grid = grid;
     this.enemyAI = enemyAI;
     this.scene = scene;
     this.onHudUpdate = onHudUpdate;
     this.vfx = vfx;
+    this.onFloatText = onFloatText;
 
     this.state = CombatState.BATTLE_START;
     this.units = [];
@@ -98,7 +99,9 @@ export class CombatManager {
       }
       this._log(`Telegraphed Rift detonates! (${hits.length} hit${hits.length === 1 ? '' : 's'})`, 'rift');
       for (const hit of hits) {
+        const pos = hit.unit.mesh.position.clone();
         const dealt = hit.unit.takeDamage(hit.damage, false);
+        this._emitFloat(pos, `-${dealt}`, 'crit');
         this._log(`${hit.unit.data.name} takes ${dealt} Rift DMG!`, 'enemy');
       }
       this._notifyHud();
@@ -112,7 +115,10 @@ export class CombatManager {
     this.activeUnit = next.ref;
     this.activeUnit.setActiveHighlight(true);
     this.state = CombatState.UNIT_TURN_START;
-    this.activeUnit.onTurnStart();
+    const bleedDmg = this.activeUnit.onTurnStart();
+    if (bleedDmg > 0) {
+      this._emitFloat(this.activeUnit.mesh.position.clone(), `-${bleedDmg} BLEED`, 'damage');
+    }
     this.grid.tickBulwarksForOwner(this.activeUnit.id);
 
     if (this.activeUnit.isDead()) {
@@ -174,7 +180,11 @@ export class CombatManager {
       await this._executeMove(unit, action.path, false, false, action.apCost ?? 1);
     } else if (action.type === 'basic_attack') {
       unit.spendAp(1, 8);
-      await this._resolveAttack(unit, action.targetUnit, { damageMult: 1.0 });
+      const isRadiant = unit.data.faction === Faction.RADIANT;
+      await this._resolveAttack(unit, action.targetUnit, {
+        damageMult: isRadiant ? 0.6 : 1.0,
+        isProjectile: isRadiant || unit.data.attackRange > 1
+      });
     } else if (action.type === 'overwatch') {
       if (!unit.hasStatus(StatusType.PINNED)) {
         unit.isOverwatching = true;
@@ -265,7 +275,9 @@ export class CombatManager {
             const dir = { x: targetUnit.gridPos.x - unit.gridPos.x, y: targetUnit.gridPos.y - unit.gridPos.y };
             const kb = this.grid.resolveKnockback(targetUnit.gridPos, dir);
             if (kb.hitObstacle) {
+              const pos = targetUnit.mesh.position.clone();
               const slamDmg = targetUnit.takeDamage(skill.flatAmount || 2, true);
+              this._emitFloat(pos, `-${slamDmg} SLAM`, 'crit');
               this._log(`Wall slam! ${targetUnit.data.name} takes +${slamDmg} DMG.`, 'player');
             } else {
               targetUnit.gridPos = kb.newCell;
@@ -306,6 +318,7 @@ export class CombatManager {
         if (targetUnit) {
           targetUnit.heal(skill.flatAmount);
           targetUnit.addStatus(skill.applyStatus, skill.statusDuration, skill.statusMagnitude, unit);
+          this._emitFloat(targetUnit.mesh.position.clone(), `+${skill.flatAmount} HP`, 'heal');
           if (this.vfx) {
             this.vfx.spawnShockwave(this.grid.gridToWorld(targetUnit.gridPos.x, targetUnit.gridPos.y, 0), 0x10b981, 1.4, 0.4);
           }
@@ -316,6 +329,7 @@ export class CombatManager {
       case EffectType.SHIELD:
         if (targetUnit) {
           targetUnit.addShield(skill.flatAmount);
+          this._emitFloat(targetUnit.mesh.position.clone(), `+${skill.flatAmount} SHD`, 'shield');
           if (this.vfx) {
             this.vfx.spawnShockwave(this.grid.gridToWorld(targetUnit.gridPos.x, targetUnit.gridPos.y, 0), 0xd946ef, 1.4, 0.4);
           }
@@ -334,6 +348,7 @@ export class CombatManager {
           }
           unit.suppressingTarget = targetUnit;
           targetUnit.addStatus(StatusType.SUPPRESSED, skill.statusDuration, 0, unit);
+          this._emitFloat(targetUnit.mesh.position.clone(), 'SUPPRESSED', 'miss');
         }
         break;
 
@@ -343,6 +358,7 @@ export class CombatManager {
             await this.vfx.spawnProjectile(unit.mesh.position.clone(), targetUnit.mesh.position.clone(), 0xd946ef, 48);
           }
           targetUnit.addStatus(skill.applyStatus, skill.statusDuration, 0, unit);
+          this._emitFloat(targetUnit.mesh.position.clone(), 'MARKED', 'crit');
         }
         break;
 
@@ -363,7 +379,7 @@ export class CombatManager {
     if (this.vfx && attacker !== defender && !mod.skipProjectile) {
       const boltColor = attacker.data.faction === Faction.RADIANT ? 0x38bdf8 : 0xe879f9;
       const dist = Math.abs(attacker.gridPos.x - defender.gridPos.x) + Math.abs(attacker.gridPos.y - defender.gridPos.y);
-      if (dist > 1) {
+      if (dist > 1 || mod.isProjectile) {
         await this.vfx.spawnProjectile(attacker.mesh.position.clone(), defender.mesh.position.clone(), boltColor, 46);
       } else {
         this.vfx.spawnShockwave(this.grid.gridToWorld(defender.gridPos.x, defender.gridPos.y, 0), boltColor, 1.0, 0.25);
@@ -377,7 +393,9 @@ export class CombatManager {
     if (defender.hasStatus(StatusType.MARKED)) hitChance += 15;
     hitChance = Math.max(5, Math.min(100, hitChance));
 
+    const defPos = defender.mesh.position.clone();
     if (Math.random() * 100 > hitChance) {
+      this._emitFloat(defPos, 'MISS', 'miss');
       this._log(`${attacker.data.name} misses ${defender.data.name} (${hitChance}%).`, 'system');
       return false;
     }
@@ -385,7 +403,7 @@ export class CombatManager {
     let critChance = attacker.data.crit + (flanked ? 25 : 0);
     const isCrit = Math.random() * 100 <= critChance;
 
-    let dmg = Math.round(attacker.data.baseDamage * (mod.damageMult ?? 1.0));
+    let dmg = Math.max(1, Math.round(attacker.data.baseDamage * (mod.damageMult ?? 1.0)));
     if (isCrit) {
       let critMult = 1.5;
       if (mod.bonusCritDamagePct && (flanked || defender.hasStatus(mod.bonusVsStatus))) {
@@ -396,6 +414,7 @@ export class CombatManager {
 
     if (mod.armorShred) defender.shredArmor(mod.armorShred);
     const dealt = defender.takeDamage(dmg, false);
+    this._emitFloat(defPos, isCrit ? `-${dealt} CRIT!` : `-${dealt}`, isCrit ? 'crit' : 'damage');
     this._log(
       `${attacker.data.name} hits ${defender.data.name} for ${dealt} DMG${isCrit ? ' (CRIT!)' : ''}.`,
       attacker.data.faction === Faction.RADIANT ? 'player' : 'enemy'
@@ -409,7 +428,9 @@ export class CombatManager {
     const dist = Math.abs(attacker.gridPos.x - defender.gridPos.x) + Math.abs(attacker.gridPos.y - defender.gridPos.y);
     if (!defender.isDead() && dist === 1 && defender.hasStatus(StatusType.AEGIS_STANCE)) {
       defender.removeStatus(StatusType.AEGIS_STANCE);
+      const atkPos = attacker.mesh.position.clone();
       const counterDmg = attacker.takeDamage(defender.data.baseDamage, false);
+      this._emitFloat(atkPos, `-${counterDmg} COUNTER`, 'crit');
       this._log(`${defender.data.name} auto-counters ${attacker.data.name} for ${counterDmg} DMG!`, 'player');
     }
     return true;
@@ -452,6 +473,12 @@ export class CombatManager {
       return true;
     }
     return false;
+  }
+
+  _emitFloat(worldPos, text, tone = 'damage') {
+    if (this.onFloatText) {
+      this.onFloatText(worldPos, text, tone);
+    }
   }
 
   _log(text, tone = 'system') {
