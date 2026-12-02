@@ -11,11 +11,14 @@ import { calculateAttackPreview } from './battle/damageCalculator.js';
 import { SceneController } from './scene/sceneController.js';
 import { BattleHUD } from './ui/battleHud.js';
 import { DebugPanel } from './ui/debugPanel.js';
+import { FreeRoamController } from './roam/freeRoamController.js';
+import { PatrolManager } from './roam/patrolManager.js';
 import { getSessionConfig } from './utils/rng.js';
 
 const session = getSessionConfig();
 const canvas = document.getElementById('scene-canvas');
 
+let gameMode = 'FREE_ROAM'; // 'FREE_ROAM' | 'TRANSITION_TO_COMBAT' | 'TURN_BASED_COMBAT'
 let inputMode = 'move';
 let stagedAction = null;
 let latestPayload = null;
@@ -37,12 +40,16 @@ const hud = new BattleHUD({
 hud.setSeed(session.seed);
 
 const enemyAI = new EnemyAI();
+const patrolMgr = new PatrolManager(sceneCtrl.grid, sceneCtrl.scene);
+const freeRoam = new FreeRoamController(sceneCtrl.grid, [], sceneCtrl, sceneCtrl.vfx, triggerCombatFromRoam);
+
 const combatManager = new CombatManager(
   sceneCtrl.grid,
   enemyAI,
   sceneCtrl.scene,
   (payload) => {
     latestPayload = payload;
+    if (gameMode !== 'TURN_BASED_COMBAT') return;
     if (payload.state === CombatState.PLAYER_INPUT && payload.activeUnit) {
       if (!stagedAction) inputMode = 'move';
       hud.setInputMode(inputMode);
@@ -60,7 +67,8 @@ const combatManager = new CombatManager(
   {
     rng: session.rng,
     onShake: (intensity, ms) => sceneCtrl.shake(intensity, ms),
-    onFocusCell: (cell) => sceneCtrl.focusOnCell(cell)
+    onFocusCell: (cell) => sceneCtrl.focusOnCell(cell),
+    onEncounterCleared: () => enterFreeRoamMode()
   }
 );
 
@@ -69,21 +77,53 @@ const debugPanel = new DebugPanel(
   () => ({ room: hud.selectedRoom, options: hud.getMissionOptions() }),
   () => {
     cancelStagedAction();
-    sceneCtrl.refreshSpatialOverlays(
-      combatManager.activeUnit,
-      inputMode,
-      combatManager.units,
-      combatManager.state === CombatState.PLAYER_INPUT
-    );
-  }
+    if (gameMode === 'TURN_BASED_COMBAT') {
+      sceneCtrl.refreshSpatialOverlays(
+        combatManager.activeUnit,
+        inputMode,
+        combatManager.units,
+        combatManager.state === CombatState.PLAYER_INPUT
+      );
+    }
+  },
+  (wave) => restartBattle(hud.selectedRoom, hud.getMissionOptions(), wave)
 );
 if (session.debug) debugPanel.show();
+
+function enterFreeRoamMode() {
+  gameMode = 'FREE_ROAM';
+  sceneCtrl.panKeysEnabled = false;
+  sceneCtrl.clearOverlays();
+  patrolMgr.setVisible(true);
+  freeRoam.enterFreeRoam();
+  hud.renderFreeRoam(freeRoam.leader, combatManager.wave, combatManager.maxWaves, () => {
+    freeRoam.attemptFieldStrike(patrolMgr.pods);
+  });
+}
+
+async function triggerCombatFromRoam(encounter) {
+  if (gameMode !== 'FREE_ROAM') return;
+  gameMode = 'TRANSITION_TO_COMBAT';
+  freeRoam.exitFreeRoam();
+  encounter.pod.inCombat = true;
+  patrolMgr.setVisible(false);
+  sceneCtrl.panKeysEnabled = true;
+
+  hud.showEncounterBanner(encounter.opening);
+  await new Promise((r) => setTimeout(r, 250));
+
+  gameMode = 'TURN_BASED_COMBAT';
+  await combatManager.beginRoamEncounter(encounter);
+}
 
 function restartBattle(room, opts, wave = 1) {
   stagedAction = null;
   hud.setStagedAction(null);
   sceneCtrl.clearOverlays();
-  combatManager.startBattle(room, opts, wave);
+  const { playerUnits, pods } = combatManager.setupRoamArena(room, opts, wave);
+  freeRoam.setUnits(playerUnits);
+  patrolMgr.initPods(pods);
+  enterFreeRoamMode();
 }
 
 function handleActionButton(act) {
@@ -214,6 +254,23 @@ function buildCandidateAction(cell) {
 }
 
 function handleTileClick(cell) {
+  if (gameMode === 'FREE_ROAM') {
+    // Check if clicking near a patrolling enemy to Field Strike
+    for (const pod of patrolMgr.pods) {
+      if (pod.defeated) continue;
+      for (const enemy of pod.units) {
+        if (enemy.isDead()) continue;
+        const ec = sceneCtrl.grid.worldToGrid(enemy.mesh.position);
+        if (ec.x === cell.x && ec.y === cell.y) {
+          if (freeRoam.attemptFieldStrike(patrolMgr.pods, enemy)) return;
+        }
+      }
+    }
+    freeRoam.setClickDestination(cell);
+    return;
+  }
+
+  if (gameMode !== 'TURN_BASED_COMBAT') return;
   const unit = combatManager.activeUnit;
   if (!unit || unit.data.faction !== Faction.RADIANT || combatManager.state !== CombatState.PLAYER_INPUT || combatManager.isBusy) return;
 
@@ -316,12 +373,30 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'F9') {
     e.preventDefault();
     debugPanel.toggle();
-  } else if (e.key === 'Escape') {
+    return;
+  }
+  if (k === 'q') { sceneCtrl.snapRotate(-1); return; }
+  if (k === 'e') { sceneCtrl.snapRotate(1); return; }
+
+  if (gameMode === 'FREE_ROAM') {
+    if (e.key >= '1' && e.key <= '4') {
+      freeRoam.setLeader(Number(e.key) - 1);
+      hud.renderFreeRoam(freeRoam.leader, combatManager.wave, combatManager.maxWaves, () => {
+        freeRoam.attemptFieldStrike(patrolMgr.pods);
+      });
+    } else if (e.key === ' ' || k === 'f') {
+      e.preventDefault();
+      freeRoam.attemptFieldStrike(patrolMgr.pods);
+    }
+    return;
+  }
+
+  if (gameMode !== 'TURN_BASED_COMBAT') return;
+
+  if (e.key === 'Escape') {
     if (stagedAction) cancelStagedAction();
     else selectMode('move');
-  } else if (k === 'q') sceneCtrl.snapRotate(-1);
-  else if (k === 'e') sceneCtrl.snapRotate(1);
-  else if (e.key === '1') selectMode('move');
+  } else if (e.key === '1') selectMode('move');
   else if (e.key === '2') selectMode('projectile');
   else if (e.key === '3') selectMode('melee');
   else if (e.key === '4') triggerOverwatch();
@@ -338,12 +413,23 @@ window.addEventListener('keyup', (e) => sceneCtrl.keysPressed.delete(e.key.toLow
 const timer = new THREE.Timer();
 timer.connect(document);
 
-combatManager.startBattle(hud.selectedRoom, hud.getMissionOptions(), 1);
+restartBattle(hud.selectedRoom, hud.getMissionOptions(), 1);
 
 sceneCtrl.renderer.setAnimationLoop((timestamp) => {
   timer.update(timestamp);
   const delta = Math.min(timer.getDelta(), 0.1);
   const elapsed = timer.getElapsed();
+
+  if (gameMode === 'FREE_ROAM') {
+    freeRoam.update(delta, sceneCtrl.keysPressed);
+    patrolMgr.update(delta, freeRoam.leader, freeRoam.leaderFacing, triggerCombatFromRoam);
+  }
+
   sceneCtrl.update(delta, elapsed);
-  hud.updateUnitPlates(combatManager.units, sceneCtrl.grid, (p) => sceneCtrl.projectToScreen(p));
+  hud.updateUnitPlates(
+    combatManager.units,
+    sceneCtrl.grid,
+    (p) => sceneCtrl.projectToScreen(p),
+    gameMode === 'FREE_ROAM' ? patrolMgr.pods : null
+  );
 });

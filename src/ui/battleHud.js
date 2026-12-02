@@ -115,6 +115,38 @@ export class BattleHUD {
     setTimeout(() => el.remove(), 980 / TimeScale.speed);
   }
 
+  renderFreeRoam(leader, wave = 1, maxWaves = 3, onFieldStrike = null) {
+    this.atBarEl.innerHTML = `<div class="at-header">FREE ROAM · Wave ${wave}/${maxWaves}</div>`;
+    this.renderUnitCard(leader);
+    this.actionBarEl.innerHTML = `
+      <div class="confirm-summary">
+        <span class="action-key">EXPLORATION</span>
+        <span class="action-label">WASD / Click Floor · 1–4 Swap Leader</span>
+        <span class="action-meta">Leader: ${leader?.data?.name || 'Knight'}</span>
+      </div>
+      <button id="btn-field-strike" class="action-btn is-primary" type="button">
+        <span class="action-key">[SPC / F]</span>
+        <span class="action-label">Field Strike</span>
+      </button>
+    `;
+    document.getElementById('btn-field-strike')?.addEventListener('click', () => onFieldStrike?.());
+  }
+
+  showEncounterBanner(opening) {
+    const label =
+      opening === 'PREEMPTIVE'
+        ? 'PREEMPTIVE STRIKE!'
+        : opening === 'AMBUSH'
+        ? 'AMBUSH!'
+        : 'ENCOUNTER!';
+    const cls = opening === 'PREEMPTIVE' ? 'preemptive' : opening === 'AMBUSH' ? 'ambush' : 'standard';
+    const banner = document.createElement('div');
+    banner.className = `encounter-banner ${cls}`;
+    banner.textContent = label;
+    document.getElementById('app')?.appendChild(banner);
+    setTimeout(() => banner.remove(), 900);
+  }
+
   render(payload) {
     this.latestPayload = payload;
     this.renderATBar(payload.turnOrder || [], payload.wave || 1, payload.maxWaves || 3);
@@ -308,11 +340,11 @@ export class BattleHUD {
       .join('');
   }
 
-  updateUnitPlates(units, grid, projectFn) {
+  updateUnitPlates(units, grid, projectFn, patrolPods = null) {
     let html = '';
     for (const u of units) {
       if (u.isDead()) continue;
-      if (u.data.faction === Faction.MAGITECH_AI && !grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
+      if (!patrolPods && u.data.faction === Faction.MAGITECH_AI && !grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
       const pos = u.mesh.position.clone();
       pos.y += 1.45;
       const screen = projectFn(pos);
@@ -323,6 +355,12 @@ export class BattleHUD {
       if (u.isOverwatching) tags.push('<span class="plate-tag overwatch">OW</span>');
       for (const st of u.statuses) {
         tags.push(`<span class="plate-tag debuff">${st.type.slice(0, 4)}</span>`);
+      }
+
+      if (patrolPods && u.data.faction === Faction.MAGITECH_AI) {
+        const pod = patrolPods.find((p) => p.units[0] === u);
+        if (pod && pod.state === 'SUSPICIOUS') tags.push('<span class="plate-tag alert-q">?</span>');
+        else if (pod && pod.state === 'ALERT') tags.push('<span class="plate-tag alert-ex">!</span>');
       }
 
       html += `

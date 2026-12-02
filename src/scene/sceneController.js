@@ -100,6 +100,7 @@ export class SceneController {
     this.lastPointerClient = { x: 0, y: 0 };
     this.hoveredCell = null;
     this.keysPressed = new Set();
+    this.panKeysEnabled = true;
 
     this.isPanning = false;
     this.isRotating = false;
@@ -474,13 +475,15 @@ export class SceneController {
   }
 
   update(delta, elapsed) {
-    const panSpeed = 18 * delta;
-    const right = new THREE.Vector3(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
-    const forward = new THREE.Vector3(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
-    if (this.keysPressed.has('w') || this.keysPressed.has('arrowup')) this.desiredTarget.addScaledVector(forward, panSpeed);
-    if (this.keysPressed.has('s') || this.keysPressed.has('arrowdown')) this.desiredTarget.addScaledVector(forward, -panSpeed);
-    if (this.keysPressed.has('a') || this.keysPressed.has('arrowleft')) this.desiredTarget.addScaledVector(right, -panSpeed);
-    if (this.keysPressed.has('d') || this.keysPressed.has('arrowright')) this.desiredTarget.addScaledVector(right, panSpeed);
+    if (this.panKeysEnabled) {
+      const panSpeed = 18 * delta;
+      const right = new THREE.Vector3(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
+      const forward = new THREE.Vector3(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
+      if (this.keysPressed.has('w') || this.keysPressed.has('arrowup')) this.desiredTarget.addScaledVector(forward, panSpeed);
+      if (this.keysPressed.has('s') || this.keysPressed.has('arrowdown')) this.desiredTarget.addScaledVector(forward, -panSpeed);
+      if (this.keysPressed.has('a') || this.keysPressed.has('arrowleft')) this.desiredTarget.addScaledVector(right, -panSpeed);
+      if (this.keysPressed.has('d') || this.keysPressed.has('arrowright')) this.desiredTarget.addScaledVector(right, panSpeed);
+    }
 
     const maxX = this.grid.width * this.grid.tileSize;
     const maxZ = this.grid.height * this.grid.tileSize;

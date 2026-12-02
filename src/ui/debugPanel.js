@@ -1,10 +1,11 @@
 import { Faction } from '../data/units.js';
 
 export class DebugPanel {
-  constructor(combatManager, getRoomAndOptions, onRefresh) {
+  constructor(combatManager, getRoomAndOptions, onRefresh, onJumpWave = null) {
     this.combatManager = combatManager;
     this.getRoomAndOptions = getRoomAndOptions;
     this.onRefresh = onRefresh;
+    this.onJumpWave = onJumpWave;
     this.el = document.getElementById('hud-debug-panel');
 
     this._render();
@@ -41,8 +42,12 @@ export class DebugPanel {
     this.el.querySelectorAll('.dbg-wave').forEach((btn) => {
       btn.addEventListener('click', () => {
         const wave = Number(btn.dataset.wave);
-        const { room, options } = this.getRoomAndOptions();
-        this.combatManager.startBattle(room, options, wave);
+        if (this.onJumpWave) {
+          this.onJumpWave(wave);
+        } else {
+          const { room, options } = this.getRoomAndOptions();
+          this.combatManager.startBattle(room, options, wave);
+        }
         this.onRefresh?.();
       });
     });

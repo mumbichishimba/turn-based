@@ -33,6 +33,7 @@ export class CombatManager {
     this.rng = opts.rng || Math.random;
     this.onShake = opts.onShake || null;
     this.onFocusCell = opts.onFocusCell || null;
+    this.onEncounterCleared = opts.onEncounterCleared || null;
 
     this.state = CombatState.BATTLE_START;
     this.isBusy = false;
@@ -49,6 +50,170 @@ export class CombatManager {
     this.missionOptions = {};
     this.wave = 1;
     this.maxWaves = 3;
+  }
+
+  setupRoamArena(roomType = this.roomType, options = this.missionOptions, wave = 1) {
+    this.roomType = roomType;
+    this.missionOptions = options || {};
+    this.wave = wave;
+    this.isBusy = false;
+
+    for (const u of this.units) u.dispose();
+
+    this.state = CombatState.BATTLE_START;
+    this.activeUnit = null;
+    this.pendingSkill = null;
+    this._riftCounter = 0;
+    this._turnCounter = 0;
+    this.logs = [];
+    this.pods = [];
+    this.units = [];
+    this.timeline = [];
+
+    const { playerSpawns, enemySpawns } = BSPGenerator.generateArena(this.grid, 24, 24, roomType, this.rng);
+    const playerRoster = ['knight', 'ranger', 'stormcaller', 'lithomancer'];
+
+    let podBlueprints;
+    if (this.missionOptions.enemySquad === 'vanguard') {
+      podBlueprints = [['striker_shell', 'aether_fusilier'], ['striker_shell', 'archon_vessel']];
+    } else if (this.missionOptions.enemySquad === 'siege') {
+      podBlueprints = [['striker_shell', 'aether_fusilier'], ['aether_fusilier', 'archon_vessel']];
+    } else if (wave === 1) {
+      podBlueprints = [['striker_shell', 'aether_fusilier', 'archon_vessel']];
+    } else if (wave === 2) {
+      podBlueprints = [['striker_shell', 'aether_fusilier'], ['striker_shell', 'archon_vessel']];
+    } else {
+      podBlueprints = [['striker_shell', 'aether_fusilier', 'archon_vessel'], ['striker_shell', 'aether_fusilier']];
+    }
+
+    const playerUnits = [];
+    playerRoster.forEach((key, idx) => {
+      const u = new UnitController(`p_${idx}`, UNIT_BLUEPRINTS[key], playerSpawns[idx], this.grid, this.scene);
+      if (this.missionOptions.acceleratedAT) {
+        u.spd = Math.round(u.spd * 1.2);
+        u.at = Math.round(1000 / u.spd);
+      }
+      playerUnits.push(u);
+      this.units.push(u);
+    });
+
+    let enemyIdx = 0;
+    podBlueprints.forEach((groupKeys, podIdx) => {
+      const podUnits = [];
+      groupKeys.forEach((key) => {
+        const spawn = enemySpawns[enemyIdx % enemySpawns.length];
+        const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], spawn, this.grid, this.scene);
+        if (this.missionOptions.fortifiedEnemies) u.addShield(2);
+        if (this.missionOptions.acceleratedAT) {
+          u.spd = Math.round(u.spd * 1.2);
+          u.at = Math.round(1000 / u.spd);
+        }
+        this.units.push(u);
+        podUnits.push(u);
+        enemyIdx += 1;
+      });
+      this.pods.push({ id: podIdx, enemies: podUnits, activated: false });
+    });
+
+    // Clear occupancy during Free Roam so units don't block each other's continuous movement
+    for (const u of this.units) {
+      this.grid.setOccupant(u.gridPos.x, u.gridPos.y, null);
+    }
+    this._log(`Wave ${this.wave}/${this.maxWaves} — Free Roam active. Approach or Field Strike!`, 'system');
+    return { playerUnits, pods: this.pods };
+  }
+
+  async beginRoamEncounter({ pod, opening, struckEnemy, striker }) {
+    const players = this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead());
+    const podObj = this.pods.find((p) => p.id === pod.id);
+    if (podObj) podObj.activated = true;
+    const podEnemies = (podObj ? podObj.enemies : pod.units).filter((e) => !e.isDead());
+
+    // Snap all participating units to nearest unoccupied same-elevation grid cells
+    await this._snapUnitsToNearestFreeCells([...players, ...podEnemies]);
+
+    this.timeline = [];
+    players.forEach((u, idx) => {
+      const baseAT = Math.round(1000 / u.spd) + idx;
+      const at = opening === 'AMBUSH' ? baseAT + 15 : baseAT;
+      this.timeline.push({ kind: 'unit', at, ref: u });
+    });
+
+    if (opening === 'PREEMPTIVE' && struckEnemy && !struckEnemy.isDead()) {
+      const dealt = struckEnemy.takeDamage(2, true);
+      this._emitFloat(struckEnemy.mesh.position.clone(), `-${dealt} STRIKE`, 'crit');
+      if (striker?.data?.archetype === 'stormcaller' && !struckEnemy.isDead()) {
+        struckEnemy.addStatus(StatusType.SHOCKED, 1, 0, striker);
+        this._emitFloat(struckEnemy.mesh.position.clone(), 'SHOCKED', 'shield');
+      }
+    }
+
+    podEnemies.forEach((e, idx) => {
+      if (e.isDead()) return;
+      e.setVisibleInFoW(true);
+      const baseAT = Math.round(1000 / e.spd) + idx;
+      const at =
+        opening === 'PREEMPTIVE'
+          ? baseAT + 30
+          : opening === 'AMBUSH'
+          ? Math.max(0, baseAT - 15)
+          : baseAT;
+      this.timeline.push({ kind: 'unit', at, ref: e });
+    });
+
+    if (opening === 'STANDARD') {
+      await this._triggerPodScampers([{ id: pod.id, enemies: podEnemies }]);
+    }
+
+    this._refreshVisibility();
+    this.advanceATBar();
+  }
+
+  async _snapUnitsToNearestFreeCells(unitList) {
+    for (let x = 0; x < this.grid.width; x++) {
+      for (let y = 0; y < this.grid.height; y++) {
+        this.grid.setOccupant(x, y, null);
+      }
+    }
+
+    const tweens = [];
+    for (const u of unitList) {
+      if (u.isDead()) continue;
+      const start = this.grid.worldToGrid(u.mesh.position);
+      const targetElev = this.grid.getElevation(start.x, start.y);
+      const cell = this._bfsNearestFreeCell(start, targetElev);
+      u.gridPos = { ...cell };
+      this.grid.setOccupant(cell.x, cell.y, u);
+      tweens.push(u.tweenToCell(cell, 200));
+    }
+    await Promise.all(tweens);
+  }
+
+  _bfsNearestFreeCell(origin, targetElev) {
+    const queue = [origin];
+    const visited = new Set([`${origin.x},${origin.y}`]);
+    const dirs = [
+      { x: 0, y: -1 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 1, y: 0 }
+    ];
+    while (queue.length > 0) {
+      const c = queue.shift();
+      if (
+        this.grid.inBounds(c.x, c.y) &&
+        !this.grid.isSolid(c.x, c.y) &&
+        this.grid.getElevation(c.x, c.y) === targetElev
+      ) {
+        return c;
+      }
+      for (const d of dirs) {
+        const nx = c.x + d.x;
+        const ny = c.y + d.y;
+        const k = `${nx},${ny}`;
+        if (!this.grid.inBounds(nx, ny) || visited.has(k)) continue;
+        visited.add(k);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+    return origin;
   }
 
   startBattle(roomType = this.roomType, options = this.missionOptions, wave = 1) {
@@ -723,15 +888,42 @@ export class CombatManager {
 
   _checkBattleEnd() {
     const playersAlive = this.units.some((u) => u.data.faction === Faction.RADIANT && !u.isDead());
-    const enemiesAlive = this.units.some((u) => u.data.faction === Faction.MAGITECH_AI && !u.isDead());
-    if (!playersAlive || !enemiesAlive) {
+    if (!playersAlive) {
       this.state = CombatState.BATTLE_END;
       for (const u of this.units) u.setActiveHighlight(false);
       this._notifyHud({
-        winner: playersAlive ? Faction.RADIANT : Faction.MAGITECH_AI,
+        winner: Faction.MAGITECH_AI,
         wave: this.wave,
         maxWaves: this.maxWaves
       });
+      return true;
+    }
+
+    const activeEnemiesAlive = this.pods.some(
+      (p) => p.activated && p.enemies.some((e) => !e.isDead())
+    );
+    const anyEnemiesAlive = this.units.some((u) => u.data.faction === Faction.MAGITECH_AI && !u.isDead());
+
+    if (!anyEnemiesAlive) {
+      this.state = CombatState.BATTLE_END;
+      for (const u of this.units) u.setActiveHighlight(false);
+      this._notifyHud({
+        winner: Faction.RADIANT,
+        wave: this.wave,
+        maxWaves: this.maxWaves
+      });
+      return true;
+    }
+
+    if (!activeEnemiesAlive && anyEnemiesAlive && this.onEncounterCleared) {
+      for (const u of this.units) {
+        u.setActiveHighlight(false);
+        this.grid.setOccupant(u.gridPos.x, u.gridPos.y, null);
+      }
+      this.timeline = [];
+      this.activeUnit = null;
+      this._log('Encounter cleared! Returning to Free Roam.', 'player');
+      this.onEncounterCleared();
       return true;
     }
     return false;
