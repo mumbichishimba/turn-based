@@ -5,41 +5,70 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       name="description"
-      content="Interactive Three.js 3D starter application built with Vite, physically based rendering, studio lighting, and orbit controls."
+      content="Project Aether-Fracture V1 — Hybrid XCOM tactical grid & Trails AT-Bar turn-based RPG built with Three.js."
     />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <title>Three.js Studio — Turn-Based</title>
+    <title>Project Aether-Fracture V1</title>
   </head>
   <body>
     <main id="app" class="viewport">
-      <canvas id="scene-canvas" class="scene-canvas" aria-label="Interactive Three.js 3D scene"></canvas>
+      <canvas id="scene-canvas" class="scene-canvas" aria-label="Tactical 3D battlefield"></canvas>
 
-      <header class="hud hud-top-left">
-        <h1 class="hud-title">Turn-Based</h1>
-        <p class="hud-subtitle" id="selection-status">Three.js · Drag to orbit · Click an object</p>
+      <!-- World-projected unit HP/status overlays -->
+      <div id="unit-plates" class="unit-plates" aria-hidden="true"></div>
+
+      <!-- Left-edge vertical Trails-style AT-Bar -->
+      <aside id="hud-at-bar" class="hud-at-bar" aria-label="Turn Order Timeline"></aside>
+
+      <!-- Top-right compact controls + combat log -->
+      <header class="hud-top-right">
+        <div class="top-actions">
+          <button id="btn-academy" class="top-btn" type="button">Academy</button>
+          <button id="btn-new-map" class="top-btn" type="button">New Map</button>
+        </div>
+        <div id="hud-combat-log" class="hud-combat-log" aria-live="polite"></div>
       </header>
 
-      <nav class="hud hud-bottom-left" aria-label="Scene controls">
-        <button id="btn-toggle-motion" class="control-btn" type="button" aria-pressed="false">
-          Pause
-        </button>
-        <button id="btn-toggle-wireframe" class="control-btn" type="button" aria-pressed="false">
-          Wireframe
-        </button>
-        <button id="btn-reset-camera" class="control-btn" type="button">
-          Reset View
-        </button>
-      </nav>
+      <!-- Hover tactical tooltip -->
+      <div id="hud-hover-tip" class="hud-hover-tip" hidden></div>
 
-      <aside class="hud hud-bottom-right" aria-label="Performance readout">
-        <span id="fps-readout" class="mono-readout">60 FPS</span>
-      </aside>
+      <!-- Bottom-center 5-action tactical bar -->
+      <nav id="hud-action-bar" class="hud-action-bar" aria-label="Tactical Actions"></nav>
+
+      <!-- Bottom-right active unit status & 2-AP pips -->
+      <section id="hud-unit-card" class="hud-unit-card" aria-label="Active Unit Status"></section>
+
+      <!-- 4-Tab Academy Hub Overlay -->
+      <div id="hud-academy-modal" class="modal-backdrop" hidden>
+        <div class="modal-panel academy-panel" role="dialog" aria-modal="true" aria-labelledby="academy-title">
+          <div class="modal-header">
+            <h2 id="academy-title">Aether Academy — Tactical Hub</h2>
+            <button id="btn-close-academy" class="top-btn" type="button">Close</button>
+          </div>
+          <div class="academy-tabs" role="tablist">
+            <button class="academy-tab is-active" data-tab="squad" type="button" role="tab">Squad</button>
+            <button class="academy-tab" data-tab="armory" type="button" role="tab">Armory</button>
+            <button class="academy-tab" data-tab="research" type="button" role="tab">Research</button>
+            <button class="academy-tab" data-tab="deploy" type="button" role="tab">Deploy</button>
+          </div>
+          <div id="academy-content" class="academy-content"></div>
+        </div>
+      </div>
+
+      <!-- Victory / Defeat Modal -->
+      <div id="hud-battle-end" class="modal-backdrop" hidden>
+        <div class="modal-panel end-panel" role="dialog" aria-modal="true">
+          <h2 id="battle-end-title">Mission Complete</h2>
+          <p id="battle-end-subtitle"></p>
+          <button id="btn-redeploy" class="action-btn is-primary" type="button">Redeploy Squad</button>
+        </div>
+      </div>
     </main>
 
     <script type="module" src="/src/main.js"></script>

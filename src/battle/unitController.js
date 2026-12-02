@@ -1,0 +1,272 @@
+import * as THREE from 'three';
+import { StatusEffect, StatusType } from '../data/statuses.js';
+import { SKILLS } from '../data/skills.js';
+import { Faction } from '../data/units.js';
+
+export class UnitController {
+  constructor(id, blueprint, startCell, grid, scene) {
+    this.id = id;
+    this.data = blueprint;
+    this.grid = grid;
+    this.scene = scene;
+
+    // Runtime Stats
+    this.hp = blueprint.maxHp;
+    this.maxHp = blueprint.maxHp;
+    this.shield = 0;
+    this.armor = blueprint.armor;
+    this.spd = blueprint.spd;
+    this.ap = 2;
+
+    // Trails AT-Bar state
+    this.at = Math.round(1000 / this.spd);
+    this.turnActionDelay = 0;
+
+    // Tactical state
+    this.gridPos = { ...startCell };
+    this.isOverwatching = false;
+    this.suppressingTarget = null;
+    this.statuses = [];
+    this.cooldowns = new Map(); // skillId -> turnsRemaining
+
+    // Three.js Greybox Capsule + Faction Base Ring
+    this.mesh = this._createCapsuleMesh(blueprint.color, blueprint.faction);
+    this.mesh.position.copy(grid.gridToWorld(startCell.x, startCell.y, 0.9));
+    this.scene.add(this.mesh);
+    this.grid.setOccupant(startCell.x, startCell.y, this);
+  }
+
+  isDead() {
+    return this.hp <= 0;
+  }
+
+  getEffectiveMoveRange() {
+    const pinnedPenalty = this.hasStatus(StatusType.PINNED) ? 2 : 0;
+    return Math.max(1, this.data.moveRange - pinnedPenalty);
+  }
+
+  getEffectiveArmor() {
+    const bonus = this.getStatus(StatusType.IRON_ARMOR)?.magnitude ?? 0;
+    return Math.max(0, this.armor + bonus);
+  }
+
+  getEffectiveAim() {
+    let aim = this.data.aim;
+    if (this.hasStatus(StatusType.SHOCKED)) aim -= 20;
+    if (this.hasStatus(StatusType.SUPPRESSED)) aim -= 25;
+    return Math.max(5, aim);
+  }
+
+  setActiveHighlight(isActive) {
+    if (!this._activeRing) return;
+    this._activeRing.visible = isActive;
+  }
+
+  // --- Turn Lifecycle (Trails AT-Bar) ---
+  onTurnStart() {
+    this.ap = 2;
+    this.turnActionDelay = 0;
+    this.isOverwatching = false;
+    this.clearSuppressionLink();
+
+    // Tick cooldowns
+    for (const [skillId, cd] of this.cooldowns.entries()) {
+      if (cd <= 1) this.cooldowns.delete(skillId);
+      else this.cooldowns.set(skillId, cd - 1);
+    }
+
+    // Tick statuses (Bleeding deals damage at start of turn)
+    for (let i = this.statuses.length - 1; i >= 0; i--) {
+      const st = this.statuses[i];
+      if (st.type === StatusType.BLEEDING) {
+        this.takeDamage(st.magnitude || 1, true);
+      }
+      if (st.tick()) {
+        this.statuses.splice(i, 1);
+      }
+    }
+  }
+
+  computeNextATDelay() {
+    const baseDelay = this.turnActionDelay === 0 ? 12 : 20; // Waiting is faster
+    return Math.floor(((baseDelay + this.turnActionDelay) * 100) / this.spd);
+  }
+
+  spendAp(cost, atDelay = 5) {
+    this.ap = Math.max(0, this.ap - cost);
+    this.turnActionDelay += atDelay;
+  }
+
+  canUseSkill(skillId) {
+    const skill = SKILLS[skillId];
+    if (!skill) return false;
+    if (this.ap < skill.apCost) return false;
+    if ((this.cooldowns.get(skillId) ?? 0) > 0) return false;
+    return true;
+  }
+
+  triggerCooldown(skillId) {
+    const skill = SKILLS[skillId];
+    if (skill && skill.cooldown > 0) {
+      this.cooldowns.set(skillId, skill.cooldown);
+    }
+  }
+
+  // --- Damage, Healing, Shield & Statuses ---
+  takeDamage(rawAmount, ignoreArmor = false) {
+    if (this.isDead()) return 0;
+
+    // Taking damage breaks Suppressive Beam immediately
+    this.clearSuppressionLink();
+
+    let dmg = rawAmount;
+    if (this.hasStatus(StatusType.SHOCKED)) {
+      dmg += 2;
+      this.removeStatus(StatusType.SHOCKED); // Consumed on next hit
+    }
+    if (this.hasStatus(StatusType.AEGIS_STANCE)) {
+      dmg = Math.ceil(dmg * 0.5);
+    }
+    if (!ignoreArmor) {
+      dmg = Math.max(1, dmg - this.getEffectiveArmor());
+    }
+
+    const totalApplied = dmg;
+
+    // Shield absorbs first
+    if (this.shield > 0) {
+      const absorbed = Math.min(this.shield, dmg);
+      this.shield -= absorbed;
+      dmg -= absorbed;
+    }
+
+    this.hp = Math.max(0, this.hp - dmg);
+    this._flashDamage();
+
+    if (this.isDead()) {
+      this.grid.setOccupant(this.gridPos.x, this.gridPos.y, null);
+      this.scene.remove(this.mesh);
+    }
+    return totalApplied;
+  }
+
+  heal(amount) {
+    if (this.isDead()) return;
+    this.hp = Math.min(this.maxHp, this.hp + amount);
+  }
+
+  addShield(amount) {
+    if (this.isDead()) return;
+    this.shield += amount;
+  }
+
+  shredArmor(amount) {
+    this.armor = Math.max(0, this.armor - amount);
+  }
+
+  addStatus(type, duration = 1, magnitude = 0, sourceUnit = null) {
+    if (type === StatusType.NONE) return;
+    this.removeStatus(type);
+    this.statuses.push(new StatusEffect(type, duration, magnitude, sourceUnit));
+  }
+
+  hasStatus(type) {
+    return this.statuses.some((s) => s.type === type);
+  }
+
+  getStatus(type) {
+    return this.statuses.find((s) => s.type === type) ?? null;
+  }
+
+  removeStatus(type) {
+    this.statuses = this.statuses.filter((s) => s.type !== type);
+  }
+
+  clearSuppressionLink() {
+    if (this.suppressingTarget) {
+      this.suppressingTarget.removeStatus(StatusType.SUPPRESSED);
+      this.suppressingTarget = null;
+    }
+  }
+
+  // --- Async Three.js Movement Tween ---
+  tweenToCell(cell, durationMs = 150) {
+    const start = this.mesh.position.clone();
+    const end = this.grid.gridToWorld(cell.x, cell.y, 0.9);
+
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      const step = (now) => {
+        const t = Math.min(1, (now - t0) / durationMs);
+        this.mesh.position.lerpVectors(start, end, t);
+        if (t < 1) requestAnimationFrame(step);
+        else resolve();
+      };
+      requestAnimationFrame(step);
+    });
+  }
+
+  dispose() {
+    this.scene.remove(this.mesh);
+  }
+
+  _createCapsuleMesh(colorHex, faction) {
+    const group = new THREE.Group();
+    const bodyHeight = this.data.archetype === 'archon_vessel' ? 1.15 : 0.9;
+    const radius = this.data.archetype === 'archon_vessel' ? 0.52 : 0.44;
+
+    const geo = new THREE.CapsuleGeometry(radius, bodyHeight, 6, 12);
+    const mat = new THREE.MeshStandardMaterial({
+      color: colorHex,
+      roughness: 0.42,
+      metalness: faction === Faction.MAGITECH_AI ? 0.45 : 0.2
+    });
+    const body = new THREE.Mesh(geo, mat);
+    body.castShadow = true;
+    body.receiveShadow = true;
+    body.userData.unitId = this.id;
+    this._bodyMat = mat;
+    group.add(body);
+
+    // Faction ring at feet
+    const ringGeo = new THREE.RingGeometry(0.58, 0.72, 24);
+    const ringColor = faction === Faction.RADIANT ? 0x38bdf8 : 0xe879f9;
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: ringColor,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.78
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = -0.84;
+    group.add(ring);
+
+    // Active turn halo ring
+    const activeGeo = new THREE.RingGeometry(0.76, 0.88, 32);
+    const activeMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.95
+    });
+    const activeRing = new THREE.Mesh(activeGeo, activeMat);
+    activeRing.rotation.x = -Math.PI / 2;
+    activeRing.position.y = -0.83;
+    activeRing.visible = false;
+    this._activeRing = activeRing;
+    group.add(activeRing);
+
+    group.userData.unitId = this.id;
+    return group;
+  }
+
+  _flashDamage() {
+    if (!this._bodyMat) return;
+    const orig = this.data.color;
+    this._bodyMat.color.setHex(0xffffff);
+    setTimeout(() => {
+      if (!this.isDead() && this._bodyMat) this._bodyMat.color.setHex(orig);
+    }, 150);
+  }
+}
