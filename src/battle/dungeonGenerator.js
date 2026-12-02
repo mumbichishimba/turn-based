@@ -10,78 +10,52 @@ const DIRS = [
   { dx: 0, dy: -1 }
 ];
 
-export function generateDungeonFloor(rng = Math.random, roomCount = 5) {
-  // 1. Initialize solid wall grid
+const COMBAT_ARCHETYPES_LOW = [
+  'pillared_hall',
+  'overwatch_gallery',
+  'sunken_courtyard',
+  'chasm_causeway',
+  'conduit_vault',
+  'barricade_crossroad'
+];
+
+const COMBAT_ARCHETYPES_HIGH = [
+  'pillared_hall',
+  'chasm_causeway',
+  'conduit_vault',
+  'barricade_crossroad'
+];
+
+const BONUS_TYPES = ['aether_reliquary', 'chrono_spire', 'forge_cache'];
+
+export function generateDungeonFloor(rng = Math.random, targetRooms = 7) {
+  const graph = buildValidatedGraph(rng, targetRooms);
+
   const tiles = Array.from({ length: GRID_SIZE }, () =>
     Array.from({ length: GRID_SIZE }, () => ({
       cover: CoverType.WALL,
       elevation: 0,
       isStair: false,
       stairDir: null,
+      isVoid: false,
+      isConduit: false,
       roomId: -1
     }))
   );
 
-  // 2. Claim connected slots on the 3x3 macro-grid
-  const slots = [];
-  const slotMap = new Map();
-  const edges = [];
+  const { slots, edges } = graph;
 
-  const startSlot = { gx: Math.floor(rng() * MACRO_SIZE), gy: MACRO_SIZE - 1 };
-  const addSlot = (gx, gy, role) => {
-    const id = slots.length;
-    const slot = { id, gx, gy, role, rect: null, center: null, doors: [], platform: null };
-    slots.push(slot);
-    slotMap.set(`${gx},${gy}`, slot);
-    return slot;
-  };
-
-  let current = addSlot(startSlot.gx, startSlot.gy, 'ENTRY');
-
-  while (slots.length < roomCount) {
-    const candidates = DIRS
-      .map((d) => ({ gx: current.gx + d.dx, gy: current.gy + d.dy }))
-      .filter(
-        (p) =>
-          p.gx >= 0 &&
-          p.gx < MACRO_SIZE &&
-          p.gy >= 0 &&
-          p.gy < MACRO_SIZE &&
-          !slotMap.has(`${p.gx},${p.gy}`)
-      );
-
-    if (candidates.length === 0) {
-      current = slots[Math.floor(rng() * slots.length)];
-      continue;
-    }
-
-    const nextPos = candidates[Math.floor(rng() * candidates.length)];
-    const role = slots.length === roomCount - 1 ? 'EXIT' : 'COMBAT';
-    const nextSlot = addSlot(nextPos.gx, nextPos.gy, role);
-    edges.push([current.id, nextSlot.id]);
-    current = nextSlot;
-  }
-
-  // Add 1 flanking loop edge between adjacent rooms if available
-  for (const a of slots) {
-    let addedLoop = false;
-    for (const d of DIRS) {
-      const b = slotMap.get(`${a.gx + d.dx},${a.gy + d.dy}`);
-      if (!b || b.id <= a.id) continue;
-      const exists = edges.some(([u, v]) => (u === a.id && v === b.id) || (u === b.id && v === a.id));
-      if (!exists) {
-        edges.push([a.id, b.id]);
-        addedLoop = true;
-        break;
-      }
-    }
-    if (addedLoop) break;
-  }
-
-  // 3. Carve rectangular rooms inside each active 16x16 slot
+  // Carve room interiors (EXIT is 6x6, BONUS is 8x8, others are 10..12)
   for (const slot of slots) {
-    const w = 10 + Math.floor(rng() * 3); // 10..12
-    const h = 10 + Math.floor(rng() * 3); // 10..12
+    let w = 10 + Math.floor(rng() * 3);
+    let h = 10 + Math.floor(rng() * 3);
+    if (slot.role === 'EXIT') {
+      w = 6;
+      h = 6;
+    } else if (slot.role === 'BONUS') {
+      w = 8;
+      h = 8;
+    }
     const ox = slot.gx * SLOT_SIZE + Math.floor((SLOT_SIZE - w) / 2);
     const oy = slot.gy * SLOT_SIZE + Math.floor((SLOT_SIZE - h) / 2);
 
@@ -91,38 +65,69 @@ export function generateDungeonFloor(rng = Math.random, roomCount = 5) {
     for (let y = oy; y < oy + h; y++) {
       for (let x = ox; x < ox + w; x++) {
         tiles[y][x].cover = CoverType.NONE;
+        tiles[y][x].elevation = slot.elevation;
         tiles[y][x].roomId = slot.id;
       }
     }
   }
 
-  // 4. Carve 3-tile-wide corridors between connected slots
-  for (const [idA, idB] of edges) {
-    carveCorridor(tiles, slots[idA].center, slots[idB].center, slots[idA], slots[idB]);
+  // Carve 3-tile-wide corridors + Grand Staircases on elevation 0 <-> 1 transitions
+  const sealCells = [];
+  for (const edge of edges) {
+    const rA = slots[edge.a];
+    const rB = slots[edge.b];
+    const isExitDoor =
+      (rA.role === 'ANTECHAMBER' && rB.role === 'EXIT') ||
+      (rB.role === 'ANTECHAMBER' && rA.role === 'EXIT');
+    const doorCells = carveSteppedCorridor(tiles, rA, rB, edge);
+    if (isExitDoor) {
+      sealCells.push(...doorCells);
+    }
   }
 
-  // 5. Stamp platforms, cover, and patrol loops for non-entry rooms
+  // Stamp room archetypes, cover, terminals, and patrol loops
   const pods = [];
   for (const slot of slots) {
-    if (slot.role === 'ENTRY') continue;
-
-    // Add 1-platform verticality to EXIT room and ~60% of COMBAT rooms
-    if (slot.role === 'EXIT' || rng() < 0.6) {
-      addRoomPlatform(tiles, slot, rng);
+    slot.terminal = null;
+    if (slot.role === 'START') {
+      slot.archetype = 'start_sanctuary';
+      continue;
+    }
+    if (slot.role === 'EXIT') {
+      slot.archetype = 'extraction_pad';
+      continue;
     }
 
-    populateRoomCover(tiles, slot, rng);
-    const waypoints = buildSafePatrolWaypoints(tiles, slot);
+    if (slot.role === 'ANTECHAMBER') {
+      slot.archetype = 'fortified_sanctum';
+      stampFortifiedSanctum(tiles, slot);
+    } else if (slot.role === 'BONUS') {
+      const bType = BONUS_TYPES[Math.floor(rng() * BONUS_TYPES.length)];
+      slot.archetype = bType;
+      stampBonusRoom(tiles, slot, bType);
+    } else if (slot.role === 'KEY_A' || slot.role === 'KEY_B') {
+      const arch = slot.elevation === 0 && rng() < 0.55 ? 'wardens_dais' : 'twin_pillar_vault';
+      slot.archetype = arch;
+      if (arch === 'wardens_dais') stampWardensDais(tiles, slot);
+      else stampTwinPillarVault(tiles, slot);
+    } else {
+      const pool = slot.elevation === 0 ? COMBAT_ARCHETYPES_LOW : COMBAT_ARCHETYPES_HIGH;
+      const arch = pool[Math.floor(rng() * pool.length)];
+      slot.archetype = arch;
+      stampCombatArchetype(tiles, slot, arch, rng);
+    }
 
+    const waypoints = buildSafePatrolWaypoints(tiles, slot);
     pods.push({
       roomId: slot.id,
       role: slot.role,
+      archetype: slot.archetype,
       waypoints
     });
   }
 
-  const entry = slots[0];
-  const exit = slots[slots.length - 1];
+  const entry = slots.find((s) => s.role === 'START');
+  const exit = slots.find((s) => s.role === 'EXIT');
 
   return {
     width: GRID_SIZE,
@@ -131,125 +136,361 @@ export function generateDungeonFloor(rng = Math.random, roomCount = 5) {
     rooms: slots,
     edges,
     pods,
+    sealCells,
     playerSpawn: entry.center,
     exitCell: exit.center
   };
 }
 
-function carveCorridor(tiles, cA, cB, roomA, roomB) {
+function buildValidatedGraph(rng, targetRooms) {
+  const count = Math.max(6, Math.min(7, targetRooms));
+
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const slots = [];
+    const slotMap = new Map();
+    const edges = [];
+
+    // Pick a random edge slot as START
+    const edgeCoords = [
+      { gx: 0, gy: 2 }, { gx: 1, gy: 2 }, { gx: 2, gy: 2 },
+      { gx: 0, gy: 1 }, { gx: 2, gy: 1 }, { gx: 1, gy: 0 }
+    ];
+    const startPos = edgeCoords[Math.floor(rng() * edgeCoords.length)];
+
+    const addSlot = (gx, gy) => {
+      const id = slots.length;
+      const slot = {
+        id, gx, gy, role: 'COMBAT', archetype: 'pillared_hall',
+        elevation: 0, rect: null, center: null, doors: [], terminal: null
+      };
+      slots.push(slot);
+      slotMap.set(`${gx},${gy}`, slot);
+      return slot;
+    };
+
+    let current = addSlot(startPos.gx, startPos.gy);
+
+    while (slots.length < count) {
+      const candidates = DIRS
+        .map((d) => ({ gx: current.gx + d.dx, gy: current.gy + d.dy }))
+        .filter((p) => p.gx >= 0 && p.gx < MACRO_SIZE && p.gy >= 0 && p.gy < MACRO_SIZE && !slotMap.has(`${p.gx},${p.gy}`));
+
+      if (candidates.length === 0) {
+        current = slots[Math.floor(rng() * slots.length)];
+        continue;
+      }
+      const nextPos = candidates[Math.floor(rng() * candidates.length)];
+      const nextSlot = addSlot(nextPos.gx, nextPos.gy);
+      edges.push({ a: current.id, b: nextSlot.id, hasStair: false });
+      current = nextSlot;
+    }
+
+    // Add 1 loop edge between two adjacent non-START rooms
+    let loopAdded = false;
+    for (const a of slots) {
+      if (a.id === 0) continue;
+      for (const d of DIRS) {
+        const b = slotMap.get(`${a.gx + d.dx},${a.gy + d.dy}`);
+        if (!b || b.id === 0 || b.id <= a.id) continue;
+        const exists = edges.some((e) => (e.a === a.id && e.b === b.id) || (e.a === b.id && e.b === a.id));
+        if (!exists) {
+          edges.push({ a: a.id, b: b.id, hasStair: false });
+          loopAdded = true;
+          break;
+        }
+      }
+      if (loopAdded) break;
+    }
+
+    // Build adjacency list
+    const adj = Array.from({ length: slots.length }, () => []);
+    for (const e of edges) {
+      adj[e.a].push(e.b);
+      adj[e.b].push(e.a);
+    }
+
+    // Pass 1 Leaf Check: >= 2 degree-1 leaves (excluding START id=0)
+    const leaves = slots.filter((s) => s.id !== 0 && adj[s.id].length === 1);
+    if (leaves.length < 2) continue;
+
+    // Pass 2: BFS from START
+    const dist = Array(slots.length).fill(Infinity);
+    dist[0] = 0;
+    const q = [0];
+    while (q.length > 0) {
+      const u = q.shift();
+      for (const v of adj[u]) {
+        if (dist[v] === Infinity) {
+          dist[v] = dist[u] + 1;
+          q.push(v);
+        }
+      }
+    }
+
+    leaves.sort((a, b) => dist[b.id] - dist[a.id]);
+    const exitSlot = leaves[0];
+    const antechamberSlot = slots[adj[exitSlot.id][0]];
+    const bonusSlot = leaves.find((l) => l.id !== exitSlot.id && l.id !== antechamberSlot.id);
+    if (!bonusSlot || antechamberSlot.id === 0) continue;
+
+    slots[0].role = 'START';
+    exitSlot.role = 'EXIT';
+    antechamberSlot.role = 'ANTECHAMBER';
+    bonusSlot.role = 'BONUS';
+
+    const middle = slots
+      .filter((s) => s.id !== 0 && s.id !== exitSlot.id && s.id !== antechamberSlot.id && s.id !== bonusSlot.id)
+      .sort((a, b) => dist[b.id] - dist[a.id]);
+
+    if (middle.length < 2) continue;
+    middle[0].role = 'KEY_A';
+    middle[1].role = 'KEY_B';
+
+    // Pass 3: Anti-Softlock Reachability Check (EXIT & ANTECHAMBER treated as impassable)
+    const blocked = new Set([exitSlot.id, antechamberSlot.id]);
+    const reachable = new Set([0]);
+    const rq = [0];
+    while (rq.length > 0) {
+      const u = rq.shift();
+      for (const v of adj[u]) {
+        if (!blocked.has(v) && !reachable.has(v)) {
+          reachable.add(v);
+          rq.push(v);
+        }
+      }
+    }
+
+    if (!reachable.has(middle[0].id) || !reachable.has(middle[1].id) || !reachable.has(bonusSlot.id)) {
+      continue;
+    }
+
+    // Pass 4: Stepped Elevation Assignment (0 | 1)
+    exitSlot.elevation = 1;
+    antechamberSlot.elevation = 1;
+    for (const e of edges) {
+      e.hasStair = slots[e.a].elevation !== slots[e.b].elevation;
+    }
+
+    return { slots, edges };
+  }
+
+  // Deterministic fallback (should rarely/never trigger)
+  return buildValidatedGraph(() => 0.5, 6);
+}
+
+function carveSteppedCorridor(tiles, rA, rB, edge) {
+  const cA = rA.center;
+  const cB = rB.center;
   const horizontal = cA.y === cB.y || Math.abs(cA.x - cB.x) > Math.abs(cA.y - cB.y);
+  const doorCells = [];
 
   if (horizontal) {
     const y = cA.y;
     const minX = Math.min(cA.x, cB.x);
     const maxX = Math.max(cA.x, cB.x);
+    const midX = Math.floor((minX + maxX) / 2);
+
+    const doorX_A = cB.x > cA.x ? rA.rect.x + rA.rect.w - 1 : rA.rect.x;
+    const doorX_B = cA.x > cB.x ? rB.rect.x + rB.rect.w - 1 : rB.rect.x;
+    rA.doors.push({ x: doorX_A, y });
+    rB.doors.push({ x: doorX_B, y });
+
     for (let x = minX; x <= maxX; x++) {
+      const inA = x >= rA.rect.x && x < rA.rect.x + rA.rect.w;
+      const inB = x >= rB.rect.x && x < rB.rect.x + rB.rect.w;
+      const isStairBand = edge.hasStair && (x === midX || x === midX + 1);
+      const stairDir = rB.elevation > rA.elevation ? { x: cB.x > cA.x ? 1 : -1, y: 0 } : { x: cA.x > cB.x ? 1 : -1, y: 0 };
+
       for (let dy = -1; dy <= 1; dy++) {
-        tiles[y + dy][x].cover = CoverType.NONE;
+        const cell = tiles[y + dy][x];
+        cell.cover = CoverType.NONE;
+        if (!inA && !inB) {
+          if (isStairBand) {
+            cell.isStair = true;
+            cell.stairDir = stairDir;
+            cell.elevation = 0;
+          } else if (edge.hasStair) {
+            const closerToA = Math.abs(x - cA.x) < Math.abs(x - cB.x);
+            cell.elevation = closerToA ? rA.elevation : rB.elevation;
+          } else {
+            cell.elevation = rA.elevation;
+          }
+        }
+      }
+      if (x === midX) {
+        doorCells.push({ x, y: y - 1 }, { x, y }, { x, y: y + 1 });
       }
     }
-    const doorX_A = cB.x > cA.x ? roomA.rect.x + roomA.rect.w - 1 : roomA.rect.x;
-    const doorX_B = cA.x > cB.x ? roomB.rect.x + roomB.rect.w - 1 : roomB.rect.x;
-    roomA.doors.push({ x: doorX_A, y });
-    roomB.doors.push({ x: doorX_B, y });
   } else {
     const x = cA.x;
     const minY = Math.min(cA.y, cB.y);
     const maxY = Math.max(cA.y, cB.y);
+    const midY = Math.floor((minY + maxY) / 2);
+
+    const doorY_A = cB.y > cA.y ? rA.rect.y + rA.rect.h - 1 : rA.rect.y;
+    const doorY_B = cA.y > cB.y ? rB.rect.y + rB.rect.h - 1 : rB.rect.y;
+    rA.doors.push({ x, y: doorY_A });
+    rB.doors.push({ x, y: doorY_B });
+
     for (let y = minY; y <= maxY; y++) {
+      const inA = y >= rA.rect.y && y < rA.rect.y + rA.rect.h;
+      const inB = y >= rB.rect.y && y < rB.rect.y + rB.rect.h;
+      const isStairBand = edge.hasStair && (y === midY || y === midY + 1);
+      const stairDir = rB.elevation > rA.elevation ? { x: 0, y: cB.y > cA.y ? 1 : -1 } : { x: 0, y: cA.y > cB.y ? 1 : -1 };
+
       for (let dx = -1; dx <= 1; dx++) {
-        tiles[y][x + dx].cover = CoverType.NONE;
+        const cell = tiles[y][x + dx];
+        cell.cover = CoverType.NONE;
+        if (!inA && !inB) {
+          if (isStairBand) {
+            cell.isStair = true;
+            cell.stairDir = stairDir;
+            cell.elevation = 0;
+          } else if (edge.hasStair) {
+            const closerToA = Math.abs(y - cA.y) < Math.abs(y - cB.y);
+            cell.elevation = closerToA ? rA.elevation : rB.elevation;
+          } else {
+            cell.elevation = rA.elevation;
+          }
+        }
+      }
+      if (y === midY) {
+        doorCells.push({ x: x - 1, y }, { x, y }, { x: x + 1, y });
       }
     }
-    const doorY_A = cB.y > cA.y ? roomA.rect.y + roomA.rect.h - 1 : roomA.rect.y;
-    const doorY_B = cA.y > cB.y ? roomB.rect.y + roomB.rect.h - 1 : roomB.rect.y;
-    roomA.doors.push({ x, y: doorY_A });
-    roomB.doors.push({ x, y: doorY_B });
+  }
+
+  return doorCells;
+}
+
+function isNearDoor(slot, tx, ty) {
+  return slot.doors.some((d) => Math.abs(d.x - tx) <= 2 && Math.abs(d.y - ty) <= 2);
+}
+
+function setCoverSafe(tiles, slot, tx, ty, coverType, isConduit = false) {
+  if (tx <= slot.rect.x || tx >= slot.rect.x + slot.rect.w - 1) return false;
+  if (ty <= slot.rect.y || ty >= slot.rect.y + slot.rect.h - 1) return false;
+  if (isNearDoor(slot, tx, ty)) return false;
+  const cell = tiles[ty][tx];
+  if (cell.isVoid || cell.isStair) return false;
+  cell.cover = coverType;
+  cell.isConduit = isConduit;
+  return true;
+}
+
+function stampCombatArchetype(tiles, slot, arch, rng) {
+  const { x, y, w, h } = slot.rect;
+  const cx = slot.center.x;
+  const cy = slot.center.y;
+
+  if (arch === 'pillared_hall') {
+    const offsets = [[-2, -2], [2, -2], [-2, 2], [2, 2]];
+    for (const [ox, oy] of offsets) setCoverSafe(tiles, slot, cx + ox, cy + oy, CoverType.FULL);
+    setCoverSafe(tiles, slot, cx, cy - 2, CoverType.HALF);
+    setCoverSafe(tiles, slot, cx, cy + 2, CoverType.HALF);
+  } else if (arch === 'overwatch_gallery') {
+    const pad = 4;
+    const corners = [
+      { px: x, py: y, stairX: x + pad, stairY: y + 1, dir: { x: -1, y: 0 } },
+      { px: x + w - pad, py: y, stairX: x + w - pad - 1, stairY: y + 1, dir: { x: 1, y: 0 } },
+      { px: x, py: y + h - pad, stairX: x + pad, stairY: y + h - 2, dir: { x: -1, y: 0 } },
+      { px: x + w - pad, py: y + h - pad, stairX: x + w - pad - 1, stairY: y + h - 2, dir: { x: 1, y: 0 } }
+    ].filter((c) => !slot.doors.some((d) => d.x >= c.px - 2 && d.x <= c.px + pad + 1 && d.y >= c.py - 2 && d.y <= c.py + pad + 1));
+
+    if (corners.length > 0) {
+      const ch = corners[Math.floor(rng() * corners.length)];
+      for (let ty = ch.py; ty < ch.py + pad; ty++) {
+        for (let tx = ch.px; tx < ch.px + pad; tx++) {
+          tiles[ty][tx].elevation = 1;
+        }
+      }
+      tiles[ch.stairY][ch.stairX].isStair = true;
+      tiles[ch.stairY][ch.stairX].stairDir = ch.dir;
+      const pX = ch.px === x ? ch.px + pad - 1 : ch.px;
+      const pY = ch.py === y ? ch.py + pad - 1 : ch.py;
+      tiles[pY][pX].cover = CoverType.HALF;
+    }
+    setCoverSafe(tiles, slot, cx, cy, CoverType.HALF);
+  } else if (arch === 'sunken_courtyard') {
+    // Two opposite elevation:1 walkways on left/right inner edges if clear of doors
+    for (let ty = y + 2; ty < y + h - 2; ty++) {
+      if (!isNearDoor(slot, x + 1, ty)) tiles[ty][x + 1].elevation = 1;
+      if (!isNearDoor(slot, x + w - 2, ty)) tiles[ty][x + w - 2].elevation = 1;
+    }
+    if (!isNearDoor(slot, x + 2, cy)) {
+      tiles[cy][x + 2].isStair = true;
+      tiles[cy][x + 2].stairDir = { x: -1, y: 0 };
+    }
+    if (!isNearDoor(slot, x + w - 3, cy)) {
+      tiles[cy][x + w - 3].isStair = true;
+      tiles[cy][x + w - 3].stairDir = { x: 1, y: 0 };
+    }
+    setCoverSafe(tiles, slot, cx, cy - 1, CoverType.HALF);
+    setCoverSafe(tiles, slot, cx, cy + 1, CoverType.HALF);
+  } else if (arch === 'chasm_causeway') {
+    for (let ty = y + 2; ty < y + h - 2; ty++) {
+      if (!isNearDoor(slot, x + 1, ty)) tiles[ty][x + 1].isVoid = true;
+      if (!isNearDoor(slot, x + w - 2, ty)) tiles[ty][x + w - 2].isVoid = true;
+    }
+    setCoverSafe(tiles, slot, cx - 1, cy, CoverType.HALF);
+    setCoverSafe(tiles, slot, cx + 1, cy, CoverType.HALF);
+  } else if (arch === 'conduit_vault') {
+    setCoverSafe(tiles, slot, cx - 2, cy, CoverType.HALF, true);
+    setCoverSafe(tiles, slot, cx + 2, cy, CoverType.HALF, true);
+    setCoverSafe(tiles, slot, cx, cy + 2, CoverType.HALF, true);
+    setCoverSafe(tiles, slot, cx, cy - 2, CoverType.FULL);
+  } else {
+    // barricade_crossroad
+    setCoverSafe(tiles, slot, cx, cy, CoverType.FULL);
+    setCoverSafe(tiles, slot, cx - 1, cy, CoverType.FULL);
+    setCoverSafe(tiles, slot, cx - 2, cy - 2, CoverType.HALF);
+    setCoverSafe(tiles, slot, cx + 2, cy + 2, CoverType.HALF);
   }
 }
 
-function addRoomPlatform(tiles, slot, rng) {
-  const { x, y, w, h } = slot.rect;
-  const pad = 4;
-
-  const corners = [
-    { px: x,           py: y,           stairX: x + pad,         stairY: y + 1,     dir: { x: -1, y: 0 } },
-    { px: x + w - pad, py: y,           stairX: x + w - pad - 1, stairY: y + 1,     dir: { x: 1, y: 0 } },
-    { px: x,           py: y + h - pad, stairX: x + pad,         stairY: y + h - 2, dir: { x: -1, y: 0 } },
-    { px: x + w - pad, py: y + h - pad, stairX: x + w - pad - 1, stairY: y + h - 2, dir: { x: 1, y: 0 } }
-  ];
-
-  // Exclude any corner that overlaps a 2-tile doorway apron
-  const valid = corners.filter(
-    (c) =>
-      !slot.doors.some(
-        (d) =>
-          d.x >= c.px - 2 &&
-          d.x <= c.px + pad + 1 &&
-          d.y >= c.py - 2 &&
-          d.y <= c.py + pad + 1
-      )
-  );
-  if (valid.length === 0) return null;
-
-  const chosen = valid[Math.floor(rng() * valid.length)];
-
-  // 1. Raise 4x4 pad to elevation 1
-  for (let ty = chosen.py; ty < chosen.py + pad; ty++) {
-    for (let tx = chosen.px; tx < chosen.px + pad; tx++) {
-      tiles[ty][tx].elevation = 1;
-      tiles[ty][tx].cover = CoverType.NONE;
+function stampWardensDais(tiles, slot) {
+  const cx = slot.center.x;
+  const cy = slot.center.y;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      tiles[cy + dy][cx + dx].elevation = 1;
     }
   }
+  tiles[cy][cx - 2].isStair = true;
+  tiles[cy][cx - 2].stairDir = { x: 1, y: 0 };
+  tiles[cy][cx + 2].isStair = true;
+  tiles[cy][cx + 2].stairDir = { x: -1, y: 0 };
 
-  // 2. Stamp 1-tile stair link adjacent to the pad
-  tiles[chosen.stairY][chosen.stairX].isStair = true;
-  tiles[chosen.stairY][chosen.stairX].stairDir = chosen.dir;
-  tiles[chosen.stairY][chosen.stairX].cover = CoverType.NONE;
-
-  // 3. Add a Half Cover parapet on the inward corner for Parapet Stealth / Ledge Drops
-  const parapetX = chosen.px === x ? chosen.px + pad - 1 : chosen.px;
-  const parapetY = chosen.py === y ? chosen.py + pad - 1 : chosen.py;
-  tiles[parapetY][parapetX].cover = CoverType.HALF;
-
-  slot.platform = chosen;
-  return chosen;
+  slot.terminal = { x: cx, y: cy, kind: 'KEY', bonusType: 'key', unlocked: false, claimed: false };
 }
 
-function populateRoomCover(tiles, slot, rng) {
-  const { x, y, w, h } = slot.rect;
-  const isNearDoor = (tx, ty) =>
-    slot.doors.some((d) => Math.abs(d.x - tx) <= 2 && Math.abs(d.y - ty) <= 2);
+function stampTwinPillarVault(tiles, slot) {
+  const cx = slot.center.x;
+  const cy = slot.center.y;
+  setCoverSafe(tiles, slot, cx - 2, cy - 1, CoverType.FULL);
+  setCoverSafe(tiles, slot, cx + 2, cy - 1, CoverType.FULL);
+  setCoverSafe(tiles, slot, cx - 1, cy + 2, CoverType.HALF);
+  setCoverSafe(tiles, slot, cx + 1, cy + 2, CoverType.HALF);
+  slot.terminal = { x: cx, y: cy, kind: 'KEY', bonusType: 'key', unlocked: false, claimed: false };
+}
 
-  const isBlocked = (tx, ty) => {
-    const cell = tiles[ty][tx];
-    return cell.cover !== CoverType.NONE || cell.elevation === 1 || cell.isStair || isNearDoor(tx, ty);
-  };
+function stampBonusRoom(tiles, slot, bonusType) {
+  const cx = slot.center.x;
+  const cy = slot.center.y;
+  setCoverSafe(tiles, slot, cx - 2, cy - 2, CoverType.HALF);
+  setCoverSafe(tiles, slot, cx + 2, cy - 2, CoverType.HALF);
+  setCoverSafe(tiles, slot, cx - 2, cy + 2, CoverType.HALF);
+  setCoverSafe(tiles, slot, cx + 2, cy + 2, CoverType.HALF);
+  slot.terminal = { x: cx, y: cy, kind: 'BONUS', bonusType, unlocked: false, claimed: false };
+}
 
-  let placed = 0;
-  let attempts = 0;
-  const targetCount = 4 + Math.floor(rng() * 3);
-
-  while (placed < targetCount && attempts < 50) {
-    attempts++;
-    const tx = x + 2 + Math.floor(rng() * (w - 4));
-    const ty = y + 2 + Math.floor(rng() * (h - 4));
-
-    if (isBlocked(tx, ty)) continue;
-
-    const isFull = rng() < 0.4;
-    tiles[ty][tx].cover = isFull ? CoverType.FULL : CoverType.HALF;
-
-    // Optionally extend Half Cover into a 2-tile barricade
-    if (!isFull && rng() < 0.5) {
-      const nx = tx + (rng() < 0.5 ? 1 : 0);
-      const ny = nx === tx ? ty + 1 : ty;
-      if (nx < x + w - 2 && ny < y + h - 2 && !isBlocked(nx, ny)) {
-        tiles[ny][nx].cover = CoverType.HALF;
-      }
-    }
-    placed++;
-  }
+function stampFortifiedSanctum(tiles, slot) {
+  const cx = slot.center.x;
+  const cy = slot.center.y;
+  setCoverSafe(tiles, slot, cx - 1, cy, CoverType.HALF);
+  setCoverSafe(tiles, slot, cx + 1, cy, CoverType.HALF);
+  setCoverSafe(tiles, slot, cx - 2, cy + 2, CoverType.FULL);
+  setCoverSafe(tiles, slot, cx + 2, cy + 2, CoverType.FULL);
 }
 
 function buildSafePatrolWaypoints(tiles, slot) {
@@ -261,10 +502,10 @@ function buildSafePatrolWaypoints(tiles, slot) {
     { x: x + 2, y: y + h - 3 }
   ];
 
-  // Keep only walkable ground-level waypoints; fall back to room center if needed
+  const baseElev = slot.elevation;
   const safe = raw.filter((p) => {
     const cell = tiles[p.y][p.x];
-    return cell.cover === CoverType.NONE && cell.elevation === 0;
+    return !cell.isVoid && cell.cover === CoverType.NONE && cell.elevation === baseElev;
   });
 
   return safe.length >= 2 ? safe : [slot.center];

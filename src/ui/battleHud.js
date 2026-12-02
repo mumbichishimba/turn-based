@@ -115,8 +115,10 @@ export class BattleHUD {
     setTimeout(() => el.remove(), 980 / TimeScale.speed);
   }
 
-  renderFreeRoam(leader, wave = 1, maxWaves = 3, onFieldStrike = null) {
-    this.atBarEl.innerHTML = `<div class="at-header">FREE ROAM · Wave ${wave}/${maxWaves}</div>`;
+  renderFreeRoam(leader, wave = 1, maxWaves = 3, onFieldStrike = null, dungeonState = null) {
+    const keyBadge = dungeonState ? ` · Keys ${dungeonState.keys}/2` : '';
+    const buffBadge = dungeonState?.hasteNextCombat ? ' · Haste' : '';
+    this.atBarEl.innerHTML = `<div class="at-header">FREE ROAM · Floor ${wave}/${maxWaves}${keyBadge}${buffBadge}</div>`;
     this.renderUnitCard(leader);
     this.actionBarEl.innerHTML = `
       <div class="confirm-summary">

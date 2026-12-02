@@ -102,9 +102,13 @@ function enterFreeRoamMode() {
   sceneCtrl.clearOverlays();
   patrolMgr.setVisible(true);
   freeRoam.enterFreeRoam();
-  hud.renderFreeRoam(freeRoam.leader, combatManager.wave, combatManager.maxWaves, () => {
-    freeRoam.attemptFieldStrike(patrolMgr.pods);
-  });
+  hud.renderFreeRoam(
+    freeRoam.leader,
+    combatManager.wave,
+    combatManager.maxWaves,
+    () => freeRoam.attemptFieldStrike(patrolMgr.pods),
+    combatManager.dungeonState
+  );
 }
 
 async function triggerCombatFromRoam(encounter) {
@@ -390,9 +394,13 @@ window.addEventListener('keydown', (e) => {
   if (gameMode === 'FREE_ROAM') {
     if (e.key >= '1' && e.key <= '4') {
       freeRoam.setLeader(Number(e.key) - 1);
-      hud.renderFreeRoam(freeRoam.leader, combatManager.wave, combatManager.maxWaves, () => {
-        freeRoam.attemptFieldStrike(patrolMgr.pods);
-      });
+      hud.renderFreeRoam(
+        freeRoam.leader,
+        combatManager.wave,
+        combatManager.maxWaves,
+        () => freeRoam.attemptFieldStrike(patrolMgr.pods),
+        combatManager.dungeonState
+      );
     } else if (e.key === ' ' || k === 'f') {
       e.preventDefault();
       freeRoam.attemptFieldStrike(patrolMgr.pods);
@@ -442,12 +450,27 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
       const cell = sceneCtrl.grid.inBounds(lc.x, lc.y) ? sceneCtrl.grid.cells[lc.x][lc.y] : null;
       if (cell && cell.roomId >= 0) {
         minimap.markDiscovered(cell.roomId);
+        const curRoom = combatManager.dungeonFloor.rooms[cell.roomId];
+        if (
+          curRoom?.terminal?.unlocked &&
+          !curRoom.terminal.claimed &&
+          Math.abs(lc.x - curRoom.terminal.x) <= 1 &&
+          Math.abs(lc.y - curRoom.terminal.y) <= 1
+        ) {
+          combatManager.claimTerminal(curRoom, freeRoam.leader);
+          hud.renderFreeRoam(
+            freeRoam.leader,
+            combatManager.wave,
+            combatManager.maxWaves,
+            () => freeRoam.attemptFieldStrike(patrolMgr.pods),
+            combatManager.dungeonState
+          );
+        }
       }
       minimap.render(lc, patrolMgr.pods);
 
-      const exitRoom = combatManager.dungeonFloor.rooms[combatManager.dungeonFloor.rooms.length - 1];
       const ex = combatManager.dungeonFloor.exitCell;
-      if (minimap.roomStates.get(exitRoom.id) === 'CLEARED' && lc.x === ex.x && lc.y === ex.y) {
+      if ((combatManager.dungeonState?.keys ?? 0) >= 1 && lc.x === ex.x && lc.y === ex.y) {
         freeRoam.exitFreeRoam();
         gameMode = 'TURN_BASED_COMBAT';
         combatManager.completeDungeonFloor();

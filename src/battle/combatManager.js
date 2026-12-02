@@ -73,11 +73,12 @@ export class CombatManager {
     this.timeline = [];
 
     this.dungeonFloor = null;
+    this.dungeonState = null;
     const playerRoster = ['knight', 'ranger', 'stormcaller', 'lithomancer'];
     const playerUnits = [];
 
     if (roomType === 'dungeon_floor') {
-      const floor = generateDungeonFloor(this.rng, 5);
+      const floor = generateDungeonFloor(this.rng, 7);
       this.dungeonFloor = floor;
       this.grid.initialize(floor.width, floor.height);
 
@@ -87,6 +88,8 @@ export class CombatManager {
           const cell = this.grid.cells[x][y];
           cell.cover = t.cover;
           cell.elevation = t.elevation;
+          cell.isVoid = Boolean(t.isVoid);
+          cell.isConduit = Boolean(t.isConduit);
           cell.roomId = t.roomId;
           if (t.isStair && t.stairDir) {
             this.grid.setStair(x, y, t.stairDir, true);
@@ -95,15 +98,74 @@ export class CombatManager {
       }
       this.grid.buildThemedFloor('default');
 
+      // Volatile Aether Conduit crystals
+      const conduitGeo = new THREE.CylinderGeometry(0.22, 0.32, 1.35, 8);
+      const conduitMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.2, roughness: 0.3
+      });
+      for (let y = 0; y < floor.height; y++) {
+        for (let x = 0; x < floor.width; x++) {
+          if (floor.tiles[y][x].isConduit) {
+            const cMesh = new THREE.Mesh(conduitGeo, conduitMat);
+            cMesh.position.copy(this.grid.gridToWorld(x, y, 0.72));
+            this.grid.geometryGroup.add(cMesh);
+          }
+        }
+      }
+
+      // Aether Seal barrier on ANTECHAMBER -> EXIT doorway
+      const sealMat = new THREE.MeshBasicMaterial({
+        color: 0xef4444, transparent: true, opacity: 0.55, side: THREE.DoubleSide
+      });
+      const sealGeo = new THREE.BoxGeometry(this.grid.tileSize * 0.92, 2.4, this.grid.tileSize * 0.35);
+      for (const sc of floor.sealCells) {
+        this.grid.cells[sc.x][sc.y].cover = CoverType.WALL;
+        const sm = new THREE.Mesh(sealGeo, sealMat);
+        sm.position.copy(this.grid.gridToWorld(sc.x, sc.y, 1.2));
+        this.grid.geometryGroup.add(sm);
+      }
+      this.grid._rebuildCoverInstances();
+
+      // Key & Bonus Pedestal terminals
+      const terminalMeshes = new Map();
+      const pedGeo = new THREE.RingGeometry(0.45, 0.72, 20);
+      for (const room of floor.rooms) {
+        if (!room.terminal) continue;
+        const colorHex =
+          room.terminal.kind === 'KEY'
+            ? 0xeab308
+            : room.terminal.bonusType === 'aether_reliquary'
+            ? 0x22c55e
+            : room.terminal.bonusType === 'chrono_spire'
+            ? 0x38bdf8
+            : 0xf59e0b;
+        const pedMat = new THREE.MeshBasicMaterial({
+          color: colorHex, transparent: true, opacity: 0.32, side: THREE.DoubleSide
+        });
+        const ped = new THREE.Mesh(pedGeo, pedMat);
+        ped.rotation.x = -Math.PI / 2;
+        ped.position.copy(this.grid.gridToWorld(room.terminal.x, room.terminal.y, 0.08));
+        this.grid.geometryGroup.add(ped);
+        terminalMeshes.set(room.id, ped);
+      }
+
       // Exit portal marker in EXIT room
       const ex = floor.exitCell;
       const exitRing = new THREE.Mesh(
         new THREE.RingGeometry(0.55, 0.85, 24),
-        new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.8, side: THREE.DoubleSide })
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
       );
       exitRing.rotation.x = -Math.PI / 2;
       exitRing.position.copy(this.grid.gridToWorld(ex.x, ex.y, 0.08));
       this.grid.geometryGroup.add(exitRing);
+
+      this.dungeonState = {
+        keys: 0,
+        armorBonus: 0,
+        hasteNextCombat: false,
+        sealMat,
+        terminalMeshes
+      };
 
       const spawnOffsets = [{ x: 0, y: 0 }, { x: -1, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 1 }];
       playerRoster.forEach((key, idx) => {
@@ -121,8 +183,10 @@ export class CombatManager {
       let enemyIdx = 0;
       floor.pods.forEach((podSpec, podIdx) => {
         const groupKeys =
-          podSpec.role === 'EXIT'
+          podSpec.role === 'ANTECHAMBER'
             ? ['striker_shell', 'aether_fusilier', 'archon_vessel']
+            : podSpec.role === 'BONUS'
+            ? ['striker_shell', 'aether_fusilier']
             : podIdx % 2 === 0
             ? ['striker_shell', 'aether_fusilier']
             : ['striker_shell', 'archon_vessel'];
@@ -133,6 +197,10 @@ export class CombatManager {
           const safeSpawn = this.grid.isSolid(spawn.x, spawn.y) ? wp0 : spawn;
           const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], safeSpawn, this.grid, this.scene);
           if (this.missionOptions.fortifiedEnemies) u.addShield(2);
+          if (podSpec.role === 'ANTECHAMBER') {
+            u.armor += 2;
+            u.addShield(3);
+          }
           if (this.missionOptions.acceleratedAT) {
             u.spd = Math.round(u.spd * 1.2);
             u.at = Math.round(1000 / u.spd);
@@ -147,7 +215,8 @@ export class CombatManager {
           role: podSpec.role,
           waypoints: podSpec.waypoints,
           enemies: podUnits,
-          activated: false
+          activated: false,
+          shattered: false
         });
       });
     } else {
@@ -213,9 +282,12 @@ export class CombatManager {
     await this._snapUnitsToNearestFreeCells([...players, ...podEnemies]);
 
     this.timeline = [];
+    const hasteOffset = this.dungeonState?.hasteNextCombat ? -15 : 0;
+    if (this.dungeonState) this.dungeonState.hasteNextCombat = false;
+
     players.forEach((u, idx) => {
-      const baseAT = Math.round(1000 / u.spd) + idx;
-      const at = opening === 'AMBUSH' ? baseAT + 15 : baseAT;
+      const baseAT = Math.round(1000 / u.spd) + idx + hasteOffset;
+      const at = Math.max(0, opening === 'AMBUSH' ? baseAT + 15 : baseAT);
       this.timeline.push({ kind: 'unit', at, ref: u });
     });
 
@@ -228,10 +300,11 @@ export class CombatManager {
       }
     }
 
+    const shatterPenalty = podObj?.shattered ? 20 : 0;
     podEnemies.forEach((e, idx) => {
       if (e.isDead()) return;
       e.setVisibleInFoW(true);
-      const baseAT = Math.round(1000 / e.spd) + idx;
+      const baseAT = Math.round(1000 / e.spd) + idx + shatterPenalty;
       const at =
         opening === 'PREEMPTIVE'
           ? baseAT + 30
@@ -1003,6 +1076,16 @@ export class CombatManager {
       const clearedRoomIds = this.pods
         .filter((p) => p.activated && p.enemies.every((e) => e.isDead()) && p.roomId !== undefined)
         .map((p) => p.roomId);
+      if (this.dungeonFloor && this.dungeonState) {
+        for (const rid of clearedRoomIds) {
+          const rm = this.dungeonFloor.rooms.find((r) => r.id === rid);
+          if (rm?.terminal && !rm.terminal.unlocked) {
+            rm.terminal.unlocked = true;
+            const ped = this.dungeonState.terminalMeshes.get(rid);
+            if (ped) ped.material.opacity = 0.9;
+          }
+        }
+      }
       this.timeline = [];
       this.activeUnit = null;
       this._log('Room cleared! Returning to Free Roam.', 'player');
@@ -1010,6 +1093,80 @@ export class CombatManager {
       return true;
     }
     return false;
+  }
+
+  claimTerminal(room, leaderUnit) {
+    if (!room?.terminal || !room.terminal.unlocked || room.terminal.claimed || !this.dungeonState) return null;
+    room.terminal.claimed = true;
+    const ped = this.dungeonState.terminalMeshes.get(room.id);
+    if (ped) ped.material.opacity = 0.15;
+
+    const pos = leaderUnit?.mesh?.position?.clone() || this.grid.gridToWorld(room.terminal.x, room.terminal.y, 1);
+
+    if (room.terminal.kind === 'KEY') {
+      this.dungeonState.keys += 1;
+      this.updateSealState();
+      this._emitFloat(pos, `+1 KEY (${this.dungeonState.keys}/2)`, 'crit');
+      this._log(`Aether Key claimed (${this.dungeonState.keys}/2)!`, 'player');
+      return 'key';
+    }
+
+    const bType = room.terminal.bonusType;
+    if (bType === 'aether_reliquary') {
+      for (const u of this.units) {
+        if (u.data.faction === Faction.RADIANT) {
+          u.hp = u.maxHp;
+          u.mesh.visible = true;
+        }
+      }
+      this._emitFloat(pos, 'FULL SQUAD HEAL!', 'heal');
+      this._log('Aether Reliquary: Full Squad Heal & Revive!', 'player');
+    } else if (bType === 'chrono_spire') {
+      this.dungeonState.hasteNextCombat = true;
+      this._emitFloat(pos, 'HASTE BLESSING!', 'shield');
+      this._log('Chrono Spire: Squad gains -15 AT delay next combat!', 'player');
+    } else {
+      this.dungeonState.armorBonus += 1;
+      for (const u of this.units) {
+        if (u.data.faction === Faction.RADIANT && !u.isDead()) u.armor += 1;
+      }
+      this._emitFloat(pos, '+1 SQUAD ARMOR!', 'shield');
+      this._log('Forge Cache: +1 Armor to all Radiant units!', 'player');
+    }
+    return bType;
+  }
+
+  updateSealState() {
+    if (!this.dungeonFloor || !this.dungeonState) return;
+    const keys = this.dungeonState.keys;
+    const { sealMat } = this.dungeonState;
+
+    if (keys === 1) {
+      sealMat.color.setHex(0xf59e0b);
+      sealMat.opacity = 0.28;
+      for (const sc of this.dungeonFloor.sealCells) {
+        this.grid.cells[sc.x][sc.y].cover = CoverType.NONE;
+      }
+      this.grid._rebuildCoverInstances();
+      this._log('Aether Seal unlocked (Amber)! Antechamber remains Fortified.', 'system');
+    } else if (keys >= 2) {
+      sealMat.color.setHex(0x38bdf8);
+      sealMat.opacity = 0.18;
+      for (const sc of this.dungeonFloor.sealCells) {
+        this.grid.cells[sc.x][sc.y].cover = CoverType.NONE;
+      }
+      this.grid._rebuildCoverInstances();
+
+      const antePod = this.pods.find((p) => p.role === 'ANTECHAMBER');
+      if (antePod && !antePod.shattered) {
+        antePod.shattered = true;
+        for (const e of antePod.enemies) {
+          e.armor = Math.max(0, e.armor - 2);
+          e.shield = 0;
+        }
+      }
+      this._log('2 Keys claimed! Antechamber fortification SHATTERED (Cyan)!', 'player');
+    }
   }
 
   completeDungeonFloor() {
