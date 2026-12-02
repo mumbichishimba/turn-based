@@ -118,17 +118,25 @@ export function buildAncientFortress(grid) {
   reg.getCell(13, 8, 'courtyard_low').cover = CoverType.HALF;
   reg.getCell(13, 12, 'courtyard_low').cover = CoverType.HALF;
 
-  // Ramp: Entrance Hall (0) <-> Sunken Courtyard (-1) at x: 7..9, y: 18 -> y: 16
+  // Ramp: Entrance Hall (0) <-> ramp_courtyard (-0.5) <-> Sunken Courtyard (-1)
+  const rampSurf = reg.registerSurface({
+    id: 'ramp_courtyard', roomId: 1, elevation: -0.5, worldY: -0.5 * STOREY_HEIGHT,
+    bounds: { x: 7, y: 17, w: 3, h: 1 }, surfaceType: 'ramp'
+  });
   for (let rx = 7; rx <= 9; rx++) {
+    reg.setSurfaceCell('ramp_courtyard', rx, 17, {
+      x: rx, y: 17, cover: CoverType.NONE, occupant: null,
+      elevation: -0.5, worldY: -0.5 * STOREY_HEIGHT, isStair: false, isVoid: false, visibility: 2, roomId: 1
+    });
     reg.registerConnector({
-      id: `ramp_${rx}`,
-      type: 'ramp',
-      fromSurfaceId: 'surface_0',
-      toSurfaceId: 'courtyard_low',
-      fromCell: { x: rx, y: 18 },
-      toCell: { x: rx, y: 16 },
-      bidirectional: true,
-      cost: 1
+      id: `ramp_a_${rx}`, type: 'ramp',
+      fromSurfaceId: 'surface_0', toSurfaceId: 'ramp_courtyard',
+      fromCell: { x: rx, y: 18 }, toCell: { x: rx, y: 17 }, bidirectional: true, cost: 1
+    });
+    reg.registerConnector({
+      id: `ramp_b_${rx}`, type: 'ramp',
+      fromSurfaceId: 'ramp_courtyard', toSurfaceId: 'courtyard_low',
+      fromCell: { x: rx, y: 17 }, toCell: { x: rx, y: 16 }, bidirectional: true, cost: 1
     });
   }
   createSlopedConnectorVisual(grid, 8, 18, 0, 8, 16, -STOREY_HEIGHT, 3, 0x3b495e);
@@ -142,17 +150,29 @@ export function buildAncientFortress(grid) {
   reg.getCell(13, 7, 'gallery_balcony').cover = CoverType.HALF;
   reg.getCell(13, 13, 'gallery_balcony').cover = CoverType.HALF;
 
-  // Staircase: Entrance Hall (0) <-> Grand Gallery (+2) at x: 4..5, y: 18 -> y: 15
+  // Staircase: Entrance Hall (0) <-> stair_gallery (+0.67 / +1.33) <-> Grand Gallery (+2)
+  reg.registerSurface({
+    id: 'stair_gallery', roomId: 2, elevation: 1, worldY: STOREY_HEIGHT,
+    bounds: { x: 4, y: 16, w: 2, h: 2 }, surfaceType: 'ramp'
+  });
   for (let sx = 4; sx <= 5; sx++) {
+    reg.setSurfaceCell('stair_gallery', sx, 17, {
+      x: sx, y: 17, cover: CoverType.NONE, occupant: null,
+      elevation: 0.67, worldY: 0.67 * STOREY_HEIGHT, isStair: false, isVoid: false, visibility: 2, roomId: 2
+    });
+    reg.setSurfaceCell('stair_gallery', sx, 16, {
+      x: sx, y: 16, cover: CoverType.NONE, occupant: null,
+      elevation: 1.33, worldY: 1.33 * STOREY_HEIGHT, isStair: false, isVoid: false, visibility: 2, roomId: 2
+    });
     reg.registerConnector({
-      id: `stair_gal_${sx}`,
-      type: 'stair',
-      fromSurfaceId: 'surface_0',
-      toSurfaceId: 'gallery_balcony',
-      fromCell: { x: sx, y: 18 },
-      toCell: { x: sx, y: 15 },
-      bidirectional: true,
-      cost: 2
+      id: `stair_gal_a_${sx}`, type: 'stair',
+      fromSurfaceId: 'surface_0', toSurfaceId: 'stair_gallery',
+      fromCell: { x: sx, y: 18 }, toCell: { x: sx, y: 17 }, bidirectional: true, cost: 1
+    });
+    reg.registerConnector({
+      id: `stair_gal_b_${sx}`, type: 'stair',
+      fromSurfaceId: 'stair_gallery', toSurfaceId: 'gallery_balcony',
+      fromCell: { x: sx, y: 16 }, toCell: { x: sx, y: 15 }, bidirectional: true, cost: 1
     });
   }
   createSlopedConnectorVisual(grid, 4.5, 18, 0, 4.5, 15, 2 * STOREY_HEIGHT, 2, 0x52496b);
@@ -196,7 +216,29 @@ export function buildAncientFortress(grid) {
   }
   createSlopedConnectorVisual(grid, 18, 10, 2 * STOREY_HEIGHT, 19, 10, 3 * STOREY_HEIGHT, 3, 0x5b466b);
 
-  // One-way Drop Ledge from Watchtower (+3) down to East Terrace (0)
+  // Support columns anchoring elevated decks to courtyard_low (-2.2)
+  const pillarMat = new THREE.MeshStandardMaterial({ color: 0x262936, roughness: 0.85, metalness: 0.15 });
+  const pillarCoords = [
+    { x: 4.3, y: 6.3, topY: 2 * STOREY_HEIGHT },
+    { x: 13.7, y: 6.3, topY: 2 * STOREY_HEIGHT },
+    { x: 13.7, y: 15.7, topY: 2 * STOREY_HEIGHT },
+    { x: 19.3, y: 7.3, topY: 3 * STOREY_HEIGHT },
+    { x: 25.7, y: 7.3, topY: 3 * STOREY_HEIGHT },
+    { x: 25.7, y: 14.7, topY: 3 * STOREY_HEIGHT }
+  ];
+  const baseBottom = -STOREY_HEIGHT;
+  for (const pc of pillarCoords) {
+    const h = pc.topY - baseBottom - 0.25;
+    const col = new THREE.Mesh(new THREE.BoxGeometry(0.65, h, 0.65), pillarMat);
+    col.position.set(pc.x * grid.tileSize, baseBottom + h * 0.5, pc.y * grid.tileSize);
+    col.castShadow = true;
+    col.receiveShadow = true;
+    grid.geometryGroup.add(col);
+  }
+
+  // One-way Drop Ledge from Watchtower (+3) down to East Terrace (0) + glowing ledge markers
+  const dropMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.85, side: THREE.DoubleSide });
+  const dropGeo = new THREE.PlaneGeometry(grid.tileSize * 0.72, 0.35);
   for (let dx = 21; dx <= 22; dx++) {
     reg.registerConnector({
       id: `drop_wt_${dx}`,
@@ -208,11 +250,17 @@ export function buildAncientFortress(grid) {
       bidirectional: false,
       cost: 1
     });
+    const marker = new THREE.Mesh(dropGeo, dropMat);
+    marker.rotation.x = -Math.PI / 2;
+    marker.position.copy(grid.gridToWorld(dx, 14, 0.06, 'watchtower'));
+    marker.position.z += grid.tileSize * 0.35;
+    grid.geometryGroup.add(marker);
   }
 
-  // Spawn visual props for Watchtower Relic Altar
+  // Spawn visual props for Watchtower Relic Altar & rebuild cover instances for all surfaces
   const altarPos = grid.gridToWorld(22, 10, 0, 'watchtower');
   grid.spawnRelicAltarProp(altarPos.x, altarPos.z, altarPos.y);
+  grid._rebuildCoverInstances();
 
   return {
     playerSpawns: [

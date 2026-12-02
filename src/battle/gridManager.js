@@ -364,7 +364,10 @@ export class GridManager {
 
     for (const surface of this.surfaceRegistry.surfaces.values()) {
       if (!surface.material) continue;
-      if (mode === 'auto' && surface.elevation > viewerElevation) {
+      if (mode === 'below' && surface.elevation > 0) {
+        surface.material.transparent = true;
+        surface.material.opacity = 0.2;
+      } else if (mode === 'auto' && surface.elevation > viewerElevation) {
         const b = surface.bounds;
         const under = gx >= b.x - 1 && gx <= b.x + b.w && gy >= b.y - 1 && gy <= b.y + b.h;
         surface.material.transparent = under;
@@ -509,10 +512,10 @@ export class GridManager {
 
   // --- Fog of War (3C) ---
   recomputeVisibility(playerUnits) {
-    for (let x = 0; x < this.width; x++) {
-      for (let y = 0; y < this.height; y++) {
-        if (this.cells[x][y].visibility === VisibilityState.VISIBLE) {
-          this.cells[x][y].visibility = VisibilityState.EXPLORED;
+    for (const surf of this.surfaceRegistry.surfaces.values()) {
+      for (const cell of surf.cells.values()) {
+        if (cell.visibility === VisibilityState.VISIBLE) {
+          cell.visibility = VisibilityState.EXPLORED;
         }
       }
     }
@@ -521,12 +524,12 @@ export class GridManager {
       if (u.isDead()) continue;
       const uCell = u.mesh ? this.worldToGrid(u.mesh.position) : u.gridPos;
       const radius = 9 + (this.getElevation(uCell.x, uCell.y, u.surfaceId) > 0 ? 1 : 0);
-      for (let x = 0; x < this.width; x++) {
-        for (let y = 0; y < this.height; y++) {
-          if (this.cells[x][y].visibility === VisibilityState.VISIBLE) continue;
-          const dist = Math.hypot(x - uCell.x, y - uCell.y);
-          if (dist <= radius && this.hasLineOfSight(uCell, { x, y })) {
-            this.cells[x][y].visibility = VisibilityState.VISIBLE;
+      for (const surf of this.surfaceRegistry.surfaces.values()) {
+        for (const cell of surf.cells.values()) {
+          if (cell.visibility === VisibilityState.VISIBLE) continue;
+          const dist = Math.hypot(cell.x - uCell.x, cell.y - uCell.y);
+          if (dist <= radius && this.hasLineOfSight(uCell, cell)) {
+            cell.visibility = VisibilityState.VISIBLE;
           }
         }
       }
@@ -542,9 +545,10 @@ export class GridManager {
     }
   }
 
-  isCellVisible(x, y) {
-    if (!this.fogEnabled) return this.inBounds(x, y);
-    return this.inBounds(x, y) && this.cells[x][y].visibility === VisibilityState.VISIBLE;
+  isCellVisible(x, y, surfaceId = null) {
+    if (!this.fogEnabled) return Boolean(this.getCell(x, y, surfaceId));
+    const cell = this.getCell(x, y, surfaceId);
+    return Boolean(cell && cell.visibility === VisibilityState.VISIBLE);
   }
 
   // --- Cell Mutations: Ferric Bulwark & Telegraphed Rift ---
@@ -922,6 +926,25 @@ export class GridManager {
               }
             }
           }
+        }
+      }
+    }
+
+    for (const surf of this.surfaceRegistry.surfaces.values()) {
+      if (surf.id === 'surface_0') continue;
+      for (const cell of surf.cells.values()) {
+        if (cell.cover === CoverType.NONE || cell.visual) continue;
+        const elevY = cell.worldY;
+        _dummy.rotation.set(0, 0, 0);
+        _dummy.scale.set(1, 1, 1);
+        if (cell.cover === CoverType.HALF) {
+          _dummy.position.set((cell.x + 0.5) * this.tileSize, elevY + 0.41, (cell.y + 0.5) * this.tileSize);
+          _dummy.updateMatrix();
+          half.setMatrixAt(cHalf++, _dummy.matrix);
+        } else if (cell.cover === CoverType.FULL) {
+          _dummy.position.set((cell.x + 0.5) * this.tileSize, elevY + 1.025, (cell.y + 0.5) * this.tileSize);
+          _dummy.updateMatrix();
+          full.setMatrixAt(cFull++, _dummy.matrix);
         }
       }
     }

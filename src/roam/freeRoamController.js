@@ -173,6 +173,7 @@ export class FreeRoamController {
     this._updateFollowers(dt);
     this._updateVisualTelegraphs(pods);
     this.sceneCtrl.desiredTarget.x = this.leader.mesh.position.x;
+    this.sceneCtrl.desiredTarget.y = this.leader.mesh.position.y - 0.9;
     this.sceneCtrl.desiredTarget.z = this.leader.mesh.position.z;
   }
 

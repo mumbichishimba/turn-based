@@ -115,7 +115,7 @@ function updateFreeRoamVisibility(force = false) {
   if (!force && key === _lastFoWCellKey) return;
   _lastFoWCellKey = key;
   const players = combatManager.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead());
-  sceneCtrl.grid.updateVisibility(players);
+  sceneCtrl.grid.recomputeVisibility(players);
 }
 
 function enterFreeRoamMode() {
@@ -394,9 +394,11 @@ function handleTileHover(cell, pointerPos) {
 
 const btnLayerView = document.getElementById('btn-layer-view');
 function toggleLayerView() {
-  sceneCtrl.layerViewMode = sceneCtrl.layerViewMode === 'auto' ? 'all' : 'auto';
+  const order = ['auto', 'below', 'all'];
+  const next = order[(order.indexOf(sceneCtrl.layerViewMode || 'auto') + 1) % order.length];
+  sceneCtrl.layerViewMode = next;
   if (btnLayerView) {
-    btnLayerView.textContent = sceneCtrl.layerViewMode === 'auto' ? 'Layer: Auto' : 'Layer: All';
+    btnLayerView.textContent = next === 'auto' ? 'Layer: Auto' : next === 'below' ? 'Layer: Below' : 'Layer: All';
   }
 }
 btnLayerView?.addEventListener('click', toggleLayerView);

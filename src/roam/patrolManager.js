@@ -342,7 +342,7 @@ export class PatrolManager {
     return mesh;
   }
 
-  _updateClippedConeGeometry(mesh, originWorld, facing, sourceElev) {
+  _updateClippedConeGeometry(mesh, originWorld, facing, sourceElev, surfaceId = 'surface_0') {
     const { rangeTiles, angleRad } = mesh.userData;
     const tileSize = this.grid.tileSize;
     const stepTiles = 0.35;
@@ -367,10 +367,9 @@ export class PatrolManager {
         const cx = Math.floor(wx / tileSize);
         const cy = Math.floor(wz / tileSize);
 
-        if (!this.grid.inBounds(cx, cy)) break;
-        const cell = this.grid.cells[cx][cy];
-        if (cell.isVoid || cell.cover === CoverType.FULL || cell.cover === CoverType.WALL) break;
-        if (this.grid.getElevation(cx, cy) > sourceElev) break;
+        const cell = this.grid.getCell(cx, cy, surfaceId);
+        if (!cell || cell.isVoid || cell.cover === CoverType.FULL || cell.cover === CoverType.WALL) break;
+        if (cell.elevation > sourceElev) break;
         hitDistTiles = d;
       }
 
@@ -385,29 +384,30 @@ export class PatrolManager {
   }
 
   _updateConeVisual(pod, lead, rebuildGeometry = true) {
+    const surfId = lead.surfaceId || 'surface_0';
     const cell = this.grid.worldToGrid(lead.mesh.position);
-    if (!this.grid.isCellVisible(cell.x, cell.y)) {
+    if (!this.grid.isCellVisible(cell.x, cell.y, surfId)) {
       pod.coneMesh.visible = false;
       pod.subConeMesh.visible = false;
       return;
     }
-    const elev = this.grid.getElevation(cell.x, cell.y);
-    const y = elev * ELEVATION_HEIGHT + 0.06;
+    const elev = this.grid.getElevation(cell.x, cell.y, surfId);
+    const y = this.grid.getElevationY(cell.x, cell.y, surfId) + 0.06;
 
     const color = pod.state === 'ALERT' ? 0xef4444 : pod.state === 'SUSPICIOUS' ? 0xfacc15 : 0xf59e0b;
     pod.coneMesh.material.color.setHex(color);
     pod.coneMesh.visible = true;
     pod.coneMesh.position.set(lead.mesh.position.x, y, lead.mesh.position.z);
     if (rebuildGeometry) {
-      this._updateClippedConeGeometry(pod.coneMesh, lead.mesh.position, pod.patrolFacing, elev);
+      this._updateClippedConeGeometry(pod.coneMesh, lead.mesh.position, pod.patrolFacing, elev, surfId);
     }
 
-    if (elev > 0) {
+    if (elev > 0 && surfId === 'surface_0') {
       pod.subConeMesh.visible = true;
       pod.subConeMesh.material.color.setHex(color);
       pod.subConeMesh.position.set(lead.mesh.position.x, 0.06, lead.mesh.position.z);
       if (rebuildGeometry) {
-        this._updateClippedConeGeometry(pod.subConeMesh, lead.mesh.position, pod.patrolFacing, 0);
+        this._updateClippedConeGeometry(pod.subConeMesh, lead.mesh.position, pod.patrolFacing, 0, 'surface_0');
       }
     } else {
       pod.subConeMesh.visible = false;

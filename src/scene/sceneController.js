@@ -237,13 +237,15 @@ export class SceneController {
     if (!this.grid.walkableMeshes.length) return null;
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
     const hits = this.raycaster.intersectObjects(this.grid.walkableMeshes, false);
-    if (hits.length === 0) return null;
-    const hit = hits[0];
-    const surfaceId = hit.object.userData?.surfaceId || 'surface_0';
-    const cell = hit.object.userData?.gridCell ?? this.grid.worldToGrid(hit.point);
-    const navCell = this.grid.getCell(cell.x, cell.y, surfaceId);
-    if (!navCell || navCell.isVoid) return null;
-    return { x: cell.x, y: cell.y, surfaceId };
+    for (const hit of hits) {
+      if (hit.object.material?.transparent && hit.object.material.opacity < 0.5) continue;
+      const surfaceId = hit.object.userData?.surfaceId || 'surface_0';
+      const cell = hit.object.userData?.gridCell ?? this.grid.worldToGrid(hit.point);
+      const navCell = this.grid.getCell(cell.x, cell.y, surfaceId);
+      if (!navCell || navCell.isVoid) continue;
+      return { x: cell.x, y: cell.y, surfaceId };
+    }
+    return null;
   }
 
   snapRotate(dir) {
@@ -252,7 +254,7 @@ export class SceneController {
 
   focusOnCell(cell) {
     if (!cell) return;
-    this.desiredTarget.copy(this.grid.gridToWorld(cell.x, cell.y, 0));
+    this.desiredTarget.copy(this.grid.gridToWorld(cell.x, cell.y, 0, cell.surfaceId || null));
   }
 
   shake(intensity = 0.18, durationMs = 120) {
