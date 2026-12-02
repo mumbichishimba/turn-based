@@ -778,6 +778,7 @@ export class GridManager {
     });
     inst.instanceMatrix.needsUpdate = true;
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+    inst.frustumCulled = false;
     this.floorInstanced = inst;
     this.geometryGroup.add(inst);
 
@@ -792,6 +793,7 @@ export class GridManager {
     const fogInst = new THREE.InstancedMesh(fogGeo, fogMat, this.width * this.height);
     fogInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     fogInst.visible = this.fogEnabled;
+    fogInst.frustumCulled = false;
     this.fogInstanced = fogInst;
     this.geometryGroup.add(fogInst);
     this._updateFogOverlay();
@@ -808,6 +810,7 @@ export class GridManager {
     const platInst = new THREE.InstancedMesh(platGeo, platMat, maxCells);
     platInst.castShadow = true;
     platInst.receiveShadow = true;
+    platInst.frustumCulled = false;
     platInst.count = 0;
     this.platformInstanced = platInst;
     this.walkableMeshes.push(platInst);
