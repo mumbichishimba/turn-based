@@ -1,6 +1,14 @@
 import * as THREE from 'three';
 import { FORMATIONS, updateSmoothHeading, updateFormationFollowers } from '../battle/formationHelper.js';
 
+const _fwd = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+const _right = new THREE.Vector3();
+const _moveDir = new THREE.Vector3();
+const _step = new THREE.Vector3();
+const _tryPos = new THREE.Vector3();
+const _wpDelta = new THREE.Vector3();
+
 export class FreeRoamController {
   constructor(grid, units, sceneCtrl, vfxManager, onTriggerCombat) {
     this.grid = grid;
@@ -257,27 +265,26 @@ export class FreeRoamController {
   _getCameraRelativeWASD(keys) {
     const x = (keys.has('d') || keys.has('arrowright') ? 1 : 0) - (keys.has('a') || keys.has('arrowleft') ? 1 : 0);
     const z = (keys.has('s') || keys.has('arrowdown') ? 1 : 0) - (keys.has('w') || keys.has('arrowup') ? 1 : 0);
-    if (x === 0 && z === 0) return new THREE.Vector3();
+    if (x === 0 && z === 0) return _moveDir.set(0, 0, 0);
 
-    const forward = new THREE.Vector3();
-    this.sceneCtrl.camera.getWorldDirection(forward);
-    forward.y = 0;
-    forward.normalize();
+    this.sceneCtrl.camera.getWorldDirection(_fwd);
+    _fwd.y = 0;
+    _fwd.normalize();
 
-    const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
-    return forward.multiplyScalar(-z).add(right.multiplyScalar(x)).normalize();
+    _right.crossVectors(_fwd, _up).normalize();
+    return _moveDir.copy(_fwd).multiplyScalar(-z).addScaledVector(_right, x).normalize();
   }
 
   _moveLeaderContinuous(dir, dt, speedMult = 1.0) {
     this.leaderFacing.copy(dir);
-    const step = dir.clone().multiplyScalar(this.moveSpeed * speedMult * dt);
+    _step.copy(dir).multiplyScalar(this.moveSpeed * speedMult * dt);
     const pos = this.leader.mesh.position;
 
-    const tryX = new THREE.Vector3(pos.x + step.x, pos.y, pos.z);
-    if (this._isWalkableWorldPos(pos, tryX)) pos.x = tryX.x;
+    _tryPos.set(pos.x + _step.x, pos.y, pos.z);
+    if (this._isWalkableWorldPos(pos, _tryPos)) pos.x = _tryPos.x;
 
-    const tryZ = new THREE.Vector3(pos.x, pos.y, pos.z + step.z);
-    if (this._isWalkableWorldPos(pos, tryZ)) pos.z = tryZ.z;
+    _tryPos.set(pos.x, pos.y, pos.z + _step.z);
+    if (this._isWalkableWorldPos(pos, _tryPos)) pos.z = _tryPos.z;
 
     this._syncElevationHeight(this.leader);
     this._recordBreadcrumb(pos);
@@ -287,8 +294,8 @@ export class FreeRoamController {
     const wp = this.clickWaypoints[0];
     const target = wp.pos ?? wp;
     const pos = this.leader.mesh.position;
-    const delta = new THREE.Vector3(target.x - pos.x, 0, target.z - pos.z);
-    const dist = delta.length();
+    _wpDelta.set(target.x - pos.x, 0, target.z - pos.z);
+    const dist = _wpDelta.length();
     const step = this.moveSpeed * speedMult * dt;
 
     if (wp.surfaceId) this.leader.surfaceId = wp.surfaceId;
@@ -301,10 +308,10 @@ export class FreeRoamController {
         this.destMarker.visible = false;
       }
     } else {
-      delta.normalize();
-      this.leaderFacing.copy(delta);
-      pos.x += delta.x * step;
-      pos.z += delta.z * step;
+      _wpDelta.normalize();
+      this.leaderFacing.copy(_wpDelta);
+      pos.x += _wpDelta.x * step;
+      pos.z += _wpDelta.z * step;
     }
 
     this._syncElevationHeight(this.leader);

@@ -21,6 +21,7 @@ export class Minimap {
     this.floor = null;
     this.scale = 1;
     this.roomStates = new Map();
+    this.revealAll = false;
   }
 
   setFloor(floor) {
@@ -60,7 +61,7 @@ export class Minimap {
     for (const edge of floor.edges) {
       const idA = edge.a ?? edge[0];
       const idB = edge.b ?? edge[1];
-      if (this.roomStates.get(idA) === 'UNSEEN' && this.roomStates.get(idB) === 'UNSEEN') continue;
+      if (!this.revealAll && this.roomStates.get(idA) === 'UNSEEN' && this.roomStates.get(idB) === 'UNSEEN') continue;
       const a = floor.rooms[idA].center;
       const b = floor.rooms[idB].center;
 
@@ -95,7 +96,7 @@ export class Minimap {
 
     for (const room of floor.rooms) {
       const state = this.roomStates.get(room.id);
-      if (state === 'UNSEEN') continue;
+      if (!this.revealAll && state === 'UNSEEN') continue;
 
       const { x, y, w, h } = room.rect;
       ctx.fillStyle = state === 'CLEARED' ? COLORS.CLEARED : (COLORS[room.role] || COLORS.COMBAT);

@@ -96,12 +96,7 @@ const debugPanel = new DebugPanel(
 );
 if (session.debug) debugPanel.show();
 
-function enterFreeRoamMode() {
-  gameMode = 'FREE_ROAM';
-  sceneCtrl.panKeysEnabled = false;
-  sceneCtrl.clearOverlays();
-  patrolMgr.setVisible(true);
-  freeRoam.enterFreeRoam();
+function refreshFreeRoamHud() {
   hud.renderFreeRoam(
     freeRoam.leader,
     combatManager.wave,
@@ -109,6 +104,15 @@ function enterFreeRoamMode() {
     () => freeRoam.attemptFieldStrike(patrolMgr.pods),
     combatManager.dungeonState
   );
+}
+
+function enterFreeRoamMode() {
+  gameMode = 'FREE_ROAM';
+  sceneCtrl.panKeysEnabled = false;
+  sceneCtrl.clearOverlays();
+  patrolMgr.setVisible(true);
+  freeRoam.enterFreeRoam();
+  refreshFreeRoamHud();
 }
 
 async function triggerCombatFromRoam(encounter) {
@@ -384,6 +388,26 @@ function toggleLayerView() {
 }
 btnLayerView?.addEventListener('click', toggleLayerView);
 
+const btnFowToggle = document.getElementById('btn-fow-toggle');
+function toggleFogOfWar() {
+  const next = !sceneCtrl.grid.fogEnabled;
+  sceneCtrl.grid.setFogEnabled(next);
+  minimap.revealAll = !next;
+  if (btnFowToggle) {
+    btnFowToggle.textContent = next ? 'FoW: On' : 'FoW: Off';
+  }
+  if (gameMode === 'TURN_BASED_COMBAT') {
+    combatManager._refreshVisibility();
+    sceneCtrl.refreshSpatialOverlays(
+      combatManager.activeUnit,
+      inputMode,
+      combatManager.units,
+      combatManager.state === CombatState.PLAYER_INPUT && !stagedAction
+    );
+  }
+}
+btnFowToggle?.addEventListener('click', toggleFogOfWar);
+
 window.addEventListener('keydown', (e) => {
   if (hud.isModalOpen()) {
     if (e.key === 'Escape') hud.closeModals();
@@ -400,17 +424,12 @@ window.addEventListener('keydown', (e) => {
   if (k === 'q') { sceneCtrl.snapRotate(-1); return; }
   if (k === 'e') { sceneCtrl.snapRotate(1); return; }
   if (k === 'l') { toggleLayerView(); return; }
+  if (k === 'g') { toggleFogOfWar(); return; }
 
   if (gameMode === 'FREE_ROAM') {
     if (e.key >= '1' && e.key <= '4') {
       freeRoam.setLeader(Number(e.key) - 1);
-      hud.renderFreeRoam(
-        freeRoam.leader,
-        combatManager.wave,
-        combatManager.maxWaves,
-        () => freeRoam.attemptFieldStrike(patrolMgr.pods),
-        combatManager.dungeonState
-      );
+      refreshFreeRoamHud();
     } else if (e.key === ' ' || k === 'f') {
       e.preventDefault();
       freeRoam.attemptFieldStrike(patrolMgr.pods);
@@ -468,13 +487,7 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
           Math.abs(lc.y - curRoom.terminal.y) <= 1
         ) {
           combatManager.claimTerminal(curRoom, freeRoam.leader);
-          hud.renderFreeRoam(
-            freeRoam.leader,
-            combatManager.wave,
-            combatManager.maxWaves,
-            () => freeRoam.attemptFieldStrike(patrolMgr.pods),
-            combatManager.dungeonState
-          );
+          refreshFreeRoamHud();
         }
       }
       minimap.render(lc, patrolMgr.pods);

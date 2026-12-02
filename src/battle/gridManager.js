@@ -69,6 +69,7 @@ export class GridManager {
     this.coverInstanced = { half: null, full: null, wall: null };
     this.abyssPlane = null;
     this.animatedProps = [];
+    this.fogEnabled = true;
     this.surfaceRegistry = new SurfaceRegistry(tileSize);
 
     this.initialize(width, height);
@@ -533,7 +534,15 @@ export class GridManager {
     this._updateFogOverlay();
   }
 
+  setFogEnabled(enabled) {
+    this.fogEnabled = Boolean(enabled);
+    if (this.fogInstanced) {
+      this.fogInstanced.visible = this.fogEnabled;
+    }
+  }
+
   isCellVisible(x, y) {
+    if (!this.fogEnabled) return this.inBounds(x, y);
     return this.inBounds(x, y) && this.cells[x][y].visibility === VisibilityState.VISIBLE;
   }
 
@@ -750,12 +759,13 @@ export class GridManager {
     const inst = new THREE.InstancedMesh(tileGeo, tileMat, nonVoid.length);
     inst.receiveShadow = true;
 
-    const dummy = new THREE.Object3D();
     const tintColor = new THREE.Color();
+    _dummy.rotation.set(0, 0, 0);
+    _dummy.scale.set(1, 1, 1);
     nonVoid.forEach((c, idx) => {
-      dummy.position.set((c.x + 0.5) * this.tileSize, -0.12, (c.y + 0.5) * this.tileSize);
-      dummy.updateMatrix();
-      inst.setMatrixAt(idx, dummy.matrix);
+      _dummy.position.set((c.x + 0.5) * this.tileSize, -0.12, (c.y + 0.5) * this.tileSize);
+      _dummy.updateMatrix();
+      inst.setMatrixAt(idx, _dummy.matrix);
       const rid = this.cells[c.x][c.y].roomId;
       const biome = roomBiomes && rid >= 0 ? roomBiomes.get(rid) : null;
       tintColor.setHex(biomeTints[biome] ?? 0xffffff);
@@ -776,6 +786,7 @@ export class GridManager {
     });
     const fogInst = new THREE.InstancedMesh(fogGeo, fogMat, this.width * this.height);
     fogInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    fogInst.visible = this.fogEnabled;
     this.fogInstanced = fogInst;
     this.geometryGroup.add(fogInst);
     this._updateFogOverlay();
@@ -924,22 +935,21 @@ export class GridManager {
 
   _updateFogOverlay() {
     if (!this.fogInstanced) return;
-    const dummy = new THREE.Object3D();
     let idx = 0;
     for (let x = 0; x < this.width; x++) {
       for (let y = 0; y < this.height; y++) {
         const cell = this.cells[x][y];
         if (cell.isVoid || cell.visibility === VisibilityState.VISIBLE) {
-          dummy.position.set(0, -100, 0);
-          dummy.scale.setScalar(0.001);
+          _dummy.position.set(0, -100, 0);
+          _dummy.scale.setScalar(0.001);
         } else {
           const elevY = this.getElevationY(x, y);
-          dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.04, (y + 0.5) * this.tileSize);
-          dummy.rotation.set(-Math.PI / 2, 0, 0);
-          dummy.scale.setScalar(cell.visibility === VisibilityState.UNSEEN ? 1.0 : 0.96);
+          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.04, (y + 0.5) * this.tileSize);
+          _dummy.rotation.set(-Math.PI / 2, 0, 0);
+          _dummy.scale.setScalar(cell.visibility === VisibilityState.UNSEEN ? 1.0 : 0.96);
         }
-        dummy.updateMatrix();
-        this.fogInstanced.setMatrixAt(idx++, dummy.matrix);
+        _dummy.updateMatrix();
+        this.fogInstanced.setMatrixAt(idx++, _dummy.matrix);
       }
     }
     this.fogInstanced.instanceMatrix.needsUpdate = true;
