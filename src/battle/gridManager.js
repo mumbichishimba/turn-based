@@ -263,6 +263,27 @@ export class GridManager {
     return reachable;
   }
 
+  findBestMeleeApproach(origin, targetPos, moveRange) {
+    let best = null;
+    for (const dir of CARDINAL_DIRS) {
+      const nx = targetPos.x + dir.x;
+      const ny = targetPos.y + dir.y;
+      if (!this.inBounds(nx, ny) || this.isSolid(nx, ny)) continue;
+      if (!this.canStep(nx, ny, targetPos.x, targetPos.y)) continue;
+      const path = this.getMovePath(origin, { x: nx, y: ny }, moveRange);
+      if (path.length <= 1) continue;
+      const cov = this.getBestAdjacentCover(nx, ny);
+      if (
+        !best ||
+        path.length < best.path.length ||
+        (path.length === best.path.length && cov > best.cover)
+      ) {
+        best = { cell: { x: nx, y: ny }, path, cover: cov };
+      }
+    }
+    return best;
+  }
+
   // --- Cover, Flanking, High Ground & Bresenham LoS ---
   getElevationAimBonus(attacker, defender) {
     const aElev = this.getElevation(attacker.x, attacker.y);

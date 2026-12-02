@@ -159,10 +159,22 @@ function buildCandidateAction(cell) {
     };
   }
 
-  if ((inputMode === 'projectile' || inputMode === 'melee') && sceneCtrl.cachedTargets.has(key)) {
-    const { unit: targetUnit } = sceneCtrl.cachedTargets.get(key);
-    const attackId = inputMode === 'projectile' ? unit.data.basicProjectile : unit.data.basicMelee;
+  if ((inputMode === 'projectile' || inputMode === 'melee' || (inputMode === 'move' && sceneCtrl.cachedTargets.has(key))) && sceneCtrl.cachedTargets.has(key)) {
+    const { unit: targetUnit, movePath } = sceneCtrl.cachedTargets.get(key);
+    const useMeleeId = unit.data.basicMelee;
+    const attackId = inputMode === 'projectile' ? unit.data.basicProjectile : useMeleeId;
     const atk = BASIC_ATTACKS[attackId];
+    if (movePath) {
+      return {
+        type: 'move_and_attack',
+        path: movePath,
+        attackId: useMeleeId,
+        targetUnit,
+        targetCell: { ...cell },
+        atDelay: 15 + 20,
+        label: `Move + ${atk.name} → ${targetUnit.data.name}`
+      };
+    }
     return {
       type: 'basic_attack',
       attackId,
@@ -176,7 +188,18 @@ function buildCandidateAction(cell) {
   if (inputMode.startsWith('skill:') && sceneCtrl.cachedTargets.has(key)) {
     const skillId = inputMode.slice(6);
     const skill = SKILLS[skillId];
-    const { unit: targetUnit, cell: targetCell } = sceneCtrl.cachedTargets.get(key);
+    const { unit: targetUnit, cell: targetCell, movePath } = sceneCtrl.cachedTargets.get(key);
+    if (movePath) {
+      return {
+        type: 'move_and_attack',
+        path: movePath,
+        skillId,
+        targetCell,
+        targetUnit,
+        atDelay: 15 + 25,
+        label: `Move + ${skill.name} → ${targetUnit.data.name}`
+      };
+    }
     return {
       type: 'skill',
       skillId,
@@ -250,27 +273,30 @@ function handleTileHover(cell, pointerPos) {
     return;
   }
 
-  if ((inputMode === 'projectile' || inputMode === 'melee' || inputMode.startsWith('skill:')) && sceneCtrl.cachedTargets.has(key)) {
+  if ((inputMode === 'projectile' || inputMode === 'melee' || inputMode === 'move' || inputMode.startsWith('skill:')) && sceneCtrl.cachedTargets.has(key)) {
     const target = sceneCtrl.cachedTargets.get(key);
     if (target.unit && target.unit.data.faction !== Faction.RADIANT) {
       const skill = inputMode === 'projectile'
         ? BASIC_ATTACKS[unit.data.basicProjectile]
-        : inputMode === 'melee'
+        : (inputMode === 'melee' || inputMode === 'move')
         ? BASIC_ATTACKS[unit.data.basicMelee]
         : SKILLS[inputMode.slice(6)];
-      const dist = Math.abs(unit.gridPos.x - target.unit.gridPos.x) + Math.abs(unit.gridPos.y - target.unit.gridPos.y);
-      const cover = sceneCtrl.grid.getCoverAgainst(unit.gridPos, target.unit.gridPos);
+      const attackerPos = target.movePath ? target.movePath[target.movePath.length - 1] : unit.gridPos;
+      const dist = Math.abs(attackerPos.x - target.unit.gridPos.x) + Math.abs(attackerPos.y - target.unit.gridPos.y);
+      const cover = sceneCtrl.grid.getCoverAgainst(attackerPos, target.unit.gridPos);
       const preview = calculateAttackPreview(unit, target.unit, skill, {
         cover,
         isFlanked: cover === CoverType.NONE,
         isMelee: Boolean(skill?.isMelee) || (dist <= 1 && inputMode !== 'projectile'),
         hasAtCritBonus: Boolean(unit.hasAtCritBonus),
-        attackerElevation: sceneCtrl.grid.getElevation(unit.gridPos.x, unit.gridPos.y),
+        attackerElevation: sceneCtrl.grid.getElevation(attackerPos.x, attackerPos.y),
         defenderElevation: sceneCtrl.grid.getElevation(target.unit.gridPos.x, target.unit.gridPos.y)
       });
       const dmgStr = preview.minDamage === preview.maxDamage ? `${preview.minDamage} DMG` : `${preview.minDamage}–${preview.maxDamage} DMG`;
-      hud.showHoverTip(`${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}`, pointerPos);
-      sceneCtrl.showHoverArea(cell, 0);
+      const prefix = target.movePath ? `Move + ${skill.name} (2 AP) · ` : '';
+      hud.showHoverTip(`${prefix}${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}`, pointerPos);
+      if (target.movePath) sceneCtrl.showHoverMoveAndTarget(target.movePath, cell);
+      else sceneCtrl.showHoverArea(cell, 0);
     } else if (inputMode.startsWith('skill:')) {
       const skill = SKILLS[inputMode.slice(6)];
       sceneCtrl.showHoverArea(cell, skill?.aoeRadius ?? 0);

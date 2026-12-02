@@ -320,6 +320,20 @@ export class CombatManager {
     try {
       if (action.type === 'move') {
         await this._executeMove(unit, action.path, false, false, action.apCost ?? 1);
+      } else if (action.type === 'move_and_attack') {
+        await this._executeMove(unit, action.path, false, false, 1);
+        if (!unit.isDead() && action.targetUnit && !action.targetUnit.isDead()) {
+          if (action.skillId) {
+            await this._executeSkill(unit, SKILLS[action.skillId], action.targetUnit.gridPos, action.targetUnit);
+          } else {
+            unit.spendAp(1, 20);
+            const atkDef = action.attackId ? BASIC_ATTACKS[action.attackId] : null;
+            await this._resolveAttack(unit, action.targetUnit, {
+              ...(atkDef || { damageMult: 1.0 }),
+              isProjectile: false
+            });
+          }
+        }
       } else if (action.type === 'basic_attack') {
         unit.spendAp(1, 20); // 2C: Basic Attack = +20
         const atkDef = action.attackId ? BASIC_ATTACKS[action.attackId] : null;

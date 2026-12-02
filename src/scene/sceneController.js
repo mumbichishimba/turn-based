@@ -294,7 +294,7 @@ export class SceneController {
     this._clearGroup(this.lockedGroup);
     if (!stagedAction) return;
 
-    if (stagedAction.type === 'move' && stagedAction.path) {
+    if ((stagedAction.type === 'move' || stagedAction.type === 'move_and_attack') && stagedAction.path) {
       const isSprint = stagedAction.apCost === 2;
       for (let i = 1; i < stagedAction.path.length; i++) {
         const p = stagedAction.path[i];
@@ -307,7 +307,8 @@ export class SceneController {
           0.055
         );
       }
-    } else if (stagedAction.targetCell) {
+    }
+    if (stagedAction.type !== 'move' && stagedAction.targetCell) {
       const rad = stagedAction.aoeRadius ?? 0;
       for (let dx = -rad; dx <= rad; dx++) {
         for (let dy = -rad; dy <= rad; dy++) {
@@ -347,6 +348,24 @@ export class SceneController {
         const cov = this.grid.getBestAdjacentCover(c.x, c.y);
         if (cov !== CoverType.NONE) this._addShieldSprite(this.overlayGroup, c.x, c.y, cov);
       }
+      // Also allow 1-AP Move + 1-AP Melee by clicking an enemy directly in Move mode when AP >= 2
+      if (unit.ap >= 2) {
+        for (const u of units) {
+          if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
+          if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
+          const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
+          if (dist === 1 && this.grid.canStep(unit.gridPos.x, unit.gridPos.y, u.gridPos.x, u.gridPos.y)) {
+            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
+            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+          } else {
+            const approach = this.grid.findBestMeleeApproach(unit.gridPos, u.gridPos, moveRange);
+            if (approach) {
+              this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
+              this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+            }
+          }
+        }
+      }
       return;
     }
 
@@ -354,13 +373,20 @@ export class SceneController {
       const atkId = inputMode === 'projectile' ? unit.data.basicProjectile : unit.data.basicMelee;
       const atk = BASIC_ATTACKS[atkId];
       if (!atk) return;
+      const moveRange = unit.getEffectiveMoveRange();
       for (const u of units) {
         if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
         if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
         const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
         if (dist <= atk.range && (!atk.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
-          this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
+          this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
           this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+        } else if (inputMode === 'melee' && unit.ap >= 2) {
+          const approach = this.grid.findBestMeleeApproach(unit.gridPos, u.gridPos, moveRange);
+          if (approach) {
+            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
+            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+          }
         }
       }
       return;
@@ -372,13 +398,20 @@ export class SceneController {
       if (!skill || !unit.canUseSkill(skillId)) return;
 
       if (skill.targetType === TargetType.ENEMY) {
+        const moveRange = unit.getEffectiveMoveRange();
         for (const u of units) {
           if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
           if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
           const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
           if (dist <= skill.range && (!skill.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
-            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
+            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
             this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+          } else if (skill.range === 1 && unit.ap >= 2) {
+            const approach = this.grid.findBestMeleeApproach(unit.gridPos, u.gridPos, moveRange);
+            if (approach) {
+              this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
+              this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+            }
           }
         }
       } else if (skill.targetType === TargetType.ALLY) {
@@ -430,6 +463,14 @@ export class SceneController {
         }
       }
     }
+  }
+
+  showHoverMoveAndTarget(path, targetCell) {
+    this._clearGroup(this.hoverGroup);
+    for (let i = 1; i < path.length; i++) {
+      this._addTileOverlay(this.hoverGroup, path[i].x, path[i].y, this.mats.pathTile, null, 0.045);
+    }
+    this._addTileOverlay(this.hoverGroup, targetCell.x, targetCell.y, this.mats.hoverCursor, this.mats.attackEdge, 0.05);
   }
 
   update(delta, elapsed) {
