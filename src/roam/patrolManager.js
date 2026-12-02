@@ -83,7 +83,7 @@ export class PatrolManager {
     this.clearVisuals();
     this.pods = pods.map((pod) => {
       const lead = pod.enemies[0];
-      const waypoints = this._buildPatrolWaypoints(lead.gridPos);
+      const waypoints = pod.waypoints?.length >= 2 ? pod.waypoints : this._buildPatrolWaypoints(lead.gridPos);
       const cone = this._createVisionCone(7, 70);
       this.visualGroup.add(cone);
 
@@ -93,6 +93,7 @@ export class PatrolManager {
 
       return {
         id: pod.id,
+        roomId: pod.roomId ?? -1,
         units: pod.enemies,
         defeated: false,
         inCombat: false,

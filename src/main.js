@@ -13,6 +13,7 @@ import { BattleHUD } from './ui/battleHud.js';
 import { DebugPanel } from './ui/debugPanel.js';
 import { FreeRoamController } from './roam/freeRoamController.js';
 import { PatrolManager } from './roam/patrolManager.js';
+import { Minimap } from './ui/minimap.js';
 import { getSessionConfig } from './utils/rng.js';
 
 const session = getSessionConfig();
@@ -42,6 +43,7 @@ hud.setSeed(session.seed);
 const enemyAI = new EnemyAI();
 const patrolMgr = new PatrolManager(sceneCtrl.grid, sceneCtrl.scene);
 const freeRoam = new FreeRoamController(sceneCtrl.grid, [], sceneCtrl, sceneCtrl.vfx, triggerCombatFromRoam);
+const minimap = new Minimap(document.getElementById('minimap-canvas'));
 
 const combatManager = new CombatManager(
   sceneCtrl.grid,
@@ -68,7 +70,10 @@ const combatManager = new CombatManager(
     rng: session.rng,
     onShake: (intensity, ms) => sceneCtrl.shake(intensity, ms),
     onFocusCell: (cell) => sceneCtrl.focusOnCell(cell),
-    onEncounterCleared: () => enterFreeRoamMode()
+    onEncounterCleared: (clearedRoomIds = []) => {
+      for (const rid of clearedRoomIds) minimap.markCleared(rid);
+      enterFreeRoamMode();
+    }
   }
 );
 
@@ -122,9 +127,11 @@ function restartBattle(room, opts, wave = 1) {
   hud.setStagedAction(null);
   sceneCtrl.clearOverlays();
   sceneCtrl.vfx.reset();
-  const { playerUnits, pods } = combatManager.setupRoamArena(room, opts, wave);
+  const { playerUnits, pods, floor } = combatManager.setupRoamArena(room, opts, wave);
   freeRoam.setUnits(playerUnits);
   patrolMgr.initPods(pods);
+  minimap.setFloor(floor);
+  minimap.render(floor?.playerSpawn, patrolMgr.pods);
   enterFreeRoamMode();
 }
 
@@ -429,6 +436,23 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
     freeRoam.update(delta, sceneCtrl.keysPressed, patrolMgr.pods);
     patrolMgr.update(delta, freeRoam.leader, freeRoam.leaderFacing, triggerCombatFromRoam, freeRoam.isSprinting);
     hud.updateFreeRoamStrikeReady(freeRoam.strikeTarget);
+
+    if (combatManager.dungeonFloor && freeRoam.leader) {
+      const lc = sceneCtrl.grid.worldToGrid(freeRoam.leader.mesh.position);
+      const cell = sceneCtrl.grid.inBounds(lc.x, lc.y) ? sceneCtrl.grid.cells[lc.x][lc.y] : null;
+      if (cell && cell.roomId >= 0) {
+        minimap.markDiscovered(cell.roomId);
+      }
+      minimap.render(lc, patrolMgr.pods);
+
+      const exitRoom = combatManager.dungeonFloor.rooms[combatManager.dungeonFloor.rooms.length - 1];
+      const ex = combatManager.dungeonFloor.exitCell;
+      if (minimap.roomStates.get(exitRoom.id) === 'CLEARED' && lc.x === ex.x && lc.y === ex.y) {
+        freeRoam.exitFreeRoam();
+        gameMode = 'TURN_BASED_COMBAT';
+        combatManager.completeDungeonFloor();
+      }
+    }
   }
 
   sceneCtrl.update(delta, elapsed);

@@ -1,9 +1,11 @@
+import * as THREE from 'three';
 import { Faction, UNIT_BLUEPRINTS } from '../data/units.js';
 import { SKILLS, EffectType } from '../data/skills.js';
 import { BASIC_ATTACKS } from '../data/basicAttacks.js';
 import { StatusType } from '../data/statuses.js';
 import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
+import { generateDungeonFloor } from './dungeonGenerator.js';
 import { UnitController } from './unitController.js';
 import { resolveAttack } from './damageCalculator.js';
 import { TimeScale } from '../utils/rng.js';
@@ -70,57 +72,135 @@ export class CombatManager {
     this.units = [];
     this.timeline = [];
 
-    const { playerSpawns, enemySpawns } = BSPGenerator.generateArena(this.grid, 24, 24, roomType, this.rng);
+    this.dungeonFloor = null;
     const playerRoster = ['knight', 'ranger', 'stormcaller', 'lithomancer'];
-
-    let podBlueprints;
-    if (this.missionOptions.enemySquad === 'vanguard') {
-      podBlueprints = [['striker_shell', 'aether_fusilier'], ['striker_shell', 'archon_vessel']];
-    } else if (this.missionOptions.enemySquad === 'siege') {
-      podBlueprints = [['striker_shell', 'aether_fusilier'], ['aether_fusilier', 'archon_vessel']];
-    } else if (wave === 1) {
-      podBlueprints = [['striker_shell', 'aether_fusilier', 'archon_vessel']];
-    } else if (wave === 2) {
-      podBlueprints = [['striker_shell', 'aether_fusilier'], ['striker_shell', 'archon_vessel']];
-    } else {
-      podBlueprints = [['striker_shell', 'aether_fusilier', 'archon_vessel'], ['striker_shell', 'aether_fusilier']];
-    }
-
     const playerUnits = [];
-    playerRoster.forEach((key, idx) => {
-      const u = new UnitController(`p_${idx}`, UNIT_BLUEPRINTS[key], playerSpawns[idx], this.grid, this.scene);
-      if (this.missionOptions.acceleratedAT) {
-        u.spd = Math.round(u.spd * 1.2);
-        u.at = Math.round(1000 / u.spd);
-      }
-      playerUnits.push(u);
-      this.units.push(u);
-    });
 
-    let enemyIdx = 0;
-    podBlueprints.forEach((groupKeys, podIdx) => {
-      const podUnits = [];
-      groupKeys.forEach((key) => {
-        const spawn = enemySpawns[enemyIdx % enemySpawns.length];
-        const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], spawn, this.grid, this.scene);
-        if (this.missionOptions.fortifiedEnemies) u.addShield(2);
+    if (roomType === 'dungeon_floor') {
+      const floor = generateDungeonFloor(this.rng, 5);
+      this.dungeonFloor = floor;
+      this.grid.initialize(floor.width, floor.height);
+
+      for (let y = 0; y < floor.height; y++) {
+        for (let x = 0; x < floor.width; x++) {
+          const t = floor.tiles[y][x];
+          const cell = this.grid.cells[x][y];
+          cell.cover = t.cover;
+          cell.elevation = t.elevation;
+          cell.roomId = t.roomId;
+          if (t.isStair && t.stairDir) {
+            this.grid.setStair(x, y, t.stairDir, true);
+          }
+        }
+      }
+      this.grid.buildThemedFloor('default');
+
+      // Exit portal marker in EXIT room
+      const ex = floor.exitCell;
+      const exitRing = new THREE.Mesh(
+        new THREE.RingGeometry(0.55, 0.85, 24),
+        new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.8, side: THREE.DoubleSide })
+      );
+      exitRing.rotation.x = -Math.PI / 2;
+      exitRing.position.copy(this.grid.gridToWorld(ex.x, ex.y, 0.08));
+      this.grid.geometryGroup.add(exitRing);
+
+      const spawnOffsets = [{ x: 0, y: 0 }, { x: -1, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 1 }];
+      playerRoster.forEach((key, idx) => {
+        const off = spawnOffsets[idx];
+        const sp = { x: floor.playerSpawn.x + off.x, y: floor.playerSpawn.y + off.y };
+        const u = new UnitController(`p_${idx}`, UNIT_BLUEPRINTS[key], sp, this.grid, this.scene);
         if (this.missionOptions.acceleratedAT) {
           u.spd = Math.round(u.spd * 1.2);
           u.at = Math.round(1000 / u.spd);
         }
+        playerUnits.push(u);
         this.units.push(u);
-        podUnits.push(u);
-        enemyIdx += 1;
       });
-      this.pods.push({ id: podIdx, enemies: podUnits, activated: false });
-    });
+
+      let enemyIdx = 0;
+      floor.pods.forEach((podSpec, podIdx) => {
+        const groupKeys =
+          podSpec.role === 'EXIT'
+            ? ['striker_shell', 'aether_fusilier', 'archon_vessel']
+            : podIdx % 2 === 0
+            ? ['striker_shell', 'aether_fusilier']
+            : ['striker_shell', 'archon_vessel'];
+        const podUnits = [];
+        const wp0 = podSpec.waypoints[0];
+        groupKeys.forEach((key, kIdx) => {
+          const spawn = { x: wp0.x + (kIdx === 1 ? 1 : 0), y: wp0.y + (kIdx === 2 ? 1 : 0) };
+          const safeSpawn = this.grid.isSolid(spawn.x, spawn.y) ? wp0 : spawn;
+          const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], safeSpawn, this.grid, this.scene);
+          if (this.missionOptions.fortifiedEnemies) u.addShield(2);
+          if (this.missionOptions.acceleratedAT) {
+            u.spd = Math.round(u.spd * 1.2);
+            u.at = Math.round(1000 / u.spd);
+          }
+          this.units.push(u);
+          podUnits.push(u);
+          enemyIdx += 1;
+        });
+        this.pods.push({
+          id: podIdx,
+          roomId: podSpec.roomId,
+          role: podSpec.role,
+          waypoints: podSpec.waypoints,
+          enemies: podUnits,
+          activated: false
+        });
+      });
+    } else {
+      const { playerSpawns, enemySpawns } = BSPGenerator.generateArena(this.grid, 24, 24, roomType, this.rng);
+
+      let podBlueprints;
+      if (this.missionOptions.enemySquad === 'vanguard') {
+        podBlueprints = [['striker_shell', 'aether_fusilier'], ['striker_shell', 'archon_vessel']];
+      } else if (this.missionOptions.enemySquad === 'siege') {
+        podBlueprints = [['striker_shell', 'aether_fusilier'], ['aether_fusilier', 'archon_vessel']];
+      } else if (wave === 1) {
+        podBlueprints = [['striker_shell', 'aether_fusilier', 'archon_vessel']];
+      } else if (wave === 2) {
+        podBlueprints = [['striker_shell', 'aether_fusilier'], ['striker_shell', 'archon_vessel']];
+      } else {
+        podBlueprints = [['striker_shell', 'aether_fusilier', 'archon_vessel'], ['striker_shell', 'aether_fusilier']];
+      }
+
+      playerRoster.forEach((key, idx) => {
+        const u = new UnitController(`p_${idx}`, UNIT_BLUEPRINTS[key], playerSpawns[idx], this.grid, this.scene);
+        if (this.missionOptions.acceleratedAT) {
+          u.spd = Math.round(u.spd * 1.2);
+          u.at = Math.round(1000 / u.spd);
+        }
+        playerUnits.push(u);
+        this.units.push(u);
+      });
+
+      let enemyIdx = 0;
+      podBlueprints.forEach((groupKeys, podIdx) => {
+        const podUnits = [];
+        groupKeys.forEach((key) => {
+          const spawn = enemySpawns[enemyIdx % enemySpawns.length];
+          const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], spawn, this.grid, this.scene);
+          if (this.missionOptions.fortifiedEnemies) u.addShield(2);
+          if (this.missionOptions.acceleratedAT) {
+            u.spd = Math.round(u.spd * 1.2);
+            u.at = Math.round(1000 / u.spd);
+          }
+          this.units.push(u);
+          podUnits.push(u);
+          enemyIdx += 1;
+        });
+        this.pods.push({ id: podIdx, enemies: podUnits, activated: false });
+      });
+    }
 
     // Clear occupancy during Free Roam so units don't block each other's continuous movement
     for (const u of this.units) {
       this.grid.setOccupant(u.gridPos.x, u.gridPos.y, null);
     }
-    this._log(`Wave ${this.wave}/${this.maxWaves} — Free Roam active. Approach or Field Strike!`, 'system');
-    return { playerUnits, pods: this.pods };
+    this._log(`Floor/Wave ${this.wave}/${this.maxWaves} — Free Roam active. Approach or Field Strike!`, 'system');
+    return { playerUnits, pods: this.pods, floor: this.dungeonFloor };
   }
 
   async beginRoamEncounter({ pod, opening, struckEnemy, striker }) {
@@ -920,13 +1000,26 @@ export class CombatManager {
         u.setActiveHighlight(false);
         this.grid.setOccupant(u.gridPos.x, u.gridPos.y, null);
       }
+      const clearedRoomIds = this.pods
+        .filter((p) => p.activated && p.enemies.every((e) => e.isDead()) && p.roomId !== undefined)
+        .map((p) => p.roomId);
       this.timeline = [];
       this.activeUnit = null;
-      this._log('Encounter cleared! Returning to Free Roam.', 'player');
-      this.onEncounterCleared();
+      this._log('Room cleared! Returning to Free Roam.', 'player');
+      this.onEncounterCleared(clearedRoomIds);
       return true;
     }
     return false;
+  }
+
+  completeDungeonFloor() {
+    this.state = CombatState.BATTLE_END;
+    for (const u of this.units) u.setActiveHighlight(false);
+    this._notifyHud({
+      winner: Faction.RADIANT,
+      wave: this.wave,
+      maxWaves: this.maxWaves
+    });
   }
 
   _emitFloat(worldPos, text, tone = 'damage') {

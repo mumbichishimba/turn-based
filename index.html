@@ -24,6 +24,9 @@
       <div id="unit-plates" class="unit-plates" aria-hidden="true"></div>
       <div id="floating-numbers" class="floating-numbers" aria-hidden="true"></div>
 
+      <!-- Dungeon Minimap Overlay -->
+      <canvas id="minimap-canvas" class="minimap-canvas" width="156" height="156" aria-label="Dungeon Minimap" hidden></canvas>
+
       <!-- Left-edge vertical Trails-style AT-Bar -->
       <aside id="hud-at-bar" class="hud-at-bar" aria-label="Turn Order Timeline"></aside>
 
@@ -31,6 +34,7 @@
       <header class="hud-top-right">
         <div class="top-actions">
           <select id="select-room-type" class="top-select" aria-label="Select Arena Room Type">
+            <option value="dungeon_floor" selected>Dungeon Floor (48×48)</option>
             <option value="bsp_arena">BSP Ruins</option>
             <option value="cliffside_bridge">Cliffside Bridge</option>
             <option value="sunken_orrery">Sunken Orrery</option>
@@ -85,7 +89,11 @@
           <div class="mission-section">
             <div class="mission-label">1. Select Arena Room</div>
             <div class="mission-grid" id="mission-room-grid">
-              <button class="mission-card is-selected" data-room="bsp_arena" type="button">
+              <button class="mission-card is-selected" data-room="dungeon_floor" type="button">
+                <strong>Dungeon Floor</strong>
+                <span>48×48 5-room floor, 3-tile corridors &amp; flanking loop</span>
+              </button>
+              <button class="mission-card" data-room="bsp_arena" type="button">
                 <strong>BSP Ruins</strong>
                 <span>Procedural rooms, 3-tile corridors &amp; central terrace</span>
               </button>

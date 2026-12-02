@@ -25,6 +25,23 @@ export const VisibilityState = Object.freeze({
   VISIBLE: 2
 });
 
+export function isVisibleBorderWall(tiles, x, y, width, height) {
+  if (tiles[y][x].cover !== CoverType.WALL) return false;
+
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+      if (tiles[ny][nx].cover !== CoverType.WALL) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 const _dummy = new THREE.Object3D();
 
 export class GridManager {
@@ -74,7 +91,7 @@ export class GridManager {
       Array.from({ length: height }, (_, y) => ({
         x, y, cover: CoverType.NONE, occupant: null, visual: null,
         elevation: 0, isStair: false, stairDir: null, ladderTo: null,
-        isVoid: false, visibility: VisibilityState.UNSEEN
+        isVoid: false, visibility: VisibilityState.UNSEEN, roomId: -1
       }))
     );
 
@@ -749,6 +766,19 @@ export class GridManager {
           _dummy.updateMatrix();
           full.setMatrixAt(cFull++, _dummy.matrix);
         } else if (cell.cover === CoverType.WALL) {
+          let touchesOpen = false;
+          for (let dy = -1; dy <= 1 && !touchesOpen; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              if (dx === 0 && dy === 0) continue;
+              const nx = x + dx;
+              const ny = y + dy;
+              if (this.inBounds(nx, ny) && this.cells[nx][ny].cover !== CoverType.WALL) {
+                touchesOpen = true;
+                break;
+              }
+            }
+          }
+          if (!touchesOpen) continue;
           _dummy.position.set((x + 0.5) * this.tileSize, elevY + 1.3, (y + 0.5) * this.tileSize);
           _dummy.updateMatrix();
           wall.setMatrixAt(cWall++, _dummy.matrix);

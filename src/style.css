@@ -857,6 +857,22 @@ body {
   box-shadow: 0 0 14px rgba(56, 189, 248, 0.45);
 }
 
+.minimap-canvas {
+  position: absolute;
+  bottom: 92px;
+  left: 16px;
+  z-index: 10;
+  background: rgba(10, 14, 22, 0.88);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
+
+.minimap-canvas[hidden] {
+  display: none;
+}
+
 .plate-tag.alert-q {
   background: rgba(250, 204, 21, 0.25);
   border-color: #facc15;
