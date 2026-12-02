@@ -84,12 +84,16 @@ export class BSPGenerator {
     this._carveCorridor(grid, { cx: Math.floor(width / 2), cy: height - 3 }, rooms[rooms.length - 1]);
     this._carveCorridor(grid, { cx: Math.floor(width / 2), cy: 3 }, rooms[0]);
 
+    // 2b. Carve central elevated tactical terrace + 2-tile-wide stairways
+    this._carveElevatedTerrace(grid, width, height);
+
     // 3. Populate interior cover: 30% Full / 40% Half / 30% Open
-    //    Never place cover adjacent to a WALL so room entrances and corridors stay wide open.
+    //    Never place cover adjacent to a WALL or on stairs so entrances stay wide open.
     const spawnSet = new Set([...playerSpawns, ...enemySpawns].map((p) => `${p.x},${p.y}`));
     for (let x = 2; x < width - 2; x++) {
       for (let y = 4; y < height - 4; y++) {
-        if (grid.cells[x][y].cover !== CoverType.NONE) continue;
+        const cell = grid.cells[x][y];
+        if (cell.cover !== CoverType.NONE || cell.isStair || cell.elevation > 0) continue;
         if (spawnSet.has(`${x},${y}`)) continue;
         if (this._hasAdjacentWall(grid, x, y)) continue;
         if (this._hasAdjacentCover(grid, x, y)) continue;
@@ -106,14 +110,60 @@ export class BSPGenerator {
     // 4. Spawn Three.js meshes once all carving & cover decisions are finalized
     for (let x = 0; x < width; x++) {
       for (let y = 0; y < height; y++) {
-        const cov = grid.cells[x][y].cover;
-        if (cov !== CoverType.NONE) {
-          grid.setCover(x, y, cov, true);
+        const cell = grid.cells[x][y];
+        if (cell.elevation > 0) {
+          grid.setElevation(x, y, cell.elevation, true);
+        }
+        if (cell.isStair && cell.stairDir) {
+          grid.setStair(x, y, cell.stairDir, true);
+        }
+        if (cell.cover !== CoverType.NONE) {
+          grid.setCover(x, y, cell.cover, true);
         }
       }
     }
 
     return { playerSpawns, enemySpawns };
+  }
+
+  static _carveElevatedTerrace(grid, width, height) {
+    const x0 = Math.floor(width / 2) - 3;  // 9
+    const x1 = Math.floor(width / 2) + 2;  // 14 (6x6 terrace)
+    const y0 = Math.floor(height / 2) - 3; // 9
+    const y1 = Math.floor(height / 2) + 2; // 14
+
+    // Clear a 2-tile apron around the terrace so stairs & flanking lanes are open
+    for (let x = x0 - 2; x <= x1 + 2; x++) {
+      for (let y = y0 - 2; y <= y1 + 2; y++) {
+        if (x > 0 && x < width - 1 && y > 0 && y < height - 1) {
+          grid.setCover(x, y, CoverType.NONE, false);
+        }
+      }
+    }
+
+    // Raise the 6x6 terrace to elevation = 1
+    for (let x = x0; x <= x1; x++) {
+      for (let y = y0; y <= y1; y++) {
+        grid.setElevation(x, y, 1, false);
+      }
+    }
+
+    // 2-tile-wide South stairs (facing North into terrace: dir {x:0, y:-1})
+    const midX = Math.floor((x0 + x1) / 2); // 11
+    grid.setStair(midX, y1 + 1, { x: 0, y: -1 }, false);
+    grid.setStair(midX + 1, y1 + 1, { x: 0, y: -1 }, false);
+
+    // 2-tile-wide North stairs (facing South into terrace: dir {x:0, y:1})
+    grid.setStair(midX, y0 - 1, { x: 0, y: 1 }, false);
+    grid.setStair(midX + 1, y0 - 1, { x: 0, y: 1 }, false);
+
+    // Tactical Half Cover battlements & Full Cover pillars on the high ground
+    grid.setCover(x0, y0, CoverType.HALF, false);
+    grid.setCover(x0, y1, CoverType.HALF, false);
+    grid.setCover(x1, y0, CoverType.HALF, false);
+    grid.setCover(x1, y1, CoverType.HALF, false);
+    grid.setCover(x0 + 1, midX, CoverType.FULL, false);
+    grid.setCover(x1 - 1, midX + 1, CoverType.FULL, false);
   }
 
   static _carveCorridor(grid, a, b) {

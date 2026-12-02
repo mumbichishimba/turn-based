@@ -16,6 +16,8 @@ const ALL_DIRS = [
   { x: -1, y: -1 }, { x: 1, y: -1 }, { x: -1, y: 1 }, { x: 1, y: 1 }
 ];
 
+export const ELEVATION_HEIGHT = 2.2;
+
 export class GridManager {
   constructor(scene, width = 24, height = 24, tileSize = 2.0) {
     this.scene = scene;
@@ -25,7 +27,7 @@ export class GridManager {
 
     this.cells = [];
     this.activeBulwarks = []; // { x, y, turnsLeft, ownerId }
-    this.activeRifts = new Map(); // riftId -> { id, cells, damage, source, visuals }
+    this.activeRifts = new Map(); // riftId -> { id, center, cells, damage, source, visuals }
 
     this.geometryGroup = new THREE.Group();
     this.vfxGroup = new THREE.Group();
@@ -33,6 +35,7 @@ export class GridManager {
     this.scene.add(this.vfxGroup);
 
     this.floorMesh = null;
+    this.walkableMeshes = [];
 
     this.initialize(width, height);
   }
@@ -42,12 +45,14 @@ export class GridManager {
     this.height = height;
     this.activeBulwarks = [];
     this.activeRifts.clear();
+    this.walkableMeshes = [];
     this._clearGroup(this.geometryGroup);
     this._clearGroup(this.vfxGroup);
 
     this.cells = Array.from({ length: width }, (_, x) =>
       Array.from({ length: height }, (_, y) => ({
-        x, y, cover: CoverType.NONE, occupant: null, visual: null
+        x, y, cover: CoverType.NONE, occupant: null, visual: null,
+        elevation: 0, isStair: false, stairDir: null
       }))
     );
 
@@ -58,10 +63,21 @@ export class GridManager {
     return x >= 0 && x < this.width && y >= 0 && y < this.height;
   }
 
+  getElevation(x, y) {
+    return this.inBounds(x, y) ? this.cells[x][y].elevation : 0;
+  }
+
+  getElevationY(x, y) {
+    if (!this.inBounds(x, y)) return 0;
+    const cell = this.cells[x][y];
+    if (cell.isStair) return ELEVATION_HEIGHT * 0.5;
+    return cell.elevation * ELEVATION_HEIGHT;
+  }
+
   gridToWorld(x, y, yOffset = 0) {
     return new THREE.Vector3(
       (x + 0.5) * this.tileSize,
-      yOffset,
+      this.getElevationY(x, y) + yOffset,
       (y + 0.5) * this.tileSize
     );
   }
@@ -101,7 +117,37 @@ export class GridManager {
     return this.inBounds(x, y) ? this.cells[x][y].occupant : null;
   }
 
-  // --- A* Pathfinding (No Diagonal Corner-Cutting) ---
+  setElevation(x, y, elevation = 1, spawnMesh = true) {
+    if (!this.inBounds(x, y)) return;
+    const cell = this.cells[x][y];
+    cell.elevation = elevation;
+    cell.isStair = false;
+    cell.stairDir = null;
+    if (spawnMesh && elevation > 0) {
+      this._spawnPlatformMesh(x, y, elevation);
+    }
+  }
+
+  setStair(x, y, dir, spawnMesh = true) {
+    if (!this.inBounds(x, y)) return;
+    const cell = this.cells[x][y];
+    cell.elevation = 0;
+    cell.isStair = true;
+    cell.stairDir = { ...dir }; // points toward upper elevation
+    if (spawnMesh) {
+      this._spawnStairMesh(x, y, dir);
+    }
+  }
+
+  canStep(ax, ay, bx, by) {
+    if (!this.inBounds(ax, ay) || !this.inBounds(bx, by)) return false;
+    const a = this.cells[ax][ay];
+    const b = this.cells[bx][by];
+    if (a.isStair || b.isStair) return true;
+    return a.elevation === b.elevation;
+  }
+
+  // --- A* Pathfinding (Elevation & No Diagonal Corner-Cutting) ---
   getMovePath(start, goal, maxSteps = Infinity) {
     if (!this.inBounds(goal.x, goal.y) || this.isSolid(goal.x, goal.y)) return [];
     if (start.x === goal.x && start.y === goal.y) return [];
@@ -128,11 +174,17 @@ export class GridManager {
         const nx = curr.x + dir.x;
         const ny = curr.y + dir.y;
         if (!this.inBounds(nx, ny)) continue;
+        if (!this.canStep(curr.x, curr.y, nx, ny)) continue;
         if (this.isSolid(nx, ny) && !(nx === goal.x && ny === goal.y)) continue;
 
-        // Prevent diagonal clipping past corners
+        // Prevent diagonal clipping past corners or cliffs
         if (dir.x !== 0 && dir.y !== 0) {
-          if (this.isSolid(curr.x + dir.x, curr.y) || this.isSolid(curr.x, curr.y + dir.y)) {
+          if (
+            this.isSolid(curr.x + dir.x, curr.y) ||
+            this.isSolid(curr.x, curr.y + dir.y) ||
+            !this.canStep(curr.x, curr.y, curr.x + dir.x, curr.y) ||
+            !this.canStep(curr.x, curr.y, curr.x, curr.y + dir.y)
+          ) {
             continue;
           }
         }
@@ -165,6 +217,7 @@ export class GridManager {
         const ny = curr.y + dir.y;
         const k = `${nx},${ny}`;
         if (!this.inBounds(nx, ny) || visited.has(k) || this.isSolid(nx, ny)) continue;
+        if (!this.canStep(curr.x, curr.y, nx, ny)) continue;
         visited.set(k, dist + 1);
         reachable.push({ x: nx, y: ny, dist: dist + 1 });
         queue.push({ x: nx, y: ny });
@@ -173,13 +226,21 @@ export class GridManager {
     return reachable;
   }
 
-  // --- Cover, Flanking & Bresenham LoS ---
+  // --- Cover, Flanking, High Ground & Bresenham LoS ---
+  getElevationAimBonus(attacker, defender) {
+    const aElev = this.getElevation(attacker.x, attacker.y);
+    const dElev = this.getElevation(defender.x, defender.y);
+    return aElev > dElev ? 15 : 0;
+  }
+
   getBestAdjacentCover(x, y) {
     let best = CoverType.NONE;
+    const myElev = this.getElevation(x, y);
     for (const dir of CARDINAL_DIRS) {
       const nx = x + dir.x;
       const ny = y + dir.y;
       if (!this.inBounds(nx, ny)) continue;
+      if (this.getElevation(nx, ny) < myElev) continue;
       const c = this.cells[nx][ny].cover;
       if (c === CoverType.NONE) continue;
       const eff = c === CoverType.WALL ? CoverType.FULL : c;
@@ -193,11 +254,13 @@ export class GridManager {
     const dy = attacker.y - defender.y;
     if (dx * dx + dy * dy <= 1) return CoverType.NONE; // Melee ignores cover
 
+    const defElev = this.getElevation(defender.x, defender.y);
     let best = CoverType.NONE;
     for (const dir of CARDINAL_DIRS) {
       const nx = defender.x + dir.x;
       const ny = defender.y + dir.y;
       if (!this.inBounds(nx, ny)) continue;
+      if (this.getElevation(nx, ny) < defElev) continue;
       const c = this.cells[nx][ny].cover;
       if (c === CoverType.NONE) continue;
 
@@ -223,9 +286,19 @@ export class GridManager {
     const line = this._bresenham(a, b);
     if (line.length <= 2) return true;
 
+    const minElev = Math.min(this.getElevation(a.x, a.y), this.getElevation(b.x, b.y));
+    const maxElev = Math.max(this.getElevation(a.x, a.y), this.getElevation(b.x, b.y));
+
     for (let i = 1; i < line.length - 1; i++) {
       const c = line[i];
-      const cover = this.cells[c.x][c.y].cover;
+      const cell = this.cells[c.x][c.y];
+      const cover = cell.cover;
+      if (cover === CoverType.NONE) continue;
+
+      // High ground shoots cleanly over lower-tier cover
+      if (cell.elevation < maxElev && cover !== CoverType.WALL) continue;
+      if (cell.elevation < minElev) continue;
+
       if (cover === CoverType.WALL) return false;
       if (cover === CoverType.FULL) {
         const adjStart = Math.abs(c.x - a.x) + Math.abs(c.y - a.y) === 1;
@@ -412,6 +485,7 @@ export class GridManager {
     floor.receiveShadow = true;
     floor.name = 'TacticalFloor';
     this.floorMesh = floor;
+    this.walkableMeshes.push(floor);
     this.geometryGroup.add(floor);
 
     const gridHelper = new THREE.GridHelper(
@@ -419,6 +493,76 @@ export class GridManager {
     );
     gridHelper.position.set(this.width * this.tileSize * 0.5, 0.01, this.height * this.tileSize * 0.5);
     this.geometryGroup.add(gridHelper);
+  }
+
+  _spawnPlatformMesh(x, y, elevation) {
+    const h = elevation * ELEVATION_HEIGHT;
+    const baseGeo = new THREE.BoxGeometry(this.tileSize, h, this.tileSize);
+    const baseMat = new THREE.MeshStandardMaterial({
+      color: 0x2d3342,
+      roughness: 0.8,
+      metalness: 0.18
+    });
+    const block = new THREE.Mesh(baseGeo, baseMat);
+    block.position.set((x + 0.5) * this.tileSize, h * 0.5, (y + 0.5) * this.tileSize);
+    block.castShadow = true;
+    block.receiveShadow = true;
+    block.userData.gridCell = { x, y };
+    this.walkableMeshes.push(block);
+    this.geometryGroup.add(block);
+
+    // Subtle glowing cyan grid border on top of elevated platform
+    const topGeo = new THREE.PlaneGeometry(this.tileSize * 0.96, this.tileSize * 0.96);
+    const edges = new THREE.EdgesGeometry(topGeo);
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.45
+    });
+    const border = new THREE.LineSegments(edges, lineMat);
+    border.rotation.x = -Math.PI / 2;
+    border.position.set((x + 0.5) * this.tileSize, h + 0.01, (y + 0.5) * this.tileSize);
+    this.geometryGroup.add(border);
+  }
+
+  _spawnStairMesh(x, y, dir) {
+    const group = new THREE.Group();
+    const steps = 6;
+    const stepH = ELEVATION_HEIGHT / steps;
+    const stepD = this.tileSize / steps;
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0x3b4254,
+      roughness: 0.78,
+      metalness: 0.15
+    });
+
+    for (let i = 0; i < steps; i++) {
+      const h = (i + 1) * stepH;
+      const stepGeo = new THREE.BoxGeometry(this.tileSize * 0.96, h, stepD);
+      const step = new THREE.Mesh(stepGeo, mat);
+      step.position.set(0, h * 0.5, -this.tileSize * 0.5 + (i + 0.5) * stepD);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      group.add(step);
+    }
+
+    // Invisible sloped ramp collider for crisp raycasting on stairs
+    const rampLen = Math.hypot(this.tileSize, ELEVATION_HEIGHT);
+    const rampGeo = new THREE.PlaneGeometry(this.tileSize, rampLen);
+    const rampMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide });
+    const ramp = new THREE.Mesh(rampGeo, rampMat);
+    ramp.rotation.x = -Math.PI / 2 - Math.atan2(ELEVATION_HEIGHT, this.tileSize);
+    ramp.position.set(0, ELEVATION_HEIGHT * 0.5 + 0.05, 0);
+    ramp.userData.gridCell = { x, y };
+
+    // Orient group so +Z points in `dir` (toward upper terrace)
+    const angle = Math.atan2(dir.x, dir.y);
+    group.rotation.y = angle;
+    group.position.set((x + 0.5) * this.tileSize, 0, (y + 0.5) * this.tileSize);
+    group.add(ramp);
+
+    this.walkableMeshes.push(ramp);
+    this.geometryGroup.add(group);
   }
 
   _spawnCoverMesh(x, y, coverType) {

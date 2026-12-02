@@ -184,15 +184,25 @@ function clearGroup(group) {
 }
 
 function addTileOverlay(group, x, y, fillMat, edgeMat = null, yOffset = 0.03) {
+  const cell = grid.cells[x]?.[y];
   const tile = new THREE.Mesh(tilePlaneGeo, fillMat);
   tile.rotation.x = -Math.PI / 2;
   tile.position.copy(grid.gridToWorld(x, y, yOffset));
+
+  if (cell?.isStair && cell.stairDir) {
+    const slope = Math.atan2(2.2, grid.tileSize);
+    tile.rotation.order = 'YXZ';
+    tile.rotation.y = Math.atan2(cell.stairDir.x, cell.stairDir.y);
+    tile.rotation.x = -Math.PI / 2 - slope;
+    tile.position.y += 0.08;
+  }
   group.add(tile);
 
   if (edgeMat) {
     const border = new THREE.LineSegments(tileEdgeGeo, edgeMat);
-    border.rotation.x = -Math.PI / 2;
-    border.position.copy(grid.gridToWorld(x, y, yOffset + 0.004));
+    border.rotation.copy(tile.rotation);
+    border.position.copy(tile.position);
+    border.position.y += 0.005;
     group.add(border);
   }
 }
@@ -374,11 +384,13 @@ function refreshHoverPreview() {
       const skill = inputMode.startsWith('skill:') ? SKILLS[inputMode.slice(6)] : null;
       let cover = grid.getCoverAgainst(unit.gridPos, target.unit.gridPos);
       if (skill?.ignoresHalfCover && cover === CoverType.HALF) cover = CoverType.NONE;
-      let hit = unit.getEffectiveAim() - grid.getCoverDefenseBonus(cover);
+      const highGround = grid.getElevationAimBonus(unit.gridPos, target.unit.gridPos);
+      let hit = unit.getEffectiveAim() + highGround - grid.getCoverDefenseBonus(cover);
       if (target.unit.hasStatus(StatusType.MARKED)) hit += 15;
       hit = Math.max(5, Math.min(100, hit));
       const flankStr = cover === CoverType.NONE ? 'FLANKED +25% Crit' : cover === CoverType.FULL ? 'Full Cover' : 'Half Cover';
-      showHoverTip(`${target.unit.data.name} · ${hit}% Hit · ${flankStr}`);
+      const hgStr = highGround > 0 ? ' · +15% High Ground' : '';
+      showHoverTip(`${target.unit.data.name} · ${hit}% Hit · ${flankStr}${hgStr}`);
       addTileOverlay(hoverGroup, hoveredCell.x, hoveredCell.y, hoverCursorMat, null, 0.05);
     } else if (inputMode.startsWith('skill:')) {
       const skill = SKILLS[inputMode.slice(6)];
@@ -421,11 +433,12 @@ function updatePointerNDC(e) {
 }
 
 function raycastFloor() {
-  if (!grid.floorMesh) return null;
+  if (!grid.walkableMeshes.length) return null;
   raycaster.setFromCamera(pointerNDC, camera);
-  const hits = raycaster.intersectObject(grid.floorMesh, false);
+  const hits = raycaster.intersectObjects(grid.walkableMeshes, false);
   if (hits.length === 0) return null;
-  const cell = grid.worldToGrid(hits[0].point);
+  const hit = hits[0];
+  const cell = hit.object.userData?.gridCell ?? grid.worldToGrid(hit.point);
   return grid.inBounds(cell.x, cell.y) ? cell : null;
 }
 

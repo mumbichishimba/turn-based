@@ -389,7 +389,8 @@ export class CombatManager {
     if (mod.ignoresHalfCover && cover === CoverType.HALF) cover = CoverType.NONE;
 
     const flanked = cover === CoverType.NONE;
-    let hitChance = attacker.getEffectiveAim() - this.grid.getCoverDefenseBonus(cover) - (mod.aimPenalty ?? 0);
+    const highGroundBonus = this.grid.getElevationAimBonus(attacker.gridPos, defender.gridPos);
+    let hitChance = attacker.getEffectiveAim() + highGroundBonus - this.grid.getCoverDefenseBonus(cover) - (mod.aimPenalty ?? 0);
     if (defender.hasStatus(StatusType.MARKED)) hitChance += 15;
     hitChance = Math.max(5, Math.min(100, hitChance));
 
