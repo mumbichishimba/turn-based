@@ -36,10 +36,12 @@ export class CombatManager {
     this._riftCounter = 0;
     this.logs = [];
     this.roomType = null;
+    this.missionOptions = {};
   }
 
-  startBattle(roomType = this.roomType) {
+  startBattle(roomType = this.roomType, options = this.missionOptions) {
     this.roomType = roomType;
+    this.missionOptions = options || {};
     // Cleanup previous units if redeploying
     for (const u of this.units) u.dispose();
 
@@ -51,14 +53,24 @@ export class CombatManager {
 
     const { playerSpawns, enemySpawns } = BSPGenerator.generateArena(this.grid, 24, 24, roomType);
 
+    const enemyPresets = {
+      standard: ['striker_shell', 'aether_fusilier', 'archon_vessel'],
+      vanguard: ['striker_shell', 'striker_shell', 'aether_fusilier', 'archon_vessel'],
+      siege: ['striker_shell', 'aether_fusilier', 'aether_fusilier', 'archon_vessel']
+    };
+
     const playerRoster = ['knight', 'ranger', 'stormcaller', 'lithomancer'];
-    const enemyRoster = ['striker_shell', 'aether_fusilier', 'archon_vessel'];
+    const enemyRoster = enemyPresets[this.missionOptions.enemySquad] ?? enemyPresets.standard;
 
     this.units = [];
     this.timeline = [];
 
     playerRoster.forEach((key, idx) => {
       const u = new UnitController(`p_${idx}`, UNIT_BLUEPRINTS[key], playerSpawns[idx], this.grid, this.scene);
+      if (this.missionOptions.acceleratedAT) {
+        u.spd = Math.round(u.spd * 1.2);
+        u.at = Math.round(1000 / u.spd);
+      }
       u.at += idx; // deterministic tie-breaker
       this.units.push(u);
       this.timeline.push({ kind: 'unit', at: u.at, ref: u });
@@ -66,6 +78,13 @@ export class CombatManager {
 
     enemyRoster.forEach((key, idx) => {
       const u = new UnitController(`e_${idx}`, UNIT_BLUEPRINTS[key], enemySpawns[idx], this.grid, this.scene);
+      if (this.missionOptions.fortifiedEnemies) {
+        u.addShield(2);
+      }
+      if (this.missionOptions.acceleratedAT) {
+        u.spd = Math.round(u.spd * 1.2);
+        u.at = Math.round(1000 / u.spd);
+      }
       u.at += idx + 4; // deterministic tie-breaker
       this.units.push(u);
       this.timeline.push({ kind: 'unit', at: u.at, ref: u });

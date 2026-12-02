@@ -36,6 +36,7 @@
             <option value="sunken_orrery">Sunken Orrery</option>
             <option value="relic_sanctum">Relic Sanctum</option>
           </select>
+          <button id="btn-mission-setup" class="top-btn" type="button">Mission Menu</button>
           <button id="btn-academy" class="top-btn" type="button">Academy</button>
           <button id="btn-new-map" class="top-btn" type="button">New Map</button>
         </div>
@@ -65,6 +66,74 @@
             <button class="academy-tab" data-tab="deploy" type="button" role="tab">Deploy</button>
           </div>
           <div id="academy-content" class="academy-content"></div>
+        </div>
+      </div>
+
+      <!-- Mission Setup Menu Modal -->
+      <div id="hud-mission-modal" class="modal-backdrop" hidden>
+        <div class="modal-panel mission-panel" role="dialog" aria-modal="true" aria-labelledby="mission-title">
+          <div class="modal-header">
+            <h2 id="mission-title">Mission Setup — Arena & Modifiers</h2>
+            <button id="btn-close-mission" class="top-btn" type="button">Close</button>
+          </div>
+
+          <div class="mission-section">
+            <div class="mission-label">1. Select Arena Room</div>
+            <div class="mission-grid" id="mission-room-grid">
+              <button class="mission-card is-selected" data-room="bsp_arena" type="button">
+                <strong>BSP Ruins</strong>
+                <span>Procedural rooms, 3-tile corridors &amp; central terrace</span>
+              </button>
+              <button class="mission-card" data-room="cliffside_bridge" type="button">
+                <strong>Cliffside Bridge</strong>
+                <span>Elevated West cliff, dual stairs &amp; chasm bridge</span>
+              </button>
+              <button class="mission-card" data-room="sunken_orrery" type="button">
+                <strong>Sunken Orrery</strong>
+                <span>Aether water basin, 4 bridges &amp; brass Astrolabe</span>
+              </button>
+              <button class="mission-card" data-room="relic_sanctum" type="button">
+                <strong>Relic Sanctum</strong>
+                <span>Raised central Relic Dais, 4-way stairs &amp; obelisks</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="mission-section">
+            <div class="mission-label">2. Magitech-AI Opposition</div>
+            <div class="mission-grid" id="mission-squad-grid">
+              <button class="mission-card is-selected" data-squad="standard" type="button">
+                <strong>Standard Patrol (3)</strong>
+                <span>Striker-Shell · Aether-Fusilier · Archon-Vessel</span>
+              </button>
+              <button class="mission-card" data-squad="vanguard" type="button">
+                <strong>Vanguard Assault (4)</strong>
+                <span>2× Striker-Shell · Aether-Fusilier · Archon-Vessel</span>
+              </button>
+              <button class="mission-card" data-squad="siege" type="button">
+                <strong>Siege Covenant (4)</strong>
+                <span>Striker-Shell · 2× Aether-Fusilier · Archon-Vessel</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="mission-section">
+            <div class="mission-label">3. Tactical Modifiers</div>
+            <div class="mission-toggles">
+              <label class="mission-toggle">
+                <input type="checkbox" id="mod-fortified" />
+                <span><strong>Fortified Enemies</strong> (+2 starting Shield HP on Magitech-AI)</span>
+              </label>
+              <label class="mission-toggle">
+                <input type="checkbox" id="mod-accelerated" />
+                <span><strong>Accelerated AT</strong> (+20% SPD on all units)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="mission-footer">
+            <button id="btn-deploy-mission" class="action-btn is-primary" type="button">Deploy Mission</button>
+          </div>
         </div>
       </div>
 

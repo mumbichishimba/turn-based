@@ -909,23 +909,78 @@ academyModalEl.querySelectorAll('.academy-tab').forEach((btn) => {
 });
 
 const selectRoomType = document.getElementById('select-room-type');
-selectRoomType.addEventListener('change', () => {
+const missionModalEl = document.getElementById('hud-mission-modal');
+const btnMissionSetup = document.getElementById('btn-mission-setup');
+const btnCloseMission = document.getElementById('btn-close-mission');
+const btnDeployMission = document.getElementById('btn-deploy-mission');
+const modFortifiedEl = document.getElementById('mod-fortified');
+const modAcceleratedEl = document.getElementById('mod-accelerated');
+
+let selectedRoom = selectRoomType.value;
+let selectedSquad = 'standard';
+
+function getMissionOptions() {
+  return {
+    enemySquad: selectedSquad,
+    fortifiedEnemies: modFortifiedEl.checked,
+    acceleratedAT: modAcceleratedEl.checked
+  };
+}
+
+btnMissionSetup.addEventListener('click', () => {
+  selectedRoom = selectRoomType.value;
+  missionModalEl.querySelectorAll('#mission-room-grid .mission-card').forEach((c) => {
+    c.classList.toggle('is-selected', c.dataset.room === selectedRoom);
+  });
+  missionModalEl.hidden = false;
+});
+
+btnCloseMission.addEventListener('click', () => {
+  missionModalEl.hidden = true;
+});
+
+missionModalEl.querySelectorAll('#mission-room-grid .mission-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    selectedRoom = card.dataset.room;
+    missionModalEl.querySelectorAll('#mission-room-grid .mission-card').forEach((c) => c.classList.remove('is-selected'));
+    card.classList.add('is-selected');
+  });
+});
+
+missionModalEl.querySelectorAll('#mission-squad-grid .mission-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    selectedSquad = card.dataset.squad;
+    missionModalEl.querySelectorAll('#mission-squad-grid .mission-card').forEach((c) => c.classList.remove('is-selected'));
+    card.classList.add('is-selected');
+  });
+});
+
+btnDeployMission.addEventListener('click', () => {
+  missionModalEl.hidden = true;
+  selectRoomType.value = selectedRoom;
   clearGroup(overlayGroup);
   clearGroup(hoverGroup);
-  combatManager.startBattle(selectRoomType.value);
+  combatManager.startBattle(selectedRoom, getMissionOptions());
+});
+
+selectRoomType.addEventListener('change', () => {
+  selectedRoom = selectRoomType.value;
+  clearGroup(overlayGroup);
+  clearGroup(hoverGroup);
+  combatManager.startBattle(selectedRoom, getMissionOptions());
 });
 
 btnNewMap.addEventListener('click', () => {
   clearGroup(overlayGroup);
   clearGroup(hoverGroup);
-  combatManager.startBattle(selectRoomType.value);
+  combatManager.startBattle(selectRoomType.value, getMissionOptions());
 });
 
 btnRedeploy.addEventListener('click', () => {
   battleEndEl.hidden = true;
   clearGroup(overlayGroup);
   clearGroup(hoverGroup);
-  combatManager.startBattle(selectRoomType.value);
+  combatManager.startBattle(selectRoomType.value, getMissionOptions());
 });
 
 // --- Resize & Render Loop ---
