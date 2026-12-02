@@ -164,7 +164,9 @@ export class PatrolManager {
       }
 
       for (const u of pod.units) {
-        if (!u.isDead()) u.setVisibleInFoW(true);
+        if (u.isDead()) continue;
+        const uc = this.grid.worldToGrid(u.mesh.position);
+        u.setVisibleInFoW(this.grid.isCellVisible(uc.x, uc.y));
       }
 
       if (runVisionTick) {
@@ -384,6 +386,11 @@ export class PatrolManager {
 
   _updateConeVisual(pod, lead, rebuildGeometry = true) {
     const cell = this.grid.worldToGrid(lead.mesh.position);
+    if (!this.grid.isCellVisible(cell.x, cell.y)) {
+      pod.coneMesh.visible = false;
+      pod.subConeMesh.visible = false;
+      return;
+    }
     const elev = this.grid.getElevation(cell.x, cell.y);
     const y = elev * ELEVATION_HEIGHT + 0.06;
 

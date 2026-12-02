@@ -106,12 +106,25 @@ function refreshFreeRoamHud() {
   );
 }
 
+let _lastFoWCellKey = '';
+function updateFreeRoamVisibility(force = false) {
+  const leader = freeRoam.leader;
+  if (!leader) return;
+  const lc = sceneCtrl.grid.worldToGrid(leader.mesh.position);
+  const key = `${lc.x},${lc.y}`;
+  if (!force && key === _lastFoWCellKey) return;
+  _lastFoWCellKey = key;
+  const players = combatManager.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead());
+  sceneCtrl.grid.updateVisibility(players);
+}
+
 function enterFreeRoamMode() {
   gameMode = 'FREE_ROAM';
   sceneCtrl.panKeysEnabled = false;
   sceneCtrl.clearOverlays();
   patrolMgr.setVisible(true);
   freeRoam.enterFreeRoam();
+  updateFreeRoamVisibility(true);
   refreshFreeRoamHud();
 }
 
@@ -396,7 +409,9 @@ function toggleFogOfWar() {
   if (btnFowToggle) {
     btnFowToggle.textContent = next ? 'FoW: On' : 'FoW: Off';
   }
-  if (gameMode === 'TURN_BASED_COMBAT') {
+  if (gameMode === 'FREE_ROAM') {
+    updateFreeRoamVisibility(true);
+  } else if (gameMode === 'TURN_BASED_COMBAT') {
     combatManager._refreshVisibility();
     sceneCtrl.refreshSpatialOverlays(
       combatManager.activeUnit,
@@ -471,6 +486,7 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
 
   if (gameMode === 'FREE_ROAM') {
     freeRoam.update(delta, sceneCtrl.keysPressed, patrolMgr.pods);
+    updateFreeRoamVisibility();
     patrolMgr.update(delta, freeRoam.leader, freeRoam.leaderFacing, triggerCombatFromRoam, freeRoam.isSprinting);
     hud.updateFreeRoamStrikeReady(freeRoam.strikeTarget);
 

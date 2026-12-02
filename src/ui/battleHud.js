@@ -355,7 +355,10 @@ export class BattleHUD {
     let html = '';
     for (const u of units) {
       if (u.isDead()) continue;
-      if (!patrolPods && u.data.faction === Faction.MAGITECH_AI && !grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
+      if (u.data.faction === Faction.MAGITECH_AI) {
+        const c = grid.worldToGrid(u.mesh.position);
+        if (!grid.isCellVisible(c.x, c.y)) continue;
+      }
       const pos = u.mesh.position.clone();
       pos.y += 1.45;
       const screen = projectFn(pos);

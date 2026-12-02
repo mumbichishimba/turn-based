@@ -519,12 +519,13 @@ export class GridManager {
 
     for (const u of playerUnits) {
       if (u.isDead()) continue;
-      const radius = 9 + (this.getElevation(u.gridPos.x, u.gridPos.y) > 0 ? 1 : 0);
+      const uCell = u.mesh ? this.worldToGrid(u.mesh.position) : u.gridPos;
+      const radius = 9 + (this.getElevation(uCell.x, uCell.y, u.surfaceId) > 0 ? 1 : 0);
       for (let x = 0; x < this.width; x++) {
         for (let y = 0; y < this.height; y++) {
           if (this.cells[x][y].visibility === VisibilityState.VISIBLE) continue;
-          const dist = Math.hypot(x - u.gridPos.x, y - u.gridPos.y);
-          if (dist <= radius && this.hasLineOfSight(u.gridPos, { x, y })) {
+          const dist = Math.hypot(x - uCell.x, y - uCell.y);
+          if (dist <= radius && this.hasLineOfSight(uCell, { x, y })) {
             this.cells[x][y].visibility = VisibilityState.VISIBLE;
           }
         }
@@ -776,12 +777,12 @@ export class GridManager {
     this.floorInstanced = inst;
     this.geometryGroup.add(inst);
 
-    // Fog of War overlay InstancedMesh (one per non-void cell)
-    const fogGeo = new THREE.PlaneGeometry(this.tileSize * 0.99, this.tileSize * 0.99);
+    // Fog of War 3D shroud InstancedMesh (conceals UNSEEN walls/rooms, dims EXPLORED terrain)
+    const fogGeo = new THREE.BoxGeometry(this.tileSize * 1.01, 2.8, this.tileSize * 1.01);
     const fogMat = new THREE.MeshBasicMaterial({
-      color: 0x05080f,
+      color: 0x070a12,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.94,
       depthWrite: false
     });
     const fogInst = new THREE.InstancedMesh(fogGeo, fogMat, this.width * this.height);
@@ -936,17 +937,27 @@ export class GridManager {
   _updateFogOverlay() {
     if (!this.fogInstanced) return;
     let idx = 0;
+    _dummy.rotation.set(0, 0, 0);
     for (let x = 0; x < this.width; x++) {
       for (let y = 0; y < this.height; y++) {
         const cell = this.cells[x][y];
-        if (cell.isVoid || cell.visibility === VisibilityState.VISIBLE) {
+        if (cell.visibility === VisibilityState.VISIBLE) {
           _dummy.position.set(0, -100, 0);
           _dummy.scale.setScalar(0.001);
-        } else {
+        } else if (cell.visibility === VisibilityState.UNSEEN) {
           const elevY = this.getElevationY(x, y);
-          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.04, (y + 0.5) * this.tileSize);
-          _dummy.rotation.set(-Math.PI / 2, 0, 0);
-          _dummy.scale.setScalar(cell.visibility === VisibilityState.UNSEEN ? 1.0 : 0.96);
+          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 1.4, (y + 0.5) * this.tileSize);
+          _dummy.scale.set(1, 1, 1);
+        } else {
+          // EXPLORED: thin floor dim only so walls/terrain remain visible
+          if (cell.isVoid) {
+            _dummy.position.set(0, -100, 0);
+            _dummy.scale.setScalar(0.001);
+          } else {
+            const elevY = this.getElevationY(x, y);
+            _dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.04, (y + 0.5) * this.tileSize);
+            _dummy.scale.set(0.98, 0.03, 0.98);
+          }
         }
         _dummy.updateMatrix();
         this.fogInstanced.setMatrixAt(idx++, _dummy.matrix);
