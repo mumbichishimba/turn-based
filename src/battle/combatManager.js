@@ -1,5 +1,6 @@
 import { Faction, UNIT_BLUEPRINTS } from '../data/units.js';
 import { SKILLS, EffectType } from '../data/skills.js';
+import { BASIC_ATTACKS } from '../data/basicAttacks.js';
 import { StatusType } from '../data/statuses.js';
 import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
@@ -269,11 +270,18 @@ export class CombatManager {
       await this._executeMove(unit, action.path, false, false, action.apCost ?? 1);
     } else if (action.type === 'basic_attack') {
       unit.spendAp(1, 20); // 2C: Basic Attack = +20
-      const isRadiant = unit.data.faction === Faction.RADIANT;
-      await this._resolveAttack(unit, action.targetUnit, {
-        damageMult: isRadiant ? 0.6 : 1.0,
-        isProjectile: isRadiant || unit.data.attackRange > 1
-      });
+      const atkDef = action.attackId ? BASIC_ATTACKS[action.attackId] : null;
+      if (atkDef) {
+        await this._resolveAttack(unit, action.targetUnit, {
+          ...atkDef,
+          isProjectile: !atkDef.isMelee
+        });
+      } else {
+        await this._resolveAttack(unit, action.targetUnit, {
+          damageMult: 1.0,
+          isProjectile: unit.data.attackRange > 1
+        });
+      }
     } else if (action.type === 'overwatch') {
       if (!unit.hasStatus(StatusType.PINNED)) {
         unit.isOverwatching = true;
@@ -576,7 +584,8 @@ export class CombatManager {
     if (!defender.isDead() && dist === 1 && defender.hasStatus(StatusType.AEGIS_STANCE)) {
       defender.removeStatus(StatusType.AEGIS_STANCE);
       const atkPos = attacker.mesh.position.clone();
-      const counterDmg = attacker.takeDamage(defender.data.baseDamage, false);
+      const counterBase = BASIC_ATTACKS[defender.data.basicMelee]?.baseDamageOverride ?? defender.data.baseDamage;
+      const counterDmg = attacker.takeDamage(counterBase, false);
       this._emitFloat(atkPos, `-${counterDmg} COUNTER`, 'crit');
       this._log(`${defender.data.name} auto-counters ${attacker.data.name} for ${counterDmg} DMG!`, 'player');
     }

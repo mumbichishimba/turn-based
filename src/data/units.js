@@ -6,22 +6,26 @@ export const Faction = Object.freeze({
 export const UNIT_BLUEPRINTS = Object.freeze({
   knight: {
     archetype: 'knight', name: 'Knight', faction: Faction.RADIANT, color: 0x3b82f6,
-    maxHp: 12, armor: 1, spd: 95, moveRange: 5, attackRange: 5, baseDamage: 5, aim: 85, crit: 15,
+    maxHp: 12, armor: 1, spd: 95, moveRange: 5, attackRange: 4, baseDamage: 4, aim: 85, baseCritChance: 8,
+    basicProjectile: 'aether_javelin', basicMelee: 'radiant_halberd',
     skills: ['shield_bash', 'aegis_stance']
   },
   ranger: {
     archetype: 'ranger', name: 'Ranger', faction: Faction.RADIANT, color: 0x10b981,
-    maxHp: 8, armor: 0, spd: 115, moveRange: 6, attackRange: 8, baseDamage: 4, aim: 80, crit: 20,
+    maxHp: 8, armor: 0, spd: 115, moveRange: 6, attackRange: 8, baseDamage: 4, aim: 80, baseCritChance: 10,
+    basicProjectile: 'long_rifle_shot', basicMelee: 'combat_knife',
     skills: ['pinning_shot', 'radiant_execution']
   },
   stormcaller: {
     archetype: 'stormcaller', name: 'Stormcaller', faction: Faction.RADIANT, color: 0x06b6d4,
-    maxHp: 8, armor: 0, spd: 105, moveRange: 5, attackRange: 6, baseDamage: 4, aim: 80, crit: 15,
+    maxHp: 8, armor: 0, spd: 105, moveRange: 5, attackRange: 6, baseDamage: 4, aim: 80, baseCritChance: 8,
+    basicProjectile: 'volt_lance', basicMelee: 'arc_staff_strike',
     skills: ['arc_bolt', 'gale_surge']
   },
   lithomancer: {
     archetype: 'lithomancer', name: 'Lithomancer', faction: Faction.RADIANT, color: 0xf59e0b,
-    maxHp: 10, armor: 1, spd: 100, moveRange: 5, attackRange: 5, baseDamage: 4, aim: 75, crit: 10,
+    maxHp: 10, armor: 1, spd: 100, moveRange: 5, attackRange: 5, baseDamage: 4, aim: 75, baseCritChance: 8,
+    basicProjectile: 'ferro_carbine', basicMelee: 'iron_gauntlet',
     skills: ['ferric_bulwark', 'iron_mend']
   },
   striker_shell: {

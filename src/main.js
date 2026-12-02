@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import './style.css';
 import { SKILLS, TargetType } from './data/skills.js';
+import { BASIC_ATTACKS } from './data/basicAttacks.js';
 import { Faction, UNIT_BLUEPRINTS } from './data/units.js';
 import { StatusType } from './data/statuses.js';
 import { GridManager, CoverType } from './battle/gridManager.js';
@@ -299,12 +300,15 @@ function refreshSpatialOverlays() {
     return;
   }
 
-  if (inputMode === 'attack' && unit.ap >= 1) {
+  if ((inputMode === 'projectile' || inputMode === 'melee') && unit.ap >= 1) {
+    const atkId = inputMode === 'projectile' ? unit.data.basicProjectile : unit.data.basicMelee;
+    const atk = BASIC_ATTACKS[atkId];
+    if (!atk) return;
     for (const u of combatManager.units) {
       if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
       if (!grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
       const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
-      if (dist <= unit.data.attackRange && grid.hasLineOfSight(unit.gridPos, u.gridPos)) {
+      if (dist <= atk.range && (!atk.requiresLos || grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
         cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
         addTileOverlay(overlayGroup, u.gridPos.x, u.gridPos.y, attackTileMat, attackEdgeMat, 0.04);
       }
@@ -381,12 +385,14 @@ function refreshHoverPreview() {
     return;
   }
 
-  if ((inputMode === 'attack' || inputMode.startsWith('skill:')) && cachedTargets.has(key)) {
+  if ((inputMode === 'projectile' || inputMode === 'melee' || inputMode.startsWith('skill:')) && cachedTargets.has(key)) {
     const target = cachedTargets.get(key);
     if (target.unit && target.unit.data.faction !== Faction.RADIANT) {
-      const skill = inputMode.startsWith('skill:')
-        ? SKILLS[inputMode.slice(6)]
-        : { damageMult: 0.6, isProjectile: true };
+      let skill = null;
+      if (inputMode === 'projectile') skill = BASIC_ATTACKS[unit.data.basicProjectile];
+      else if (inputMode === 'melee') skill = BASIC_ATTACKS[unit.data.basicMelee];
+      else skill = SKILLS[inputMode.slice(6)];
+
       const dist = Math.abs(unit.gridPos.x - target.unit.gridPos.x) + Math.abs(unit.gridPos.y - target.unit.gridPos.y);
       const cover = grid.getCoverAgainst(unit.gridPos, target.unit.gridPos);
       const attackerElevation = grid.getElevation(unit.gridPos.x, unit.gridPos.y);
@@ -395,7 +401,7 @@ function refreshHoverPreview() {
       const preview = calculateAttackPreview(unit, target.unit, skill, {
         cover,
         isFlanked: cover === CoverType.NONE,
-        isMelee: dist <= 1 && !skill?.isProjectile,
+        isMelee: Boolean(skill?.isMelee) || (dist <= 1 && inputMode !== 'projectile'),
         hasAtCritBonus: Boolean(unit.hasAtCritBonus),
         attackerElevation,
         defenderElevation
@@ -549,13 +555,14 @@ canvas.addEventListener('pointerup', async (e) => {
     return;
   }
 
-  if (inputMode === 'attack' && cachedTargets.has(key)) {
+  if ((inputMode === 'projectile' || inputMode === 'melee') && cachedTargets.has(key)) {
     const { unit: targetUnit } = cachedTargets.get(key);
+    const attackId = inputMode === 'projectile' ? unit.data.basicProjectile : unit.data.basicMelee;
     clearGroup(overlayGroup);
     clearGroup(hoverGroup);
     hoverTipEl.hidden = true;
     inputMode = 'move';
-    await combatManager.executeAction(unit, { type: 'basic_attack', targetUnit });
+    await combatManager.executeAction(unit, { type: 'basic_attack', attackId, targetUnit });
     return;
   }
 
@@ -596,10 +603,11 @@ window.addEventListener('keydown', (e) => {
     refreshHoverPreview();
     if (latestHudPayload) renderHud(latestHudPayload);
   } else if (e.key === '1') selectActionMode('move');
-  else if (e.key === '2') selectActionMode('attack');
-  else if (e.key === '3') triggerOverwatch();
-  else if (e.key === '4') triggerSkillIndex(0);
-  else if (e.key === '5') triggerSkillIndex(1);
+  else if (e.key === '2') selectActionMode('projectile');
+  else if (e.key === '3') selectActionMode('melee');
+  else if (e.key === '4') triggerOverwatch();
+  else if (e.key === '5') triggerSkillIndex(0);
+  else if (e.key === '6') triggerSkillIndex(1);
   else if (e.key === ' ') {
     e.preventDefault();
     triggerWait();
@@ -737,6 +745,8 @@ function renderActionBar(unit, state) {
     return;
   }
 
+  const proj = BASIC_ATTACKS[unit.data.basicProjectile];
+  const melee = BASIC_ATTACKS[unit.data.basicMelee];
   const s1 = SKILLS[unit.data.skills[0]];
   const s2 = SKILLS[unit.data.skills[1]];
   const cd1 = unit.cooldowns.get(s1.id) ?? 0;
@@ -745,30 +755,34 @@ function renderActionBar(unit, state) {
   const freeLabel = unit.hasZeroApAvailable ? '0 AP (FREE)' : null;
 
   const moveRng = unit.getEffectiveMoveRange();
-  const weakDmg = Math.max(1, Math.round(unit.data.baseDamage * 0.6));
   actionBarEl.innerHTML = `
     <button class="action-btn ${inputMode === 'move' ? 'is-active' : ''}" data-act="move" ${unit.ap < 1 ? 'disabled' : ''}>
       <span class="action-key">[1] MOVE</span>
       <span class="action-label">${unit.ap >= 2 ? 'Move / Sprint' : 'Move'}</span>
       <span class="action-meta">${unit.ap >= 2 ? `1 AP: ${moveRng} · 2 AP: ${moveRng * 2}` : `1 AP · ${moveRng} tiles`}</span>
     </button>
-    <button class="action-btn ${inputMode === 'attack' ? 'is-active' : ''}" data-act="attack" ${unit.ap < 1 ? 'disabled' : ''}>
-      <span class="action-key">[2] ATTACK</span>
-      <span class="action-label">Aether Bolt</span>
-      <span class="action-meta">1 AP · ${weakDmg} DMG · Rng ${unit.data.attackRange}</span>
+    <button class="action-btn ${inputMode === 'projectile' ? 'is-active' : ''}" data-act="projectile" title="${proj.desc}" ${unit.ap < 1 ? 'disabled' : ''}>
+      <span class="action-key">[2] RANGED</span>
+      <span class="action-label">${proj.name}</span>
+      <span class="action-meta">1 AP · ${proj.baseDamageOverride} DMG · Rng ${proj.range}</span>
+    </button>
+    <button class="action-btn ${inputMode === 'melee' ? 'is-active' : ''}" data-act="melee" title="${melee.desc}" ${unit.ap < 1 ? 'disabled' : ''}>
+      <span class="action-key">[3] MELEE</span>
+      <span class="action-label">${melee.name}</span>
+      <span class="action-meta">1 AP · ${melee.baseDamageOverride} DMG · Rng 1</span>
     </button>
     <button class="action-btn" data-act="overwatch" ${unit.ap < 1 || pinned ? 'disabled' : ''}>
-      <span class="action-key">[3] GUARD</span>
+      <span class="action-key">[4] GUARD</span>
       <span class="action-label">Overwatch</span>
       <span class="action-meta">${pinned ? 'PINNED' : 'Ends Turn'}</span>
     </button>
     <button class="action-btn ${inputMode === `skill:${s1.id}` ? 'is-active' : ''}" data-act="skill0" title="${s1.desc}" ${!unit.canUseSkill(s1.id) ? 'disabled' : ''}>
-      <span class="action-key">[4] SKILL 1</span>
+      <span class="action-key">[5] SKILL 1</span>
       <span class="action-label">${s1.name}</span>
       <span class="action-meta ${cd1 > 0 ? 'cd' : ''}">${cd1 > 0 ? `CD ${cd1}` : (freeLabel ?? `${s1.apCost} AP`)}</span>
     </button>
     <button class="action-btn ${inputMode === `skill:${s2.id}` ? 'is-active' : ''}" data-act="skill1" title="${s2.desc}" ${!unit.canUseSkill(s2.id) ? 'disabled' : ''}>
-      <span class="action-key">[5] SKILL 2</span>
+      <span class="action-key">[6] SKILL 2</span>
       <span class="action-label">${s2.name}</span>
       <span class="action-meta ${cd2 > 0 ? 'cd' : ''}">${cd2 > 0 ? `CD ${cd2}` : (freeLabel ?? `${s2.apCost} AP`)}</span>
     </button>
@@ -783,7 +797,8 @@ function renderActionBar(unit, state) {
     btn.addEventListener('click', () => {
       const act = btn.dataset.act;
       if (act === 'move') selectActionMode('move');
-      else if (act === 'attack') selectActionMode('attack');
+      else if (act === 'projectile') selectActionMode('projectile');
+      else if (act === 'melee') selectActionMode('melee');
       else if (act === 'overwatch') triggerOverwatch();
       else if (act === 'skill0') triggerSkillIndex(0);
       else if (act === 'skill1') triggerSkillIndex(1);

@@ -109,7 +109,8 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
 
   // --- 3. DAMAGE RANGE ---
   const multiplier = skill?.damageMult ?? skill?.damageMultiplier ?? 1.0;
-  const baseRaw = Math.max(1, Math.round(attacker.data.baseDamage * multiplier));
+  const rawUnitBase = skill?.baseDamageOverride ?? attacker.data.baseDamage;
+  const baseRaw = Math.max(1, Math.round(rawUnitBase * multiplier));
   const variance = baseRaw >= 3 ? COMBAT_CONSTANTS.DAMAGE_VARIANCE : 0;
 
   const isShocked = defender.hasStatus(StatusType.SHOCKED);
