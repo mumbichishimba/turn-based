@@ -13,16 +13,16 @@ class BSPNode {
     this.left = null; this.right = null; this.room = null;
   }
 
-  split(minSize = 7) {
+  split(minSize = 7, rng = Math.random) {
     if (this.left || this.right) return false;
-    let splitH = Math.random() > 0.5;
+    let splitH = rng() > 0.5;
     if (this.w > this.h && this.w / this.h >= 1.25) splitH = false;
     else if (this.h > this.w && this.h / this.w >= 1.25) splitH = true;
 
     const max = (splitH ? this.h : this.w) - minSize;
     if (max <= minSize) return false;
 
-    const cut = Math.floor(minSize + Math.random() * (max - minSize));
+    const cut = Math.floor(minSize + rng() * (max - minSize));
     if (splitH) {
       this.left = new BSPNode(this.x, this.y, this.w, cut);
       this.right = new BSPNode(this.x, this.y + cut, this.w, this.h - cut);
@@ -35,7 +35,7 @@ class BSPNode {
 }
 
 export class BSPGenerator {
-  static generateArena(grid, width = 24, height = 24, roomType = RoomType.BSP_ARENA) {
+  static generateArena(grid, width = 24, height = 24, roomType = RoomType.BSP_ARENA, rng = Math.random) {
     if (roomType === RoomType.CLIFFSIDE_BRIDGE) {
       return this._generateCliffsideBridge(grid, width, height);
     }
@@ -45,11 +45,11 @@ export class BSPGenerator {
     if (roomType === RoomType.RELIC_SANCTUM) {
       return this._generateRelicSanctum(grid, width, height);
     }
-    return this._generateBSPArena(grid, width, height);
+    return this._generateBSPArena(grid, width, height, rng);
   }
 
   // --- 1. Classic BSP Ruins ---
-  static _generateBSPArena(grid, width, height) {
+  static _generateBSPArena(grid, width, height, rng = Math.random) {
     grid.initialize(width, height);
 
     for (let x = 0; x < width; x++) {
@@ -64,7 +64,7 @@ export class BSPGenerator {
 
     while (queue.length > 0) {
       const node = queue.shift();
-      if (node.split(7)) {
+      if (node.split(7, rng)) {
         queue.push(node.left, node.right);
       } else {
         leaves.push(node);
@@ -111,8 +111,8 @@ export class BSPGenerator {
         if (this._hasAdjacentWall(grid, x, y)) continue;
         if (this._hasAdjacentCover(grid, x, y)) continue;
 
-        if (Math.random() < 0.25) {
-          const type = Math.random() < 0.43 ? CoverType.FULL : CoverType.HALF;
+        if (rng() < 0.25) {
+          const type = rng() < 0.43 ? CoverType.FULL : CoverType.HALF;
           grid.setCover(x, y, type, false);
         }
       }

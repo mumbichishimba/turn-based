@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { StatusEffect, StatusType } from '../data/statuses.js';
 import { SKILLS } from '../data/skills.js';
 import { Faction } from '../data/units.js';
+import { tweenPromise } from '../utils/rng.js';
 
 export class UnitController {
   constructor(id, blueprint, startCell, grid, scene) {
@@ -214,20 +215,12 @@ export class UnitController {
     }
   }
 
-  // --- Async Three.js Movement Tween ---
+  // --- Async Three.js Movement Tween (Tab-Safe) ---
   tweenToCell(cell, durationMs = 150) {
     const start = this.mesh.position.clone();
     const end = this.grid.gridToWorld(cell.x, cell.y, 0.9);
-
-    return new Promise((resolve) => {
-      const t0 = performance.now();
-      const step = (now) => {
-        const t = Math.min(1, (now - t0) / durationMs);
-        this.mesh.position.lerpVectors(start, end, t);
-        if (t < 1) requestAnimationFrame(step);
-        else resolve();
-      };
-      requestAnimationFrame(step);
+    return tweenPromise(durationMs, (t) => {
+      this.mesh.position.lerpVectors(start, end, t);
     });
   }
 

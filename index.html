@@ -36,12 +36,17 @@
             <option value="sunken_orrery">Sunken Orrery</option>
             <option value="relic_sanctum">Relic Sanctum</option>
           </select>
+          <button id="btn-speed" class="top-btn" type="button">1× Speed</button>
           <button id="btn-mission-setup" class="top-btn" type="button">Mission Menu</button>
           <button id="btn-academy" class="top-btn" type="button">Academy</button>
           <button id="btn-new-map" class="top-btn" type="button">New Map</button>
         </div>
+        <div id="seed-badge" class="seed-badge"></div>
         <div id="hud-combat-log" class="hud-combat-log" aria-live="polite"></div>
       </header>
+
+      <!-- Debug Panel (F9 / ?debug=1) -->
+      <aside id="hud-debug-panel" class="hud-debug-panel" hidden></aside>
 
       <!-- Hover tactical tooltip -->
       <div id="hud-hover-tip" class="hud-hover-tip" hidden></div>

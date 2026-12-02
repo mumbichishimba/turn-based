@@ -1,0 +1,450 @@
+import { SKILLS } from '../data/skills.js';
+import { BASIC_ATTACKS } from '../data/basicAttacks.js';
+import { Faction, UNIT_BLUEPRINTS } from '../data/units.js';
+import { StatusType } from '../data/statuses.js';
+import { CombatState } from '../battle/combatManager.js';
+import { TimeScale } from '../utils/rng.js';
+
+export class BattleHUD {
+  constructor(callbacks = {}) {
+    this.onActionSelected = callbacks.onActionSelected || null;
+    this.onConfirmAction = callbacks.onConfirmAction || null;
+    this.onCancelAction = callbacks.onCancelAction || null;
+    this.onSpeedToggle = callbacks.onSpeedToggle || null;
+    this.onRedeploy = callbacks.onRedeploy || null;
+    this.onRoomChange = callbacks.onRoomChange || null;
+    this.onMissionDeploy = callbacks.onMissionDeploy || null;
+
+    this.unitPlatesEl = document.getElementById('unit-plates');
+    this.floatingNumbersEl = document.getElementById('floating-numbers');
+    this.atBarEl = document.getElementById('hud-at-bar');
+    this.actionBarEl = document.getElementById('hud-action-bar');
+    this.unitCardEl = document.getElementById('hud-unit-card');
+    this.combatLogEl = document.getElementById('hud-combat-log');
+    this.hoverTipEl = document.getElementById('hud-hover-tip');
+
+    this.selectRoomType = document.getElementById('select-room-type');
+    this.btnSpeed = document.getElementById('btn-speed');
+    this.seedBadgeEl = document.getElementById('seed-badge');
+
+    this.academyModalEl = document.getElementById('hud-academy-modal');
+    this.academyContentEl = document.getElementById('academy-content');
+    this.btnAcademy = document.getElementById('btn-academy');
+    this.btnCloseAcademy = document.getElementById('btn-close-academy');
+    this.btnNewMap = document.getElementById('btn-new-map');
+
+    this.missionModalEl = document.getElementById('hud-mission-modal');
+    this.btnMissionSetup = document.getElementById('btn-mission-setup');
+    this.btnCloseMission = document.getElementById('btn-close-mission');
+    this.btnDeployMission = document.getElementById('btn-deploy-mission');
+    this.modFortifiedEl = document.getElementById('mod-fortified');
+    this.modAcceleratedEl = document.getElementById('mod-accelerated');
+
+    this.battleEndEl = document.getElementById('hud-battle-end');
+    this.battleEndTitleEl = document.getElementById('battle-end-title');
+    this.battleEndSubtitleEl = document.getElementById('battle-end-subtitle');
+    this.btnRedeploy = document.getElementById('btn-redeploy');
+
+    this.selectedRoom = this.selectRoomType?.value || 'bsp_arena';
+    this.selectedSquad = 'standard';
+    this.activeAcademyTab = 'squad';
+    this.inputMode = 'move';
+    this.stagedAction = null;
+    this.latestPayload = null;
+
+    this._bindEvents();
+  }
+
+  setSeed(seed) {
+    if (this.seedBadgeEl) this.seedBadgeEl.textContent = `Seed: ${seed}`;
+  }
+
+  setInputMode(mode) {
+    this.inputMode = mode;
+    if (this.latestPayload) {
+      this.renderActionBar(this.latestPayload.activeUnit, this.latestPayload.state);
+    }
+  }
+
+  setStagedAction(staged) {
+    this.stagedAction = staged;
+    if (this.latestPayload) {
+      this.renderActionBar(this.latestPayload.activeUnit, this.latestPayload.state);
+    }
+  }
+
+  getMissionOptions() {
+    return {
+      enemySquad: this.selectedSquad,
+      fortifiedEnemies: Boolean(this.modFortifiedEl?.checked),
+      acceleratedAT: Boolean(this.modAcceleratedEl?.checked)
+    };
+  }
+
+  isModalOpen() {
+    return !this.academyModalEl.hidden || !this.missionModalEl.hidden;
+  }
+
+  closeModals() {
+    this.academyModalEl.hidden = true;
+    this.missionModalEl.hidden = true;
+  }
+
+  showHoverTip(text, pos) {
+    this.hoverTipEl.textContent = text;
+    this.hoverTipEl.style.left = `${pos.x + 14}px`;
+    this.hoverTipEl.style.top = `${pos.y - 12}px`;
+    this.hoverTipEl.hidden = false;
+  }
+
+  hideHoverTip() {
+    this.hoverTipEl.hidden = true;
+  }
+
+  spawnFloatingNumber(worldPos, text, tone = 'damage', projectFn) {
+    const p = worldPos.clone();
+    p.y += 1.75;
+    const screen = projectFn(p);
+
+    const el = document.createElement('span');
+    el.className = `float-num ${tone}`;
+    el.textContent = text;
+    el.style.left = `${screen.x.toFixed(1)}px`;
+    el.style.top = `${screen.y.toFixed(1)}px`;
+    this.floatingNumbersEl.appendChild(el);
+    setTimeout(() => el.remove(), 980 / TimeScale.speed);
+  }
+
+  render(payload) {
+    this.latestPayload = payload;
+    this.renderATBar(payload.turnOrder || [], payload.wave || 1, payload.maxWaves || 3);
+    this.renderActionBar(payload.activeUnit, payload.state);
+    this.renderUnitCard(payload.activeUnit);
+    this.renderCombatLog(payload.logs || []);
+
+    if (payload.state === CombatState.BATTLE_END) {
+      const won = payload.winner === Faction.RADIANT;
+      const wave = payload.wave || 1;
+      const maxWaves = payload.maxWaves || 3;
+      if (won && wave < maxWaves) {
+        this.battleEndTitleEl.textContent = `Wave ${wave} Cleared!`;
+        this.battleEndSubtitleEl.textContent = `Radiant Squad auto-revived & cooldowns reset. Ready for Wave ${wave + 1}/${maxWaves}.`;
+        this.btnRedeploy.textContent = `Next Skirmish (Wave ${wave + 1})`;
+        this.btnRedeploy.dataset.nextWave = String(wave + 1);
+      } else if (won) {
+        this.battleEndTitleEl.textContent = 'Skirmish Series Complete!';
+        this.battleEndSubtitleEl.textContent = 'All 3 escalating Magitech-AI waves neutralized.';
+        this.btnRedeploy.textContent = 'Start New Wave 1';
+        this.btnRedeploy.dataset.nextWave = '1';
+      } else {
+        this.battleEndTitleEl.textContent = `Wave ${wave} Failed`;
+        this.battleEndSubtitleEl.textContent = 'The Radiant squad fell in combat. Retry this wave.';
+        this.btnRedeploy.textContent = `Retry Wave ${wave}`;
+        this.btnRedeploy.dataset.nextWave = String(wave);
+      }
+      this.battleEndEl.hidden = false;
+    } else {
+      this.battleEndEl.hidden = true;
+    }
+  }
+
+  renderATBar(turnOrder, wave = 1, maxWaves = 3) {
+    const bonusLabels = { CRIT: 'CRIT', HEAL: 'HEAL +25%', ZERO_AP: 'ZERO AP' };
+    const rows = turnOrder
+      .map((entry, i) => {
+        const cls = [
+          'at-slot',
+          i === 0 && !entry.isGhost ? 'is-current' : '',
+          entry.isGhost ? 'is-ghost' : '',
+          entry.kind === 'rift' ? 'is-rift' : entry.faction === Faction.MAGITECH_AI ? 'is-enemy' : ''
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const hex = `#${entry.color.toString(16).padStart(6, '0')}`;
+        const badge = entry.bonus
+          ? `<span class="at-bonus-badge ${entry.bonus.toLowerCase()}">${bonusLabels[entry.bonus]}</span>`
+          : '';
+        const atLabel = entry.isGhost ? `+${entry.at} AT (NEXT)` : `AT ${entry.at}`;
+        return `
+          <div class="${cls}">
+            <span class="at-dot" style="background:${hex}; box-shadow:0 0 8px ${hex}"></span>
+            <div class="at-info">
+              <span class="at-name">${entry.name}</span>
+              <span class="at-meta">${entry.kind === 'rift' ? '3×3 BLAST' : 'UNIT'} · ${atLabel}</span>
+            </div>
+            ${badge}
+          </div>
+        `;
+      })
+      .join('');
+
+    this.atBarEl.innerHTML = `<div class="at-header">AT Timeline · Wave ${wave}/${maxWaves}</div>${rows}`;
+  }
+
+  renderActionBar(unit, state) {
+    const isPlayerTurn = unit && unit.data.faction === Faction.RADIANT && state === CombatState.PLAYER_INPUT;
+
+    if (!isPlayerTurn) {
+      const msg =
+        state === CombatState.AI_THINKING
+          ? 'Magitech-AI executing turn…'
+          : state === CombatState.EXECUTING_ACTION
+          ? 'Resolving action…'
+          : 'Advancing AT Timeline…';
+      this.actionBarEl.innerHTML = `<div class="action-label" style="padding:8px 16px;color:var(--ink-secondary)">${msg}</div>`;
+      return;
+    }
+
+    if (this.stagedAction) {
+      this.actionBarEl.innerHTML = `
+        <div class="confirm-summary">
+          <span class="action-key">STAGED ACTION</span>
+          <span class="action-label">${this.stagedAction.label}</span>
+          <span class="action-meta">+${this.stagedAction.atDelay} AT</span>
+        </div>
+        <button id="btn-confirm-staged" class="action-btn is-primary" type="button">
+          <span class="action-key">[SPC / CLICK]</span>
+          <span class="action-label">Confirm</span>
+        </button>
+        <button id="btn-cancel-staged" class="action-btn" type="button" style="min-width:82px">
+          <span class="action-key">[ESC / RMB]</span>
+          <span class="action-label">Cancel</span>
+        </button>
+      `;
+      document.getElementById('btn-confirm-staged')?.addEventListener('click', () => this.onConfirmAction?.());
+      document.getElementById('btn-cancel-staged')?.addEventListener('click', () => this.onCancelAction?.());
+      return;
+    }
+
+    const proj = BASIC_ATTACKS[unit.data.basicProjectile];
+    const melee = BASIC_ATTACKS[unit.data.basicMelee];
+    const s1 = SKILLS[unit.data.skills[0]];
+    const s2 = SKILLS[unit.data.skills[1]];
+    const cd1 = unit.cooldowns.get(s1.id) ?? 0;
+    const cd2 = unit.cooldowns.get(s2.id) ?? 0;
+    const pinned = unit.hasStatus(StatusType.PINNED);
+    const freeLabel = unit.hasZeroApAvailable ? '0 AP (FREE)' : null;
+    const moveRng = unit.getEffectiveMoveRange();
+
+    this.actionBarEl.innerHTML = `
+      <button class="action-btn ${this.inputMode === 'move' ? 'is-active' : ''}" data-act="move" ${unit.ap < 1 ? 'disabled' : ''}>
+        <span class="action-key">[1] MOVE</span>
+        <span class="action-label">${unit.ap >= 2 ? 'Move / Sprint' : 'Move'}</span>
+        <span class="action-meta">${unit.ap >= 2 ? `1 AP: ${moveRng} · 2 AP: ${moveRng * 2}` : `1 AP · ${moveRng} tiles`}</span>
+      </button>
+      <button class="action-btn ${this.inputMode === 'projectile' ? 'is-active' : ''}" data-act="projectile" title="${proj.desc}" ${unit.ap < 1 ? 'disabled' : ''}>
+        <span class="action-key">[2] RANGED</span>
+        <span class="action-label">${proj.name}</span>
+        <span class="action-meta">1 AP · ${proj.baseDamageOverride} DMG · Rng ${proj.range}</span>
+      </button>
+      <button class="action-btn ${this.inputMode === 'melee' ? 'is-active' : ''}" data-act="melee" title="${melee.desc}" ${unit.ap < 1 ? 'disabled' : ''}>
+        <span class="action-key">[3] MELEE</span>
+        <span class="action-label">${melee.name}</span>
+        <span class="action-meta">1 AP · ${melee.baseDamageOverride} DMG · Rng 1</span>
+      </button>
+      <button class="action-btn" data-act="overwatch" ${unit.ap < 1 || pinned ? 'disabled' : ''}>
+        <span class="action-key">[4] GUARD</span>
+        <span class="action-label">Overwatch</span>
+        <span class="action-meta">${pinned ? 'PINNED' : 'Ends Turn'}</span>
+      </button>
+      <button class="action-btn ${this.inputMode === `skill:${s1.id}` ? 'is-active' : ''}" data-act="skill0" title="${s1.desc}" ${!unit.canUseSkill(s1.id) ? 'disabled' : ''}>
+        <span class="action-key">[5] SKILL 1</span>
+        <span class="action-label">${s1.name}</span>
+        <span class="action-meta ${cd1 > 0 ? 'cd' : ''}">${cd1 > 0 ? `CD ${cd1}` : (freeLabel ?? `${s1.apCost} AP`)}</span>
+      </button>
+      <button class="action-btn ${this.inputMode === `skill:${s2.id}` ? 'is-active' : ''}" data-act="skill1" title="${s2.desc}" ${!unit.canUseSkill(s2.id) ? 'disabled' : ''}>
+        <span class="action-key">[6] SKILL 2</span>
+        <span class="action-label">${s2.name}</span>
+        <span class="action-meta ${cd2 > 0 ? 'cd' : ''}">${cd2 > 0 ? `CD ${cd2}` : (freeLabel ?? `${s2.apCost} AP`)}</span>
+      </button>
+      <button class="action-btn" data-act="wait" style="min-width:68px">
+        <span class="action-key">[SPC]</span>
+        <span class="action-label">Wait</span>
+        <span class="action-meta">+15 AT</span>
+      </button>
+    `;
+
+    this.actionBarEl.querySelectorAll('.action-btn').forEach((btn) => {
+      btn.addEventListener('click', () => this.onActionSelected?.(btn.dataset.act));
+    });
+  }
+
+  renderUnitCard(unit) {
+    if (!unit) {
+      this.unitCardEl.innerHTML = `<div class="ap-label">Advancing timeline…</div>`;
+      return;
+    }
+    const isEnemy = unit.data.faction === Faction.MAGITECH_AI;
+    const pips = [0, 1].map((i) => `<span class="ap-pip ${i < unit.ap ? 'filled' : ''}"></span>`).join('');
+    const statusTags = unit.statuses
+      .map((s) => `<span class="plate-tag debuff">${s.type.replace('_', ' ')} (${s.turnsLeft})</span>`)
+      .join('');
+
+    this.unitCardEl.innerHTML = `
+      <div class="unit-card-head">
+        <span class="unit-card-name">${unit.data.name}</span>
+        <span class="unit-card-faction ${isEnemy ? 'enemy' : ''}">${isEnemy ? 'Magitech-AI' : 'Radiant'}</span>
+      </div>
+      <div class="ap-row">
+        <span class="ap-label">ACTION POINTS</span>
+        <div class="ap-pips">${pips}</div>
+      </div>
+      <div class="unit-stats-grid">
+        <div class="unit-stat">HP <strong>${unit.hp}/${unit.maxHp}</strong></div>
+        <div class="unit-stat">ARM <strong>${unit.getEffectiveArmor()}</strong></div>
+        <div class="unit-stat">SHD <strong>${unit.shield}</strong></div>
+        <div class="unit-stat">AIM <strong>${unit.getEffectiveAim()}%</strong></div>
+        <div class="unit-stat">MOV <strong>${unit.getEffectiveMoveRange()}</strong></div>
+        <div class="unit-stat">SPD <strong>${unit.spd}</strong></div>
+      </div>
+      ${statusTags ? `<div class="unit-statuses">${statusTags}</div>` : ''}
+    `;
+  }
+
+  renderCombatLog(logs) {
+    this.combatLogEl.innerHTML = logs
+      .slice(0, 5)
+      .map((l) => `<div class="log-line ${l.tone}">${l.text}</div>`)
+      .join('');
+  }
+
+  updateUnitPlates(units, grid, projectFn) {
+    let html = '';
+    for (const u of units) {
+      if (u.isDead()) continue;
+      if (u.data.faction === Faction.MAGITECH_AI && !grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
+      const pos = u.mesh.position.clone();
+      pos.y += 1.45;
+      const screen = projectFn(pos);
+      const pct = Math.max(0, Math.min(100, (u.hp / u.maxHp) * 100));
+      const factionCls = u.data.faction === Faction.RADIANT ? 'radiant' : 'enemy';
+
+      const tags = [];
+      if (u.isOverwatching) tags.push('<span class="plate-tag overwatch">OW</span>');
+      for (const st of u.statuses) {
+        tags.push(`<span class="plate-tag debuff">${st.type.slice(0, 4)}</span>`);
+      }
+
+      html += `
+        <div class="unit-plate" style="left:${screen.x.toFixed(1)}px;top:${screen.y.toFixed(1)}px;">
+          <span class="plate-name">${u.data.name}</span>
+          <div class="plate-bars">
+            <div class="plate-hp-track"><div class="plate-hp-fill ${factionCls}" style="width:${pct}%"></div></div>
+            ${u.shield > 0 ? `<span class="plate-shield-badge">+${u.shield}</span>` : ''}
+          </div>
+          ${tags.length ? `<div class="plate-tags">${tags.join('')}</div>` : ''}
+        </div>
+      `;
+    }
+    this.unitPlatesEl.innerHTML = html;
+  }
+
+  _bindEvents() {
+    this.btnSpeed?.addEventListener('click', () => {
+      const next = TimeScale.speed === 1 ? 2 : 1;
+      TimeScale.speed = next;
+      this.btnSpeed.textContent = `${next}× Speed`;
+      this.onSpeedToggle?.(next);
+    });
+
+    this.btnAcademy?.addEventListener('click', () => {
+      this._renderAcademyTab(this.activeAcademyTab);
+      this.academyModalEl.hidden = false;
+    });
+    this.btnCloseAcademy?.addEventListener('click', () => {
+      this.academyModalEl.hidden = true;
+    });
+    this.academyModalEl?.querySelectorAll('.academy-tab').forEach((btn) => {
+      btn.addEventListener('click', () => this._renderAcademyTab(btn.dataset.tab));
+    });
+
+    this.btnMissionSetup?.addEventListener('click', () => {
+      this.selectedRoom = this.selectRoomType.value;
+      this.missionModalEl.querySelectorAll('#mission-room-grid .mission-card').forEach((c) => {
+        c.classList.toggle('is-selected', c.dataset.room === this.selectedRoom);
+      });
+      this.missionModalEl.hidden = false;
+    });
+    this.btnCloseMission?.addEventListener('click', () => {
+      this.missionModalEl.hidden = true;
+    });
+    this.missionModalEl?.querySelectorAll('#mission-room-grid .mission-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        this.selectedRoom = card.dataset.room;
+        this.missionModalEl.querySelectorAll('#mission-room-grid .mission-card').forEach((c) => c.classList.remove('is-selected'));
+        card.classList.add('is-selected');
+      });
+    });
+    this.missionModalEl?.querySelectorAll('#mission-squad-grid .mission-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        this.selectedSquad = card.dataset.squad;
+        this.missionModalEl.querySelectorAll('#mission-squad-grid .mission-card').forEach((c) => c.classList.remove('is-selected'));
+        card.classList.add('is-selected');
+      });
+    });
+
+    this.btnDeployMission?.addEventListener('click', () => {
+      this.missionModalEl.hidden = true;
+      this.selectRoomType.value = this.selectedRoom;
+      this.onMissionDeploy?.(this.selectedRoom, this.getMissionOptions());
+    });
+
+    this.selectRoomType?.addEventListener('change', () => {
+      this.selectedRoom = this.selectRoomType.value;
+      this.onRoomChange?.(this.selectedRoom, this.getMissionOptions());
+    });
+
+    this.btnNewMap?.addEventListener('click', () => {
+      this.onRoomChange?.(this.selectRoomType.value, this.getMissionOptions());
+    });
+
+    this.btnRedeploy?.addEventListener('click', () => {
+      this.battleEndEl.hidden = true;
+      const nextWave = Number(this.btnRedeploy.dataset.nextWave || 1);
+      this.onRedeploy?.(this.selectRoomType.value, this.getMissionOptions(), nextWave);
+    });
+  }
+
+  _renderAcademyTab(tab) {
+    this.activeAcademyTab = tab;
+    this.academyModalEl.querySelectorAll('.academy-tab').forEach((t) => {
+      t.classList.toggle('is-active', t.dataset.tab === tab);
+    });
+
+    if (tab === 'squad') {
+      const radiants = Object.values(UNIT_BLUEPRINTS).filter((b) => b.faction === Faction.RADIANT);
+      this.academyContentEl.innerHTML = `<div class="academy-grid">${radiants
+        .map(
+          (u) => `
+        <div class="academy-card">
+          <h3>${u.name}</h3>
+          <div>HP ${u.maxHp} · Armor ${u.armor} · SPD ${u.spd} · Move ${u.moveRange}</div>
+          <div>Aim ${u.aim}% · Ranged: ${BASIC_ATTACKS[u.basicProjectile].name} · Melee: ${BASIC_ATTACKS[u.basicMelee].name}</div>
+          <div style="margin-top:6px;color:var(--ink-secondary)">
+            <strong>Skills:</strong> ${u.skills.map((id) => SKILLS[id].name).join(', ')}
+          </div>
+        </div>`
+        )
+        .join('')}</div>`;
+    } else if (tab === 'armory') {
+      this.academyContentEl.innerHTML = `
+        <div class="academy-grid">
+          <div class="academy-card"><h3>Two-Step Confirm & AT Ghost</h3><div>Click once to preview your action and AT-Bar shift; click again or press Space to commit.</div></div>
+          <div class="academy-card"><h3>Cover & High Ground</h3><div>Half Cover +20% Def · Full Cover +40% Def · High Ground +10% Aim · Flanked +15% Crit.</div></div>
+        </div>`;
+    } else if (tab === 'research') {
+      this.academyContentEl.innerHTML = `
+        <div class="academy-grid">
+          <div class="academy-card"><h3>Striker-Shell</h3><div>SPD 120 · Phase Lunge (ignores Overwatch) &amp; Rending Slash (-2 Armor, Bleed).</div></div>
+          <div class="academy-card"><h3>Aether-Fusilier</h3><div>SPD 100 · Suppressive Beam (reaction shot on move) &amp; Arcane Mark (+15% Hit).</div></div>
+          <div class="academy-card"><h3>Archon-Vessel</h3><div>SPD 85 · Telegraphed Rift (3×3 blast at AT +40) &amp; Siphon Ward (+3 Shield).</div></div>
+        </div>`;
+    } else {
+      this.academyContentEl.innerHTML = `
+        <div class="academy-card">
+          <h3>Controls</h3>
+          <p>LMB Drag: Orbit · Q/E: 90° Snap · WASD/RMB Drag: Pan · Wheel: Zoom · 1-6: Actions · Space: Confirm/Wait · F9: Debug</p>
+        </div>`;
+    }
+  }
+}

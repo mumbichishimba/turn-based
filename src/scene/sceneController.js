@@ -1,0 +1,522 @@
+import * as THREE from 'three';
+import { GridManager, CoverType } from '../battle/gridManager.js';
+import { VfxManager } from '../battle/vfxManager.js';
+import { Faction } from '../data/units.js';
+import { SKILLS, TargetType } from '../data/skills.js';
+import { BASIC_ATTACKS } from '../data/basicAttacks.js';
+import { TimeScale } from '../utils/rng.js';
+
+function createShieldTexture(isFull) {
+  const size = 64;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.beginPath();
+  ctx.moveTo(32, 6);
+  ctx.lineTo(54, 14);
+  ctx.lineTo(52, 34);
+  ctx.quadraticCurveTo(46, 50, 32, 58);
+  ctx.quadraticCurveTo(18, 50, 12, 34);
+  ctx.lineTo(10, 14);
+  ctx.closePath();
+
+  ctx.fillStyle = isFull ? 'rgba(56, 189, 248, 0.92)' : 'rgba(15, 23, 42, 0.75)';
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = '#38bdf8';
+  ctx.stroke();
+
+  if (!isFull) {
+    ctx.save();
+    ctx.clip();
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.92)';
+    ctx.fillRect(0, 0, 32, size);
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export class SceneController {
+  constructor(canvas, callbacks = {}) {
+    this.canvas = canvas;
+    this.onTileHover = callbacks.onTileHover || null;
+    this.onTileClick = callbacks.onTileClick || null;
+    this.onRightClick = callbacks.onRightClick || null;
+
+    this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color(0x0d1118);
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    // Isometric Perspective Camera (45° Y / -35.264° X default)
+    this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 220);
+    this.currentRadius = 42;
+    this.desiredRadius = 42;
+    this.cameraYaw = Math.PI / 4;
+    this.desiredYaw = Math.PI / 4;
+    this.cameraPitch = Math.atan(1 / Math.SQRT2);
+    this.desiredPitch = this.cameraPitch;
+    this.cameraTarget = new THREE.Vector3(24, 0, 24);
+    this.desiredTarget = new THREE.Vector3(24, 0, 24);
+
+    // Micro screen shake state
+    this._shakeTime = 0;
+    this._shakeDuration = 0;
+    this._shakeIntensity = 0;
+    this._shakeOffset = new THREE.Vector3();
+
+    this._setupLights();
+
+    this.grid = new GridManager(this.scene, 24, 24, 2.0);
+    this.vfx = new VfxManager(this.scene);
+
+    // Spatial overlays
+    this.overlayGroup = new THREE.Group();
+    this.hoverGroup = new THREE.Group();
+    this.lockedGroup = new THREE.Group();
+    this.scene.add(this.overlayGroup, this.hoverGroup, this.lockedGroup);
+
+    this.halfShieldTex = createShieldTexture(false);
+    this.fullShieldTex = createShieldTexture(true);
+
+    this._initOverlayMaterials();
+
+    this.raycaster = new THREE.Raycaster();
+    this.pointerNDC = new THREE.Vector2();
+    this.lastPointerClient = { x: 0, y: 0 };
+    this.hoveredCell = null;
+    this.keysPressed = new Set();
+
+    this.isPanning = false;
+    this.isRotating = false;
+    this.dragLast = { x: 0, y: 0 };
+    this.pointerDown = { x: 0, y: 0 };
+
+    this.cachedReachable = new Map();
+    this.cachedTargets = new Map();
+
+    this._bindEvents();
+    this._syncCameraTransform();
+  }
+
+  _setupLights() {
+    this.scene.add(new THREE.AmbientLight(0xcbd5e1, 0.72));
+    this.scene.add(new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.55));
+
+    const dirLight = new THREE.DirectionalLight(0xfff7ed, 1.85);
+    dirLight.position.set(42, 54, 30);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.set(2048, 2048);
+    dirLight.shadow.camera.near = 5;
+    dirLight.shadow.camera.far = 140;
+    const dShadow = 34;
+    dirLight.shadow.camera.left = -dShadow;
+    dirLight.shadow.camera.right = dShadow;
+    dirLight.shadow.camera.top = dShadow;
+    dirLight.shadow.camera.bottom = -dShadow;
+    dirLight.shadow.bias = -0.0005;
+    this.scene.add(dirLight);
+    this.scene.add(dirLight.target);
+    dirLight.target.position.set(24, 0, 24);
+  }
+
+  _initOverlayMaterials() {
+    this.tilePlaneGeo = new THREE.PlaneGeometry(1.82, 1.82);
+    this.tileEdgeGeo = new THREE.EdgesGeometry(this.tilePlaneGeo);
+
+    this.mats = {
+      moveTile: new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.24, side: THREE.DoubleSide, depthWrite: false }),
+      moveEdge: new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.75 }),
+      sprintTile: new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.2, side: THREE.DoubleSide, depthWrite: false }),
+      sprintEdge: new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.72 }),
+      pathTile: new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.48, side: THREE.DoubleSide, depthWrite: false }),
+      sprintPathTile: new THREE.MeshBasicMaterial({ color: 0xfcd34d, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false }),
+      attackTile: new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.38, side: THREE.DoubleSide, depthWrite: false }),
+      attackEdge: new THREE.LineBasicMaterial({ color: 0xf87171 }),
+      allyTile: new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.36, side: THREE.DoubleSide, depthWrite: false }),
+      allyEdge: new THREE.LineBasicMaterial({ color: 0x34d399 }),
+      skillAreaTile: new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false }),
+      skillAreaEdge: new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.7 }),
+      hoverCursor: new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false }),
+      lockedEdge: new THREE.LineBasicMaterial({ color: 0xffffff })
+    };
+  }
+
+  _bindEvents() {
+    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    this.canvas.addEventListener('pointerdown', (e) => {
+      this.pointerDown = { x: e.clientX, y: e.clientY };
+      this.dragLast = { x: e.clientX, y: e.clientY };
+      if (e.button === 0) this.isRotating = true;
+      else if (e.button === 1 || e.button === 2) this.isPanning = true;
+    });
+
+    this.canvas.addEventListener('pointermove', (e) => {
+      const dx = e.clientX - this.dragLast.x;
+      const dy = e.clientY - this.dragLast.y;
+      this.dragLast = { x: e.clientX, y: e.clientY };
+
+      if (this.isRotating && Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y) > 4) {
+        this.desiredYaw -= dx * 0.0065;
+        this.desiredPitch = THREE.MathUtils.clamp(this.desiredPitch + dy * 0.0055, 0.35, 1.32);
+        return;
+      }
+
+      if (this.isPanning) {
+        const scale = (this.currentRadius * 0.72) / window.innerHeight;
+        const right = new THREE.Vector3(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
+        const forward = new THREE.Vector3(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
+        this.desiredTarget.addScaledVector(right, -dx * scale);
+        this.desiredTarget.addScaledVector(forward, dy * scale * 1.4);
+        return;
+      }
+
+      this._updatePointerNDC(e);
+      const cell = this.raycastFloor();
+      if (!cell && this.hoveredCell) {
+        this.hoveredCell = null;
+        if (this.onTileHover) this.onTileHover(null, this.lastPointerClient);
+      } else if (cell && (!this.hoveredCell || cell.x !== this.hoveredCell.x || cell.y !== this.hoveredCell.y)) {
+        this.hoveredCell = cell;
+        if (this.onTileHover) this.onTileHover(cell, this.lastPointerClient);
+      } else if (cell && this.onTileHover) {
+        this.onTileHover(cell, this.lastPointerClient);
+      }
+    });
+
+    this.canvas.addEventListener('pointerup', (e) => {
+      if (e.button === 0) this.isRotating = false;
+      if (e.button === 1 || e.button === 2) {
+        this.isPanning = false;
+        if (e.button === 2 && Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y) <= 6) {
+          if (this.onRightClick) this.onRightClick();
+        }
+        return;
+      }
+      if (e.button !== 0) return;
+      if (Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y) > 6) return;
+
+      this._updatePointerNDC(e);
+      const cell = this.raycastFloor();
+      if (cell && this.onTileClick) this.onTileClick(cell);
+    });
+
+    this.canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const factor = e.deltaY > 0 ? 1.1 : 0.9;
+      this.desiredRadius = THREE.MathUtils.clamp(this.desiredRadius * factor, 20, 82);
+    }, { passive: false });
+
+    window.addEventListener('resize', () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      this.camera.aspect = w / h;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      this.renderer.setSize(w, h, false);
+    });
+  }
+
+  _updatePointerNDC(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    this.pointerNDC.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNDC.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    this.lastPointerClient = { x: e.clientX, y: e.clientY };
+  }
+
+  raycastFloor() {
+    if (!this.grid.walkableMeshes.length) return null;
+    this.raycaster.setFromCamera(this.pointerNDC, this.camera);
+    const hits = this.raycaster.intersectObjects(this.grid.walkableMeshes, false);
+    if (hits.length === 0) return null;
+    const hit = hits[0];
+    const cell = hit.object.userData?.gridCell ?? this.grid.worldToGrid(hit.point);
+    if (!this.grid.inBounds(cell.x, cell.y)) return null;
+    if (this.grid.cells[cell.x][cell.y].isVoid) return null;
+    return cell;
+  }
+
+  snapRotate(dir) {
+    this.desiredYaw += dir * (Math.PI / 2);
+  }
+
+  focusOnCell(cell) {
+    if (!cell) return;
+    this.desiredTarget.copy(this.grid.gridToWorld(cell.x, cell.y, 0));
+  }
+
+  shake(intensity = 0.18, durationMs = 120) {
+    this._shakeIntensity = intensity;
+    this._shakeDuration = durationMs / 1000;
+    this._shakeTime = this._shakeDuration;
+  }
+
+  projectToScreen(worldPos) {
+    const v = worldPos.clone().project(this.camera);
+    return {
+      x: (v.x * 0.5 + 0.5) * window.innerWidth,
+      y: (-v.y * 0.5 + 0.5) * window.innerHeight
+    };
+  }
+
+  clearOverlays() {
+    this._clearGroup(this.overlayGroup);
+    this._clearGroup(this.hoverGroup);
+    this._clearGroup(this.lockedGroup);
+    this.cachedReachable.clear();
+    this.cachedTargets.clear();
+  }
+
+  clearHover() {
+    this._clearGroup(this.hoverGroup);
+  }
+
+  clearLockedPreview() {
+    this._clearGroup(this.lockedGroup);
+  }
+
+  showLockedPreview(stagedAction) {
+    this._clearGroup(this.lockedGroup);
+    if (!stagedAction) return;
+
+    if (stagedAction.type === 'move' && stagedAction.path) {
+      const isSprint = stagedAction.apCost === 2;
+      for (let i = 1; i < stagedAction.path.length; i++) {
+        const p = stagedAction.path[i];
+        this._addTileOverlay(
+          this.lockedGroup,
+          p.x,
+          p.y,
+          isSprint ? this.mats.sprintPathTile : this.mats.pathTile,
+          this.mats.lockedEdge,
+          0.055
+        );
+      }
+    } else if (stagedAction.targetCell) {
+      const rad = stagedAction.aoeRadius ?? 0;
+      for (let dx = -rad; dx <= rad; dx++) {
+        for (let dy = -rad; dy <= rad; dy++) {
+          const ax = stagedAction.targetCell.x + dx;
+          const ay = stagedAction.targetCell.y + dy;
+          if (this.grid.inBounds(ax, ay)) {
+            this._addTileOverlay(this.lockedGroup, ax, ay, this.mats.hoverCursor, this.mats.lockedEdge, 0.06);
+          }
+        }
+      }
+    }
+  }
+
+  refreshSpatialOverlays(unit, inputMode, units, isPlayerInput) {
+    this._clearGroup(this.overlayGroup);
+    this.cachedReachable.clear();
+    this.cachedTargets.clear();
+
+    if (!unit || unit.data.faction !== Faction.RADIANT || !isPlayerInput) return;
+
+    if (inputMode === 'move' && unit.ap >= 1) {
+      const moveRange = unit.getEffectiveMoveRange();
+      const maxRange = unit.ap >= 2 ? moveRange * 2 : moveRange;
+      const cells = this.grid.getReachableCells(unit.gridPos, maxRange);
+      for (const c of cells) {
+        const isSprint = c.dist > moveRange;
+        const apCost = isSprint ? 2 : 1;
+        this.cachedReachable.set(`${c.x},${c.y}`, { ...c, apCost });
+        this._addTileOverlay(
+          this.overlayGroup,
+          c.x,
+          c.y,
+          isSprint ? this.mats.sprintTile : this.mats.moveTile,
+          isSprint ? this.mats.sprintEdge : this.mats.moveEdge,
+          0.03
+        );
+        const cov = this.grid.getBestAdjacentCover(c.x, c.y);
+        if (cov !== CoverType.NONE) this._addShieldSprite(this.overlayGroup, c.x, c.y, cov);
+      }
+      return;
+    }
+
+    if ((inputMode === 'projectile' || inputMode === 'melee') && unit.ap >= 1) {
+      const atkId = inputMode === 'projectile' ? unit.data.basicProjectile : unit.data.basicMelee;
+      const atk = BASIC_ATTACKS[atkId];
+      if (!atk) return;
+      for (const u of units) {
+        if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
+        if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
+        const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
+        if (dist <= atk.range && (!atk.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
+          this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
+          this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+        }
+      }
+      return;
+    }
+
+    if (inputMode.startsWith('skill:')) {
+      const skillId = inputMode.slice(6);
+      const skill = SKILLS[skillId];
+      if (!skill || !unit.canUseSkill(skillId)) return;
+
+      if (skill.targetType === TargetType.ENEMY) {
+        for (const u of units) {
+          if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
+          if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
+          const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
+          if (dist <= skill.range && (!skill.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
+            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
+            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+          }
+        }
+      } else if (skill.targetType === TargetType.ALLY) {
+        for (const u of units) {
+          if (u.isDead() || u.data.faction !== Faction.RADIANT) continue;
+          const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
+          if (dist <= skill.range) {
+            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
+            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
+          }
+        }
+      } else if (skill.targetType === TargetType.EMPTY_TILE || skill.targetType === TargetType.GROUND_AOE) {
+        for (let x = 0; x < this.grid.width; x++) {
+          for (let y = 0; y < this.grid.height; y++) {
+            const dist = Math.abs(x - unit.gridPos.x) + Math.abs(y - unit.gridPos.y);
+            if (dist > skill.range || dist === 0) continue;
+            if (skill.targetType === TargetType.EMPTY_TILE && this.grid.isSolid(x, y)) continue;
+            if (skill.requiresLos && !this.grid.hasLineOfSight(unit.gridPos, { x, y })) continue;
+            this.cachedTargets.set(`${x},${y}`, { unit: null, cell: { x, y } });
+            this._addTileOverlay(this.overlayGroup, x, y, this.mats.skillAreaTile, this.mats.skillAreaEdge, 0.032);
+          }
+        }
+      }
+    }
+  }
+
+  showHoverPath(path, isSprint) {
+    this._clearGroup(this.hoverGroup);
+    for (let i = 1; i < path.length; i++) {
+      this._addTileOverlay(
+        this.hoverGroup,
+        path[i].x,
+        path[i].y,
+        isSprint ? this.mats.sprintPathTile : this.mats.pathTile,
+        null,
+        0.045
+      );
+    }
+  }
+
+  showHoverArea(center, radius = 0) {
+    this._clearGroup(this.hoverGroup);
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dy = -radius; dy <= radius; dy++) {
+        const ax = center.x + dx;
+        const ay = center.y + dy;
+        if (this.grid.inBounds(ax, ay)) {
+          this._addTileOverlay(this.hoverGroup, ax, ay, this.mats.hoverCursor, this.mats.attackEdge, 0.05);
+        }
+      }
+    }
+  }
+
+  update(delta, elapsed) {
+    const panSpeed = 18 * delta;
+    const right = new THREE.Vector3(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));
+    const forward = new THREE.Vector3(-Math.sin(this.cameraYaw), 0, -Math.cos(this.cameraYaw));
+    if (this.keysPressed.has('w') || this.keysPressed.has('arrowup')) this.desiredTarget.addScaledVector(forward, panSpeed);
+    if (this.keysPressed.has('s') || this.keysPressed.has('arrowdown')) this.desiredTarget.addScaledVector(forward, -panSpeed);
+    if (this.keysPressed.has('a') || this.keysPressed.has('arrowleft')) this.desiredTarget.addScaledVector(right, -panSpeed);
+    if (this.keysPressed.has('d') || this.keysPressed.has('arrowright')) this.desiredTarget.addScaledVector(right, panSpeed);
+
+    const maxX = this.grid.width * this.grid.tileSize;
+    const maxZ = this.grid.height * this.grid.tileSize;
+    this.desiredTarget.x = THREE.MathUtils.clamp(this.desiredTarget.x, 0, maxX);
+    this.desiredTarget.z = THREE.MathUtils.clamp(this.desiredTarget.z, 0, maxZ);
+
+    const smooth = Math.min(1, delta * 10);
+    this.currentRadius = THREE.MathUtils.lerp(this.currentRadius, this.desiredRadius, smooth);
+    this.cameraYaw = THREE.MathUtils.lerp(this.cameraYaw, this.desiredYaw, smooth);
+    this.cameraPitch = THREE.MathUtils.lerp(this.cameraPitch, this.desiredPitch, smooth);
+    this.cameraTarget.lerp(this.desiredTarget, Math.min(1, delta * 8));
+
+    if (this._shakeTime > 0) {
+      this._shakeTime = Math.max(0, this._shakeTime - delta);
+      const decay = this._shakeTime / this._shakeDuration;
+      const amp = this._shakeIntensity * decay;
+      this._shakeOffset.set((Math.random() - 0.5) * 2 * amp, (Math.random() - 0.5) * amp, (Math.random() - 0.5) * 2 * amp);
+    } else {
+      this._shakeOffset.set(0, 0, 0);
+    }
+
+    this._syncCameraTransform();
+    this.grid.updateVfx(elapsed);
+    this.vfx.update(delta * TimeScale.speed);
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  _syncCameraTransform() {
+    const horiz = this.currentRadius * Math.cos(this.cameraPitch);
+    const tx = this.cameraTarget.x + this._shakeOffset.x;
+    const ty = this.cameraTarget.y + this._shakeOffset.y;
+    const tz = this.cameraTarget.z + this._shakeOffset.z;
+    this.camera.position.set(
+      tx + horiz * Math.sin(this.cameraYaw),
+      ty + this.currentRadius * Math.sin(this.cameraPitch),
+      tz + horiz * Math.cos(this.cameraYaw)
+    );
+    this.camera.lookAt(tx, ty, tz);
+  }
+
+  _addTileOverlay(group, x, y, fillMat, edgeMat = null, yOffset = 0.03) {
+    const cell = this.grid.cells[x]?.[y];
+    const tile = new THREE.Mesh(this.tilePlaneGeo, fillMat);
+    tile.rotation.x = -Math.PI / 2;
+    tile.position.copy(this.grid.gridToWorld(x, y, yOffset));
+
+    if (cell?.isStair && cell.stairDir) {
+      const slope = Math.atan2(2.2, this.grid.tileSize);
+      tile.rotation.order = 'YXZ';
+      tile.rotation.y = Math.atan2(cell.stairDir.x, cell.stairDir.y);
+      tile.rotation.x = -Math.PI / 2 - slope;
+      tile.position.y += 0.08;
+    }
+    group.add(tile);
+
+    if (edgeMat) {
+      const border = new THREE.LineSegments(this.tileEdgeGeo, edgeMat);
+      border.rotation.copy(tile.rotation);
+      border.position.copy(tile.position);
+      border.position.y += 0.005;
+      group.add(border);
+    }
+  }
+
+  _addShieldSprite(group, x, y, coverType) {
+    const mat = new THREE.SpriteMaterial({
+      map: coverType === CoverType.FULL ? this.fullShieldTex : this.halfShieldTex,
+      transparent: true,
+      depthTest: false
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.scale.set(0.62, 0.62, 1);
+    sprite.position.copy(this.grid.gridToWorld(x, y, 0.55));
+    group.add(sprite);
+  }
+
+  _clearGroup(group) {
+    while (group.children.length > 0) group.remove(group.children[0]);
+  }
+}

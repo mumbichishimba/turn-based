@@ -6,6 +6,7 @@ import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
 import { UnitController } from './unitController.js';
 import { resolveAttack } from './damageCalculator.js';
+import { TimeScale } from '../utils/rng.js';
 
 export const CombatState = Object.freeze({
   BATTLE_START: 'BATTLE_START',
@@ -19,18 +20,23 @@ export const CombatState = Object.freeze({
 });
 
 const AT_BONUSES = ['CRIT', 'HEAL', 'ZERO_AP'];
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms / TimeScale.speed));
 
 export class CombatManager {
-  constructor(grid, enemyAI, scene, onHudUpdate, vfx = null, onFloatText = null) {
+  constructor(grid, enemyAI, scene, onHudUpdate, vfx = null, onFloatText = null, opts = {}) {
     this.grid = grid;
     this.enemyAI = enemyAI;
     this.scene = scene;
     this.onHudUpdate = onHudUpdate;
     this.vfx = vfx;
     this.onFloatText = onFloatText;
+    this.rng = opts.rng || Math.random;
+    this.onShake = opts.onShake || null;
+    this.onFocusCell = opts.onFocusCell || null;
 
     this.state = CombatState.BATTLE_START;
+    this.isBusy = false;
+    this.fowDisabled = false;
     this.units = [];
     this.pods = []; // { id, enemies: UnitController[], activated: boolean }
     this.timeline = []; // { kind: 'unit'|'rift', at: number, ref: UnitController|string }
@@ -49,6 +55,7 @@ export class CombatManager {
     this.roomType = roomType;
     this.missionOptions = options || {};
     this.wave = wave;
+    this.isBusy = false;
 
     for (const u of this.units) u.dispose();
 
@@ -60,7 +67,7 @@ export class CombatManager {
     this.logs = [];
     this.pods = [];
 
-    const { playerSpawns, enemySpawns } = BSPGenerator.generateArena(this.grid, 24, 24, roomType);
+    const { playerSpawns, enemySpawns } = BSPGenerator.generateArena(this.grid, 24, 24, roomType, this.rng);
 
     const playerRoster = ['knight', 'ranger', 'stormcaller', 'lithomancer'];
 
@@ -155,8 +162,12 @@ export class CombatManager {
       const riftData = this.grid.activeRifts.get(next.ref);
       const riftCenter = riftData?.center;
       const hits = this.grid.detonateRift(next.ref);
-      if (this.vfx && riftCenter) {
-        this.vfx.spawnRiftDetonation(this.grid.gridToWorld(riftCenter.x, riftCenter.y, 0));
+      if (riftCenter) {
+        if (this.onFocusCell) this.onFocusCell(riftCenter);
+        if (this.onShake) this.onShake(0.22, 160);
+        if (this.vfx) {
+          this.vfx.spawnRiftDetonation(this.grid.gridToWorld(riftCenter.x, riftCenter.y, 0));
+        }
       }
       this._log(`Telegraphed Rift detonates! (${hits.length} hit${hits.length === 1 ? '' : 's'})`, 'rift');
       for (const hit of hits) {
@@ -178,6 +189,9 @@ export class CombatManager {
     for (const u of this.units) u.setActiveHighlight(false);
     this.activeUnit = next.ref;
     this.activeUnit.setActiveHighlight(true);
+    if (this.onFocusCell && (this.activeUnit.data.faction === Faction.RADIANT || this.grid.isCellVisible(this.activeUnit.gridPos.x, this.activeUnit.gridPos.y))) {
+      this.onFocusCell(this.activeUnit.gridPos);
+    }
     this.state = CombatState.UNIT_TURN_START;
 
     const bleedDmg = this.activeUnit.onTurnStart();
@@ -262,40 +276,82 @@ export class CombatManager {
       });
   }
 
-  // --- Action Execution (2C Action-Summed Delays) ---
-  async executeAction(unit, action) {
-    this.state = CombatState.EXECUTING_ACTION;
+  previewATOrderWithDelay(unit, extraActionDelay, count = 10) {
+    if (!unit) return this.getTurnOrderPreview(count);
+    const projectedTurnDelay = Math.max(15, unit.turnActionDelay + extraActionDelay);
+    const projectedAT = Math.round(projectedTurnDelay * (100 / unit.spd));
 
-    if (action.type === 'move') {
-      await this._executeMove(unit, action.path, false, false, action.apCost ?? 1);
-    } else if (action.type === 'basic_attack') {
-      unit.spendAp(1, 20); // 2C: Basic Attack = +20
-      const atkDef = action.attackId ? BASIC_ATTACKS[action.attackId] : null;
-      if (atkDef) {
-        await this._resolveAttack(unit, action.targetUnit, {
-          ...atkDef,
-          isProjectile: !atkDef.isMelee
-        });
-      } else {
-        await this._resolveAttack(unit, action.targetUnit, {
-          damageMult: 1.0,
-          isProjectile: unit.data.attackRange > 1
-        });
+    let unitSlotIdx = 0;
+    return this.timeline
+      .filter((e) => e.kind === 'rift' || !e.ref.isDead())
+      .map((e) => {
+        const isTarget = e.kind === 'unit' && e.ref === unit;
+        return {
+          kind: e.kind,
+          at: isTarget ? projectedAT : e.at,
+          isGhost: isTarget,
+          id: e.kind === 'rift' ? e.ref : e.ref.id,
+          name: e.kind === 'rift' ? 'Rift Detonation' : e.ref.data.name,
+          archetype: e.kind === 'rift' ? 'rift' : e.ref.data.archetype,
+          color: e.kind === 'rift' ? 0xd926f2 : e.ref.data.color,
+          faction: e.kind === 'rift' ? Faction.MAGITECH_AI : e.ref.data.faction
+        };
+      })
+      .sort((a, b) => a.at - b.at)
+      .slice(0, count)
+      .map((item) => {
+        if (item.kind === 'unit') {
+          unitSlotIdx += 1;
+          item.bonus = this._getBonusForTurn(this._turnCounter + unitSlotIdx);
+        } else {
+          item.bonus = null;
+        }
+        return item;
+      });
+  }
+
+  // --- Action Execution (2C Action-Summed Delays + Hard Input Gate) ---
+  async executeAction(unit, action) {
+    if (this.isBusy) return;
+    this.isBusy = true;
+    this.state = CombatState.EXECUTING_ACTION;
+    this._notifyHud();
+
+    try {
+      if (action.type === 'move') {
+        await this._executeMove(unit, action.path, false, false, action.apCost ?? 1);
+      } else if (action.type === 'basic_attack') {
+        unit.spendAp(1, 20); // 2C: Basic Attack = +20
+        const atkDef = action.attackId ? BASIC_ATTACKS[action.attackId] : null;
+        if (atkDef) {
+          await this._resolveAttack(unit, action.targetUnit, {
+            ...atkDef,
+            isProjectile: !atkDef.isMelee
+          });
+        } else {
+          await this._resolveAttack(unit, action.targetUnit, {
+            damageMult: 1.0,
+            isProjectile: unit.data.attackRange > 1
+          });
+        }
+      } else if (action.type === 'overwatch') {
+        if (!unit.hasStatus(StatusType.PINNED)) {
+          unit.isOverwatching = true;
+          unit.spendAp(unit.ap, 20); // 2C: Overwatch = +20
+          this._log(`${unit.data.name} enters Overwatch.`, 'player');
+        }
+      } else if (action.type === 'skill') {
+        await this._executeSkill(unit, SKILLS[action.skillId], action.targetCell, action.targetUnit);
+      } else if (action.type === 'wait') {
+        unit.ap = 0; // Minimum floor of 15 enforced in computeNextATDelay()
+        this._log(`${unit.data.name} waits.`, 'system');
       }
-    } else if (action.type === 'overwatch') {
-      if (!unit.hasStatus(StatusType.PINNED)) {
-        unit.isOverwatching = true;
-        unit.spendAp(unit.ap, 20); // 2C: Overwatch = +20
-        this._log(`${unit.data.name} enters Overwatch.`, 'player');
-      }
-    } else if (action.type === 'skill') {
-      await this._executeSkill(unit, SKILLS[action.skillId], action.targetCell, action.targetUnit);
-    } else if (action.type === 'wait') {
-      unit.ap = 0; // Minimum floor of 15 enforced in computeNextATDelay()
-      this._log(`${unit.data.name} waits.`, 'system');
+
+      this._refreshVisibility();
+    } finally {
+      this.isBusy = false;
     }
 
-    this._refreshVisibility();
     this._notifyHud();
     if (this._checkBattleEnd()) return;
 
@@ -355,6 +411,8 @@ export class CombatManager {
     for (let pIdx = 0; pIdx < spottedPods.length; pIdx++) {
       const pod = spottedPods[pIdx];
       this._log(`Enemy Pod spotted! Magitech-AI scampers for cover!`, 'enemy');
+      const lead = pod.enemies.find((e) => !e.isDead());
+      if (lead && this.onFocusCell) this.onFocusCell(lead.gridPos);
 
       for (const enemy of pod.enemies) {
         if (enemy.isDead()) continue;
@@ -528,6 +586,7 @@ export class CombatManager {
       if (kb.ledgeDrop) {
         const pos = victim.mesh.position.clone();
         const fallDmg = victim.takeDamage(2, true);
+        if (this.onShake) this.onShake(0.16, 120);
         this._emitFloat(pos, `-${fallDmg} FALL`, 'crit');
         this._log(`Ledge drop! ${victim.data.name} takes +${fallDmg} fall DMG.`, 'player');
       }
@@ -557,7 +616,7 @@ export class CombatManager {
     };
     attacker.hasAtCritBonus = false; // Consumed on first attack
 
-    const result = resolveAttack(attacker, defender, mod, context);
+    const result = resolveAttack(attacker, defender, mod, context, this.rng);
     const defPos = defender.mesh.position.clone();
 
     if (result.outcome === 'MISS') {
@@ -570,6 +629,7 @@ export class CombatManager {
     if (result.consumedShocked) defender.removeStatus(StatusType.SHOCKED);
 
     defender.applyResolvedDamage(result.shieldDamage, result.hpDamage);
+    if (result.isCrit && this.onShake) this.onShake(0.18, 120);
 
     this._emitFloat(defPos, result.isCrit ? `CRIT -${result.totalDamage}!` : `-${result.totalDamage}`, result.isCrit ? 'crit' : 'damage');
     this._log(
@@ -592,7 +652,27 @@ export class CombatManager {
     return true;
   }
 
+  toggleFoW() {
+    this.fowDisabled = !this.fowDisabled;
+    this._refreshVisibility();
+    this._notifyHud();
+    return this.fowDisabled;
+  }
+
   _refreshVisibility() {
+    if (this.fowDisabled) {
+      for (let x = 0; x < this.grid.width; x++) {
+        for (let y = 0; y < this.grid.height; y++) {
+          this.grid.cells[x][y].visibility = 2; // VISIBLE
+        }
+      }
+      this.grid._updateFogOverlay();
+      for (const u of this.units) {
+        if (!u.isDead()) u.setVisibleInFoW(true);
+      }
+      return;
+    }
+
     const players = this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead());
     this.grid.recomputeVisibility(players);
     for (const u of this.units) {

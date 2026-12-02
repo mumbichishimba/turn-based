@@ -766,6 +766,64 @@ body {
   padding-top: 6px;
 }
 
+.at-slot.is-ghost {
+  border-style: dashed;
+  border-color: var(--accent-cyan);
+  background: rgba(14, 116, 144, 0.25);
+  opacity: 0.9;
+}
+
+.confirm-summary {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 4px 12px;
+  gap: 2px;
+}
+
+.seed-badge {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--ink-muted);
+}
+
+.hud-debug-panel {
+  position: absolute;
+  top: 60px;
+  left: 220px;
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  width: 170px;
+  background: rgba(10, 14, 22, 0.94);
+  border: 1px solid var(--accent-amber);
+  border-radius: 8px;
+}
+
+.hud-debug-panel[hidden] {
+  display: none;
+}
+
+.debug-title {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--accent-amber);
+}
+
+.debug-row {
+  display: flex;
+  gap: 4px;
+}
+
+.debug-row .top-btn {
+  flex: 1;
+  padding: 4px 6px;
+  text-align: center;
+}
+
 @media (max-width: 820px) {
   .hud-at-bar {
     width: 150px;
