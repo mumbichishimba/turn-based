@@ -7,6 +7,7 @@ import { GridManager, CoverType } from './battle/gridManager.js';
 import { CombatManager, CombatState } from './battle/combatManager.js';
 import { EnemyAI } from './battle/enemyAI.js';
 import { VfxManager } from './battle/vfxManager.js';
+import { calculateAttackPreview } from './battle/damageCalculator.js';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('scene-canvas');
@@ -381,16 +382,36 @@ function refreshHoverPreview() {
   if ((inputMode === 'attack' || inputMode.startsWith('skill:')) && cachedTargets.has(key)) {
     const target = cachedTargets.get(key);
     if (target.unit && target.unit.data.faction !== Faction.RADIANT) {
-      const skill = inputMode.startsWith('skill:') ? SKILLS[inputMode.slice(6)] : null;
-      let cover = grid.getCoverAgainst(unit.gridPos, target.unit.gridPos);
-      if (skill?.ignoresHalfCover && cover === CoverType.HALF) cover = CoverType.NONE;
-      const highGround = grid.getElevationAimBonus(unit.gridPos, target.unit.gridPos);
-      let hit = unit.getEffectiveAim() + highGround - grid.getCoverDefenseBonus(cover);
-      if (target.unit.hasStatus(StatusType.MARKED)) hit += 15;
-      hit = Math.max(5, Math.min(100, hit));
-      const flankStr = cover === CoverType.NONE ? 'FLANKED +25% Crit' : cover === CoverType.FULL ? 'Full Cover' : 'Half Cover';
-      const hgStr = highGround > 0 ? ' · +15% High Ground' : '';
-      showHoverTip(`${target.unit.data.name} · ${hit}% Hit · ${flankStr}${hgStr}`);
+      const skill = inputMode.startsWith('skill:')
+        ? SKILLS[inputMode.slice(6)]
+        : { damageMult: 0.6, isProjectile: true };
+      const dist = Math.abs(unit.gridPos.x - target.unit.gridPos.x) + Math.abs(unit.gridPos.y - target.unit.gridPos.y);
+      const cover = grid.getCoverAgainst(unit.gridPos, target.unit.gridPos);
+      const attackerElevation = grid.getElevation(unit.gridPos.x, unit.gridPos.y);
+      const defenderElevation = grid.getElevation(target.unit.gridPos.x, target.unit.gridPos.y);
+
+      const preview = calculateAttackPreview(unit, target.unit, skill, {
+        cover,
+        isFlanked: cover === CoverType.NONE,
+        isMelee: dist <= 1 && !skill?.isProjectile,
+        attackerElevation,
+        defenderElevation
+      });
+
+      const dmgStr =
+        preview.minDamage === preview.maxDamage
+          ? `${preview.minDamage} DMG`
+          : `${preview.minDamage}–${preview.maxDamage} DMG`;
+      const tags = [];
+      if (preview.isFlanked) tags.push('FLANKED');
+      else if (cover === CoverType.FULL) tags.push('Full Cover');
+      else if (cover === CoverType.HALF) tags.push('Half Cover');
+      if (attackerElevation > defenderElevation && !skill?.isProjectile) tags.push('High Ground');
+      if (attackerElevation > defenderElevation && dist > 1) tags.push('High Ground');
+
+      showHoverTip(
+        `${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}${tags.length ? ' · ' + tags[0] : ''}`
+      );
       addTileOverlay(hoverGroup, hoveredCell.x, hoveredCell.y, hoverCursorMat, null, 0.05);
     } else if (inputMode.startsWith('skill:')) {
       const skill = SKILLS[inputMode.slice(6)];

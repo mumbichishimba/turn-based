@@ -152,6 +152,20 @@ export class UnitController {
     return totalApplied;
   }
 
+  applyResolvedDamage(shieldDamage, hpDamage) {
+    if (this.isDead()) return 0;
+    this.clearSuppressionLink();
+    this.shield = Math.max(0, this.shield - shieldDamage);
+    this.hp = Math.max(0, this.hp - hpDamage);
+    this._flashDamage();
+
+    if (this.isDead()) {
+      this.grid.setOccupant(this.gridPos.x, this.gridPos.y, null);
+      this.scene.remove(this.mesh);
+    }
+    return shieldDamage + hpDamage;
+  }
+
   heal(amount) {
     if (this.isDead()) return;
     this.hp = Math.min(this.maxHp, this.hp + amount);

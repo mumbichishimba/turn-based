@@ -4,6 +4,7 @@ import { StatusType } from '../data/statuses.js';
 import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
 import { UnitController } from './unitController.js';
+import { resolveAttack } from './damageCalculator.js';
 
 export const CombatState = Object.freeze({
   BATTLE_START: 'BATTLE_START',
@@ -224,7 +225,7 @@ export class CombatManager {
         if (watcher) {
           watcher.isOverwatching = false;
           this._log(`${watcher.data.name} triggers reaction shot on ${unit.data.name}!`, 'system');
-          await this._resolveAttack(watcher, unit, { damageMult: 1.0, aimPenalty: 10 });
+          await this._resolveAttack(watcher, unit, { damageMult: 1.0, isReactionShot: true });
           if (unit.isDead()) return;
         }
       }
@@ -376,48 +377,43 @@ export class CombatManager {
   }
 
   async _resolveAttack(attacker, defender, mod = {}) {
+    const dist = Math.abs(attacker.gridPos.x - defender.gridPos.x) + Math.abs(attacker.gridPos.y - defender.gridPos.y);
     if (this.vfx && attacker !== defender && !mod.skipProjectile) {
       const boltColor = attacker.data.faction === Faction.RADIANT ? 0x38bdf8 : 0xe879f9;
-      const dist = Math.abs(attacker.gridPos.x - defender.gridPos.x) + Math.abs(attacker.gridPos.y - defender.gridPos.y);
       if (dist > 1 || mod.isProjectile) {
         await this.vfx.spawnProjectile(attacker.mesh.position.clone(), defender.mesh.position.clone(), boltColor, 46);
       } else {
         this.vfx.spawnShockwave(this.grid.gridToWorld(defender.gridPos.x, defender.gridPos.y, 0), boltColor, 1.0, 0.25);
       }
     }
-    let cover = this.grid.getCoverAgainst(attacker.gridPos, defender.gridPos);
-    if (mod.ignoresHalfCover && cover === CoverType.HALF) cover = CoverType.NONE;
 
-    const flanked = cover === CoverType.NONE;
-    const highGroundBonus = this.grid.getElevationAimBonus(attacker.gridPos, defender.gridPos);
-    let hitChance = attacker.getEffectiveAim() + highGroundBonus - this.grid.getCoverDefenseBonus(cover) - (mod.aimPenalty ?? 0);
-    if (defender.hasStatus(StatusType.MARKED)) hitChance += 15;
-    hitChance = Math.max(5, Math.min(100, hitChance));
+    const cover = this.grid.getCoverAgainst(attacker.gridPos, defender.gridPos);
+    const context = {
+      cover,
+      isFlanked: cover === CoverType.NONE,
+      isMelee: dist <= 1 && !mod.isProjectile,
+      isReactionShot: Boolean(mod.isReactionShot),
+      attackerElevation: this.grid.getElevation(attacker.gridPos.x, attacker.gridPos.y),
+      defenderElevation: this.grid.getElevation(defender.gridPos.x, defender.gridPos.y)
+    };
 
+    const result = resolveAttack(attacker, defender, mod, context);
     const defPos = defender.mesh.position.clone();
-    if (Math.random() * 100 > hitChance) {
+
+    if (result.outcome === 'MISS') {
       this._emitFloat(defPos, 'MISS', 'miss');
-      this._log(`${attacker.data.name} misses ${defender.data.name} (${hitChance}%).`, 'system');
+      this._log(`${attacker.data.name} misses ${defender.data.name} (${result.preview.hitChance}%).`, 'system');
       return false;
     }
 
-    let critChance = attacker.data.crit + (flanked ? 25 : 0);
-    const isCrit = Math.random() * 100 <= critChance;
+    if (result.armorShred > 0) defender.shredArmor(result.armorShred);
+    if (result.consumedShocked) defender.removeStatus(StatusType.SHOCKED);
 
-    let dmg = Math.max(1, Math.round(attacker.data.baseDamage * (mod.damageMult ?? 1.0)));
-    if (isCrit) {
-      let critMult = 1.5;
-      if (mod.bonusCritDamagePct && (flanked || defender.hasStatus(mod.bonusVsStatus))) {
-        critMult += mod.bonusCritDamagePct;
-      }
-      dmg = Math.round(dmg * critMult);
-    }
+    defender.applyResolvedDamage(result.shieldDamage, result.hpDamage);
 
-    if (mod.armorShred) defender.shredArmor(mod.armorShred);
-    const dealt = defender.takeDamage(dmg, false);
-    this._emitFloat(defPos, isCrit ? `-${dealt} CRIT!` : `-${dealt}`, isCrit ? 'crit' : 'damage');
+    this._emitFloat(defPos, result.isCrit ? `CRIT -${result.totalDamage}!` : `-${result.totalDamage}`, result.isCrit ? 'crit' : 'damage');
     this._log(
-      `${attacker.data.name} hits ${defender.data.name} for ${dealt} DMG${isCrit ? ' (CRIT!)' : ''}.`,
+      `${attacker.data.name} hits ${defender.data.name} for ${result.totalDamage} DMG${result.isCrit ? ' (CRIT!)' : ''}.`,
       attacker.data.faction === Faction.RADIANT ? 'player' : 'enemy'
     );
 
@@ -426,7 +422,6 @@ export class CombatManager {
     }
 
     // Knight Aegis Stance melee auto-counter
-    const dist = Math.abs(attacker.gridPos.x - defender.gridPos.x) + Math.abs(attacker.gridPos.y - defender.gridPos.y);
     if (!defender.isDead() && dist === 1 && defender.hasStatus(StatusType.AEGIS_STANCE)) {
       defender.removeStatus(StatusType.AEGIS_STANCE);
       const atkPos = attacker.mesh.position.clone();
