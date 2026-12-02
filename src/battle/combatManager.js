@@ -435,6 +435,7 @@ export class CombatManager {
     while (!unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
       const action = this.enemyAI.chooseAction(unit, this.units, this.grid);
       await this.executeAction(unit, action);
+      if (action.type === 'wait') break;
       if (!unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
         await sleep(320);
       }

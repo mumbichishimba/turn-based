@@ -337,6 +337,13 @@ export class GridManager {
     return affected;
   }
 
+  isInRift(x, y) {
+    for (const rift of this.activeRifts.values()) {
+      if (rift.cells.some((c) => c.x === x && c.y === y)) return true;
+    }
+    return false;
+  }
+
   detonateRift(riftId) {
     const rift = this.activeRifts.get(riftId);
     if (!rift) return [];
