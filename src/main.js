@@ -41,30 +41,25 @@ renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-// --- Orthographic Isometric Camera (45° Y / -35.264° X) ---
-const frustumSize = 26;
-const aspect = window.innerWidth / window.innerHeight;
-const camera = new THREE.OrthographicCamera(
-  (-frustumSize * aspect) / 2,
-  (frustumSize * aspect) / 2,
-  frustumSize / 2,
-  -frustumSize / 2,
-  0.1,
-  200
+// --- Isometric Perspective Camera (45° Y / -35.264° X) ---
+const camera = new THREE.PerspectiveCamera(
+  36,
+  window.innerWidth / window.innerHeight,
+  0.5,
+  220
 );
-camera.zoom = 1.05;
-camera.updateProjectionMatrix();
 
 // Exact isometric offset: dx = dz = d, dy = d -> yaw 45°, pitch -35.264°
-const ISO_DIST = 36;
+let currentDist = 26;
+let desiredDist = 26;
 const cameraTarget = new THREE.Vector3(24, 0, 24);
 const desiredTarget = new THREE.Vector3(24, 0, 24);
 
 function syncCameraTransform() {
   camera.position.set(
-    cameraTarget.x + ISO_DIST,
-    cameraTarget.y + ISO_DIST,
-    cameraTarget.z + ISO_DIST
+    cameraTarget.x + currentDist,
+    cameraTarget.y + currentDist,
+    cameraTarget.z + currentDist
   );
   camera.lookAt(cameraTarget);
 }
@@ -399,7 +394,7 @@ canvas.addEventListener('pointermove', (e) => {
     const dx = e.clientX - panStart.x;
     const dy = e.clientY - panStart.y;
     panStart = { x: e.clientX, y: e.clientY };
-    const scale = (frustumSize / camera.zoom) / window.innerHeight;
+    const scale = (currentDist * 1.15) / window.innerHeight;
     const right = new THREE.Vector3(1, 0, -1).normalize();
     const forward = new THREE.Vector3(-1, 0, -1).normalize();
     desiredTarget.addScaledVector(right, -dx * scale);
@@ -478,9 +473,8 @@ canvas.addEventListener('pointerup', async (e) => {
 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  const factor = e.deltaY > 0 ? 0.9 : 1.1;
-  camera.zoom = THREE.MathUtils.clamp(camera.zoom * factor, 0.55, 2.2);
-  camera.updateProjectionMatrix();
+  const factor = e.deltaY > 0 ? 1.1 : 0.9;
+  desiredDist = THREE.MathUtils.clamp(desiredDist * factor, 12, 52);
 }, { passive: false });
 
 // --- Keyboard Shortcuts & Panning ---
@@ -828,11 +822,7 @@ btnRedeploy.addEventListener('click', () => {
 window.addEventListener('resize', () => {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const asp = w / h;
-  camera.left = (-frustumSize * asp) / 2;
-  camera.right = (frustumSize * asp) / 2;
-  camera.top = frustumSize / 2;
-  camera.bottom = -frustumSize / 2;
+  camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(w, h, false);
@@ -857,6 +847,7 @@ function animate(timestamp) {
   desiredTarget.x = THREE.MathUtils.clamp(desiredTarget.x, 4, 44);
   desiredTarget.z = THREE.MathUtils.clamp(desiredTarget.z, 4, 44);
 
+  currentDist = THREE.MathUtils.lerp(currentDist, desiredDist, Math.min(1, delta * 10));
   cameraTarget.lerp(desiredTarget, Math.min(1, delta * 8));
   syncCameraTransform();
 
