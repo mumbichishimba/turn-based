@@ -302,6 +302,7 @@ function refreshSpatialOverlays() {
   if (inputMode === 'attack' && unit.ap >= 1) {
     for (const u of combatManager.units) {
       if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
+      if (!grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
       const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
       if (dist <= unit.data.attackRange && grid.hasLineOfSight(unit.gridPos, u.gridPos)) {
         cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
@@ -319,6 +320,7 @@ function refreshSpatialOverlays() {
     if (skill.targetType === TargetType.ENEMY) {
       for (const u of combatManager.units) {
         if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
+        if (!grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
         const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
         if (dist <= skill.range && (!skill.requiresLos || grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
           cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
@@ -394,6 +396,7 @@ function refreshHoverPreview() {
         cover,
         isFlanked: cover === CoverType.NONE,
         isMelee: dist <= 1 && !skill?.isProjectile,
+        hasAtCritBonus: Boolean(unit.hasAtCritBonus),
         attackerElevation,
         defenderElevation
       });
@@ -653,24 +656,43 @@ function triggerSkillIndex(idx) {
 
 // --- HUD Rendering ---
 function renderHud(payload) {
-  renderATBar(payload.turnOrder || []);
+  renderATBar(payload.turnOrder || [], payload.wave || 1, payload.maxWaves || 3);
   renderActionBar(payload.activeUnit, payload.state);
   renderUnitCard(payload.activeUnit);
   renderCombatLog(payload.logs || []);
 
   if (payload.state === CombatState.BATTLE_END) {
     const won = payload.winner === Faction.RADIANT;
-    battleEndTitleEl.textContent = won ? 'Radiant Victory' : 'Squad Defeated';
-    battleEndSubtitleEl.textContent = won
-      ? 'All Magitech-AI units neutralized. Sector stabilized.'
-      : 'The Radiant squad fell in combat. Redeploy to try a new tactical layout.';
+    const wave = payload.wave || 1;
+    const maxWaves = payload.maxWaves || 3;
+    if (won && wave < maxWaves) {
+      battleEndTitleEl.textContent = `Wave ${wave} Cleared!`;
+      battleEndSubtitleEl.textContent = `Radiant Squad auto-revived & cooldowns reset. Ready for Wave ${wave + 1}/${maxWaves}.`;
+      btnRedeploy.textContent = `Next Skirmish (Wave ${wave + 1})`;
+      btnRedeploy.dataset.nextWave = String(wave + 1);
+    } else if (won) {
+      battleEndTitleEl.textContent = 'Skirmish Series Complete!';
+      battleEndSubtitleEl.textContent = 'All 3 escalating Magitech-AI waves neutralized.';
+      btnRedeploy.textContent = 'Start New Wave 1';
+      btnRedeploy.dataset.nextWave = '1';
+    } else {
+      battleEndTitleEl.textContent = `Wave ${wave} Failed`;
+      battleEndSubtitleEl.textContent = 'The Radiant squad fell in combat. Retry this wave.';
+      btnRedeploy.textContent = `Retry Wave ${wave}`;
+      btnRedeploy.dataset.nextWave = String(wave);
+    }
     battleEndEl.hidden = false;
   } else {
     battleEndEl.hidden = true;
   }
 }
 
-function renderATBar(turnOrder) {
+function renderATBar(turnOrder, wave = 1, maxWaves = 3) {
+  const bonusLabels = {
+    CRIT: 'CRIT',
+    HEAL: 'HEAL +25%',
+    ZERO_AP: 'ZERO AP'
+  };
   const rows = turnOrder
     .map((entry, i) => {
       const cls = [
@@ -681,6 +703,9 @@ function renderATBar(turnOrder) {
         .filter(Boolean)
         .join(' ');
       const hex = `#${entry.color.toString(16).padStart(6, '0')}`;
+      const badge = entry.bonus
+        ? `<span class="at-bonus-badge ${entry.bonus.toLowerCase()}">${bonusLabels[entry.bonus]}</span>`
+        : '';
       return `
         <div class="${cls}">
           <span class="at-dot" style="background:${hex}; box-shadow:0 0 8px ${hex}"></span>
@@ -688,12 +713,13 @@ function renderATBar(turnOrder) {
             <span class="at-name">${entry.name}</span>
             <span class="at-meta">${entry.kind === 'rift' ? '3×3 BLAST' : 'UNIT'} · AT ${entry.at}</span>
           </div>
+          ${badge}
         </div>
       `;
     })
     .join('');
 
-  atBarEl.innerHTML = `<div class="at-header">AT Timeline</div>${rows}`;
+  atBarEl.innerHTML = `<div class="at-header">AT Timeline · Wave ${wave}/${maxWaves}</div>${rows}`;
 }
 
 function renderActionBar(unit, state) {
@@ -716,6 +742,7 @@ function renderActionBar(unit, state) {
   const cd1 = unit.cooldowns.get(s1.id) ?? 0;
   const cd2 = unit.cooldowns.get(s2.id) ?? 0;
   const pinned = unit.hasStatus(StatusType.PINNED);
+  const freeLabel = unit.hasZeroApAvailable ? '0 AP (FREE)' : null;
 
   const moveRng = unit.getEffectiveMoveRange();
   const weakDmg = Math.max(1, Math.round(unit.data.baseDamage * 0.6));
@@ -738,17 +765,17 @@ function renderActionBar(unit, state) {
     <button class="action-btn ${inputMode === `skill:${s1.id}` ? 'is-active' : ''}" data-act="skill0" title="${s1.desc}" ${!unit.canUseSkill(s1.id) ? 'disabled' : ''}>
       <span class="action-key">[4] SKILL 1</span>
       <span class="action-label">${s1.name}</span>
-      <span class="action-meta ${cd1 > 0 ? 'cd' : ''}">${cd1 > 0 ? `CD ${cd1}` : `${s1.apCost} AP`}</span>
+      <span class="action-meta ${cd1 > 0 ? 'cd' : ''}">${cd1 > 0 ? `CD ${cd1}` : (freeLabel ?? `${s1.apCost} AP`)}</span>
     </button>
     <button class="action-btn ${inputMode === `skill:${s2.id}` ? 'is-active' : ''}" data-act="skill1" title="${s2.desc}" ${!unit.canUseSkill(s2.id) ? 'disabled' : ''}>
       <span class="action-key">[5] SKILL 2</span>
       <span class="action-label">${s2.name}</span>
-      <span class="action-meta ${cd2 > 0 ? 'cd' : ''}">${cd2 > 0 ? `CD ${cd2}` : `${s2.apCost} AP`}</span>
+      <span class="action-meta ${cd2 > 0 ? 'cd' : ''}">${cd2 > 0 ? `CD ${cd2}` : (freeLabel ?? `${s2.apCost} AP`)}</span>
     </button>
     <button class="action-btn" data-act="wait" style="min-width:68px">
       <span class="action-key">[SPC]</span>
       <span class="action-label">Wait</span>
-      <span class="action-meta">+12 AT</span>
+      <span class="action-meta">+15 AT</span>
     </button>
   `;
 
@@ -816,6 +843,7 @@ function updateUnitPlates() {
 
   for (const u of combatManager.units) {
     if (u.isDead()) continue;
+    if (u.data.faction === Faction.MAGITECH_AI && !grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
     tmpVec.copy(u.mesh.position);
     tmpVec.y += 1.45;
     tmpVec.project(camera);
@@ -980,7 +1008,8 @@ btnRedeploy.addEventListener('click', () => {
   battleEndEl.hidden = true;
   clearGroup(overlayGroup);
   clearGroup(hoverGroup);
-  combatManager.startBattle(selectRoomType.value, getMissionOptions());
+  const nextWave = Number(btnRedeploy.dataset.nextWave || 1);
+  combatManager.startBattle(selectRoomType.value, getMissionOptions(), nextWave);
 });
 
 // --- Resize & Render Loop ---

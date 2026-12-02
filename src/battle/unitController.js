@@ -21,6 +21,8 @@ export class UnitController {
     // Trails AT-Bar state
     this.at = Math.round(1000 / this.spd);
     this.turnActionDelay = 0;
+    this.hasAtCritBonus = false;
+    this.hasZeroApAvailable = false;
 
     // Tactical state
     this.gridPos = { ...startCell };
@@ -38,6 +40,10 @@ export class UnitController {
 
   isDead() {
     return this.hp <= 0;
+  }
+
+  setVisibleInFoW(visible) {
+    if (this.mesh) this.mesh.visible = visible;
   }
 
   getEffectiveMoveRange() {
@@ -66,6 +72,8 @@ export class UnitController {
   onTurnStart() {
     this.ap = 2;
     this.turnActionDelay = 0;
+    this.hasAtCritBonus = false;
+    this.hasZeroApAvailable = false;
     this.isOverwatching = false;
     this.clearSuppressionLink();
 
@@ -90,11 +98,11 @@ export class UnitController {
   }
 
   computeNextATDelay() {
-    const baseDelay = this.turnActionDelay === 0 ? 12 : 20; // Waiting is faster
-    return Math.floor(((baseDelay + this.turnActionDelay) * 100) / this.spd);
+    // 2C: Action-Summed Delay with minimum floor of 15
+    return Math.round(Math.max(15, this.turnActionDelay) * (100 / this.spd));
   }
 
-  spendAp(cost, atDelay = 5) {
+  spendAp(cost, atDelay = 15) {
     this.ap = Math.max(0, this.ap - cost);
     this.turnActionDelay += atDelay;
   }
@@ -102,7 +110,8 @@ export class UnitController {
   canUseSkill(skillId) {
     const skill = SKILLS[skillId];
     if (!skill) return false;
-    if (this.ap < skill.apCost) return false;
+    const effectiveCost = this.hasZeroApAvailable ? 0 : skill.apCost;
+    if (this.ap < effectiveCost) return false;
     if ((this.cooldowns.get(skillId) ?? 0) > 0) return false;
     return true;
   }

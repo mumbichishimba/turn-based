@@ -95,7 +95,7 @@ export class BSPGenerator {
     }
 
     const playerSpawns = this._carveSpawnZone(grid, Math.floor(width / 2) - 2, height - 4, 4);
-    const enemySpawns = this._carveSpawnZone(grid, Math.floor(width / 2) - 2, 2, 4);
+    const enemySpawns = this._carveSpawnZone(grid, Math.floor(width / 2) - 2, 2, 5);
 
     this._carveCorridor(grid, { cx: Math.floor(width / 2), cy: height - 3 }, rooms[rooms.length - 1]);
     this._carveCorridor(grid, { cx: Math.floor(width / 2), cy: 3 }, rooms[0]);
@@ -181,7 +181,7 @@ export class BSPGenerator {
       { x: 4, y: 8 }, { x: 4, y: 10 }, { x: 4, y: 12 }, { x: 4, y: 14 }
     ];
     const enemySpawns = [
-      { x: 20, y: 10 }, { x: 20, y: 12 }, { x: 21, y: 11 }, { x: 20, y: 14 }
+      { x: 20, y: 10 }, { x: 20, y: 12 }, { x: 21, y: 11 }, { x: 20, y: 14 }, { x: 21, y: 9 }
     ];
 
     this._finalizeMeshes(grid, 'cliffside');
@@ -245,7 +245,7 @@ export class BSPGenerator {
       { x: 9, y: 21 }, { x: 10, y: 21 }, { x: 13, y: 21 }, { x: 14, y: 21 }
     ];
     const enemySpawns = [
-      { x: 10, y: 2 }, { x: 12, y: 2 }, { x: 13, y: 2 }, { x: 11, y: 2 }
+      { x: 10, y: 2 }, { x: 12, y: 2 }, { x: 13, y: 2 }, { x: 11, y: 2 }, { x: 14, y: 2 }
     ];
 
     this._finalizeMeshes(grid, 'orrery');
@@ -305,7 +305,7 @@ export class BSPGenerator {
       { x: 10, y: 21 }, { x: 11, y: 21 }, { x: 12, y: 21 }, { x: 13, y: 21 }
     ];
     const enemySpawns = [
-      { x: 10, y: 2 }, { x: 12, y: 2 }, { x: 13, y: 2 }, { x: 11, y: 2 }
+      { x: 10, y: 2 }, { x: 12, y: 2 }, { x: 13, y: 2 }, { x: 11, y: 2 }, { x: 14, y: 2 }
     ];
 
     this._finalizeMeshes(grid, 'sanctum');
@@ -315,6 +315,7 @@ export class BSPGenerator {
 
   static _finalizeMeshes(grid, theme) {
     grid.buildThemedFloor(theme);
+    const spawnedLadders = new Set();
     for (let x = 0; x < grid.width; x++) {
       for (let y = 0; y < grid.height; y++) {
         const cell = grid.cells[x][y];
@@ -323,6 +324,13 @@ export class BSPGenerator {
         }
         if (cell.isStair && cell.stairDir) {
           grid.setStair(x, y, cell.stairDir, true);
+        }
+        if (cell.ladderTo) {
+          const k = [x, y, cell.ladderTo.x, cell.ladderTo.y].sort().join(',');
+          if (!spawnedLadders.has(k)) {
+            spawnedLadders.add(k);
+            grid.setLadder(x, y, cell.ladderTo.x, cell.ladderTo.y, true);
+          }
         }
         if (cell.cover !== CoverType.NONE) {
           grid.setCover(x, y, cell.cover, true);
@@ -356,6 +364,10 @@ export class BSPGenerator {
     grid.setStair(midX + 1, y1 + 1, { x: 0, y: -1 }, false);
     grid.setStair(midX, y0 - 1, { x: 0, y: 1 }, false);
     grid.setStair(midX + 1, y0 - 1, { x: 0, y: 1 }, false);
+
+    // Side ladders on East & West flanks of the terrace
+    grid.setLadder(x0 - 1, midX, x0, midX, false);
+    grid.setLadder(x1 + 1, midX + 1, x1, midX + 1, false);
 
     grid.setCover(x0, y0, CoverType.HALF, false);
     grid.setCover(x0, y1, CoverType.HALF, false);

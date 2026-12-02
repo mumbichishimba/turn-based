@@ -289,6 +289,34 @@ body {
   color: var(--ink-secondary);
 }
 
+.at-bonus-badge {
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 4px;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.at-bonus-badge.crit {
+  background: rgba(250, 204, 21, 0.2);
+  border: 1px solid #facc15;
+  color: #fde047;
+}
+
+.at-bonus-badge.heal {
+  background: rgba(16, 185, 129, 0.2);
+  border: 1px solid #10b981;
+  color: #6ee7b7;
+}
+
+.at-bonus-badge.zero_ap {
+  background: rgba(56, 189, 248, 0.2);
+  border: 1px solid #38bdf8;
+  color: #7dd3fc;
+}
+
 /* --- Top-Right Controls & Combat Log --- */
 .hud-top-right {
   position: absolute;

@@ -18,6 +18,12 @@ const ALL_DIRS = [
 
 export const ELEVATION_HEIGHT = 2.2;
 
+export const VisibilityState = Object.freeze({
+  UNSEEN: 0,
+  EXPLORED: 1,
+  VISIBLE: 2
+});
+
 export class GridManager {
   constructor(scene, width = 24, height = 24, tileSize = 2.0) {
     this.scene = scene;
@@ -37,6 +43,7 @@ export class GridManager {
     this.floorMesh = null;
     this.walkableMeshes = [];
     this.floorInstanced = null;
+    this.fogInstanced = null;
     this.abyssPlane = null;
     this.animatedProps = [];
 
@@ -50,6 +57,7 @@ export class GridManager {
     this.activeRifts.clear();
     this.walkableMeshes = [];
     this.floorInstanced = null;
+    this.fogInstanced = null;
     this.abyssPlane = null;
     this.animatedProps = [];
     this._clearGroup(this.geometryGroup);
@@ -58,7 +66,8 @@ export class GridManager {
     this.cells = Array.from({ length: width }, (_, x) =>
       Array.from({ length: height }, (_, y) => ({
         x, y, cover: CoverType.NONE, occupant: null, visual: null,
-        elevation: 0, isStair: false, stairDir: null, isVoid: false
+        elevation: 0, isStair: false, stairDir: null, ladderTo: null,
+        isVoid: false, visibility: VisibilityState.UNSEEN
       }))
     );
 
@@ -155,10 +164,22 @@ export class GridManager {
     }
   }
 
+  setLadder(x1, y1, x2, y2, spawnMesh = true) {
+    if (!this.inBounds(x1, y1) || !this.inBounds(x2, y2)) return;
+    this.cells[x1][y1].ladderTo = { x: x2, y: y2 };
+    this.cells[x2][y2].ladderTo = { x: x1, y: y1 };
+    if (spawnMesh) {
+      const lower = this.cells[x1][y1].elevation < this.cells[x2][y2].elevation ? { x: x1, y: y1 } : { x: x2, y: y2 };
+      const upper = lower.x === x1 && lower.y === y1 ? { x: x2, y: y2 } : { x: x1, y: y1 };
+      this._spawnLadderMesh(lower, upper);
+    }
+  }
+
   canStep(ax, ay, bx, by) {
     if (!this.inBounds(ax, ay) || !this.inBounds(bx, by)) return false;
     const a = this.cells[ax][ay];
     const b = this.cells[bx][by];
+    if (a.ladderTo && a.ladderTo.x === bx && a.ladderTo.y === by) return true;
     if (a.isStair || b.isStair) return true;
     return a.elevation === b.elevation;
   }
@@ -325,22 +346,62 @@ export class GridManager {
     return true;
   }
 
-  // --- Knockback (Shield Bash & Gale Surge) ---
+  // --- Knockback (Shield Bash, Gale Surge & 4B Ledge Drops) ---
   resolveKnockback(targetCell, pushDir) {
     const stepX = Math.sign(pushDir.x);
     const stepY = Math.sign(pushDir.y);
     const dest = { x: targetCell.x + stepX, y: targetCell.y + stepY };
 
     if (!this.inBounds(dest.x, dest.y) || this.isSolid(dest.x, dest.y)) {
-      return { moved: false, newCell: targetCell, hitObstacle: true };
+      return { moved: false, newCell: targetCell, hitObstacle: true, ledgeDrop: false };
     }
 
+    const srcElev = this.getElevation(targetCell.x, targetCell.y);
+    const dstElev = this.getElevation(dest.x, dest.y);
+
+    // Cannot knock a unit UP a cliff without stairs
+    if (dstElev > srcElev && !this.cells[dest.x][dest.y].isStair) {
+      return { moved: false, newCell: targetCell, hitObstacle: true, ledgeDrop: false };
+    }
+
+    const ledgeDrop = srcElev > dstElev && !this.cells[dest.x][dest.y].isStair;
     const unit = this.getOccupant(targetCell.x, targetCell.y);
     if (unit) {
       this.setOccupant(targetCell.x, targetCell.y, null);
       this.setOccupant(dest.x, dest.y, unit);
     }
-    return { moved: true, newCell: dest, hitObstacle: false };
+    return { moved: true, newCell: dest, hitObstacle: false, ledgeDrop };
+  }
+
+  // --- Fog of War (3C) ---
+  recomputeVisibility(playerUnits) {
+    for (let x = 0; x < this.width; x++) {
+      for (let y = 0; y < this.height; y++) {
+        if (this.cells[x][y].visibility === VisibilityState.VISIBLE) {
+          this.cells[x][y].visibility = VisibilityState.EXPLORED;
+        }
+      }
+    }
+
+    for (const u of playerUnits) {
+      if (u.isDead()) continue;
+      const radius = 9 + (this.getElevation(u.gridPos.x, u.gridPos.y) > 0 ? 1 : 0);
+      for (let x = 0; x < this.width; x++) {
+        for (let y = 0; y < this.height; y++) {
+          if (this.cells[x][y].visibility === VisibilityState.VISIBLE) continue;
+          const dist = Math.hypot(x - u.gridPos.x, y - u.gridPos.y);
+          if (dist <= radius && this.hasLineOfSight(u.gridPos, { x, y })) {
+            this.cells[x][y].visibility = VisibilityState.VISIBLE;
+          }
+        }
+      }
+    }
+
+    this._updateFogOverlay();
+  }
+
+  isCellVisible(x, y) {
+    return this.inBounds(x, y) && this.cells[x][y].visibility === VisibilityState.VISIBLE;
   }
 
   // --- Cell Mutations: Ferric Bulwark & Telegraphed Rift ---
@@ -559,6 +620,68 @@ export class GridManager {
     inst.instanceMatrix.needsUpdate = true;
     this.floorInstanced = inst;
     this.geometryGroup.add(inst);
+
+    // Fog of War overlay InstancedMesh (one per non-void cell)
+    const fogGeo = new THREE.PlaneGeometry(this.tileSize * 0.99, this.tileSize * 0.99);
+    const fogMat = new THREE.MeshBasicMaterial({
+      color: 0x05080f,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false
+    });
+    const fogInst = new THREE.InstancedMesh(fogGeo, fogMat, this.width * this.height);
+    fogInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.fogInstanced = fogInst;
+    this.geometryGroup.add(fogInst);
+    this._updateFogOverlay();
+  }
+
+  _updateFogOverlay() {
+    if (!this.fogInstanced) return;
+    const dummy = new THREE.Object3D();
+    let idx = 0;
+    for (let x = 0; x < this.width; x++) {
+      for (let y = 0; y < this.height; y++) {
+        const cell = this.cells[x][y];
+        if (cell.isVoid || cell.visibility === VisibilityState.VISIBLE) {
+          dummy.position.set(0, -100, 0);
+          dummy.scale.setScalar(0.001);
+        } else {
+          const elevY = this.getElevationY(x, y);
+          dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.04, (y + 0.5) * this.tileSize);
+          dummy.rotation.set(-Math.PI / 2, 0, 0);
+          dummy.scale.setScalar(cell.visibility === VisibilityState.UNSEEN ? 1.0 : 0.96);
+        }
+        dummy.updateMatrix();
+        this.fogInstanced.setMatrixAt(idx++, dummy.matrix);
+      }
+    }
+    this.fogInstanced.instanceMatrix.needsUpdate = true;
+  }
+
+  _spawnLadderMesh(lower, upper) {
+    const dx = upper.x - lower.x;
+    const dy = upper.y - lower.y;
+    const group = new THREE.Group();
+    const railMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, metalness: 0.55, roughness: 0.35 });
+
+    const railGeo = new THREE.BoxGeometry(0.1, ELEVATION_HEIGHT + 0.2, 0.1);
+    const leftRail = new THREE.Mesh(railGeo, railMat);
+    leftRail.position.set(-0.35, ELEVATION_HEIGHT * 0.5, this.tileSize * 0.42);
+    const rightRail = new THREE.Mesh(railGeo, railMat);
+    rightRail.position.set(0.35, ELEVATION_HEIGHT * 0.5, this.tileSize * 0.42);
+    group.add(leftRail, rightRail);
+
+    const rungGeo = new THREE.BoxGeometry(0.75, 0.08, 0.08);
+    for (let i = 1; i <= 5; i++) {
+      const rung = new THREE.Mesh(rungGeo, railMat);
+      rung.position.set(0, (i / 6) * ELEVATION_HEIGHT, this.tileSize * 0.42);
+      group.add(rung);
+    }
+
+    group.rotation.y = Math.atan2(dx, dy);
+    group.position.set((lower.x + 0.5) * this.tileSize, 0, (lower.y + 0.5) * this.tileSize);
+    this.geometryGroup.add(group);
   }
 
   spawnOrreryProp(worldX, worldZ) {
