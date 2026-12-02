@@ -426,8 +426,9 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
   sceneCtrl.raycastLocked = combatManager.isBusy;
 
   if (gameMode === 'FREE_ROAM') {
-    freeRoam.update(delta, sceneCtrl.keysPressed);
-    patrolMgr.update(delta, freeRoam.leader, freeRoam.leaderFacing, triggerCombatFromRoam);
+    freeRoam.update(delta, sceneCtrl.keysPressed, patrolMgr.pods);
+    patrolMgr.update(delta, freeRoam.leader, freeRoam.leaderFacing, triggerCombatFromRoam, freeRoam.isSprinting);
+    hud.updateFreeRoamStrikeReady(freeRoam.strikeTarget);
   }
 
   sceneCtrl.update(delta, elapsed);

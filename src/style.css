@@ -825,6 +825,38 @@ body {
   text-align: center;
 }
 
+.plate-alert-wrap {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 3px;
+}
+
+.plate-alert-track {
+  flex: 1;
+  height: 4px;
+  background: rgba(15, 23, 42, 0.85);
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid rgba(250, 204, 21, 0.35);
+}
+
+.plate-alert-fill {
+  height: 100%;
+  background: #facc15;
+  transition: width 80ms linear;
+}
+
+.plate-alert-fill.is-alert {
+  background: #ef4444;
+}
+
+.action-btn.is-ready {
+  border-color: #38bdf8;
+  background: rgba(14, 116, 144, 0.45);
+  box-shadow: 0 0 14px rgba(56, 189, 248, 0.45);
+}
+
 .plate-tag.alert-q {
   background: rgba(250, 204, 21, 0.25);
   border-color: #facc15;

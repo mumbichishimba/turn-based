@@ -11,9 +11,51 @@ export class FreeRoamController {
     this.active = false;
     this.leaderIndex = 0;
     this.moveSpeed = 5.5;
+    this.isSprinting = false;
+    this.strikeTarget = null;
+    this._pulseTime = 0;
+    this._dustTimer = 0;
     this.clickWaypoints = [];
     this.breadcrumbs = [];
     this.leaderFacing = new THREE.Vector3(0, 0, -1);
+
+    this.visualGroup = new THREE.Group();
+    this.visualGroup.visible = false;
+    this.sceneCtrl.scene.add(this.visualGroup);
+    this._initVisuals();
+  }
+
+  _initVisuals() {
+    const destGeo = new THREE.RingGeometry(0.42, 0.62, 24);
+    destGeo.rotateX(-Math.PI / 2);
+    const destMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false
+    });
+    this.destMarker = new THREE.Mesh(destGeo, destMat);
+    this.destMarker.visible = false;
+
+    const rangeGeo = new THREE.RingGeometry(0.97, 1.0, 48);
+    rangeGeo.rotateX(-Math.PI / 2);
+    const rangeMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false
+    });
+    this.strikeRangeRing = new THREE.Mesh(rangeGeo, rangeMat);
+
+    const reticleGeo = new THREE.RingGeometry(0.68, 0.9, 24);
+    reticleGeo.rotateX(-Math.PI / 2);
+    const reticleMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false
+    });
+    this.targetReticle = new THREE.Mesh(reticleGeo, reticleMat);
+    this.targetReticle.visible = false;
+
+    this.visualGroup.add(this.destMarker, this.strikeRangeRing, this.targetReticle);
+  }
+
+  _syncLeaderHighlight() {
+    for (let i = 0; i < this.units.length; i++) {
+      this.units[i].setActiveHighlight(this.active && i === this.leaderIndex && !this.units[i].isDead());
+    }
   }
 
   get leader() {
@@ -31,69 +73,111 @@ export class FreeRoamController {
 
   enterFreeRoam() {
     this.active = true;
+    this.isSprinting = false;
+    this.strikeTarget = null;
     this.clickWaypoints = [];
+    this.destMarker.visible = false;
+    this.targetReticle.visible = false;
+    this.visualGroup.visible = true;
     if (this.leader) {
       this.breadcrumbs = [this.leader.mesh.position.clone()];
     }
+    this._syncLeaderHighlight();
   }
 
   exitFreeRoam() {
     this.active = false;
+    this.isSprinting = false;
+    this.strikeTarget = null;
     this.clickWaypoints = [];
+    this.destMarker.visible = false;
+    this.targetReticle.visible = false;
+    this.visualGroup.visible = false;
+    this._syncLeaderHighlight();
   }
 
   setLeader(index) {
     if (index < 0 || index >= this.units.length || this.units[index].isDead()) return;
     this.leaderIndex = index;
     this.clickWaypoints = [];
+    this.destMarker.visible = false;
     if (this.leader) {
       this.breadcrumbs = [this.leader.mesh.position.clone()];
     }
+    this._syncLeaderHighlight();
   }
 
   setClickDestination(targetCell) {
     if (!this.active || !this.leader) return;
     const startCell = this.grid.worldToGrid(this.leader.mesh.position);
-    // Allow walking onto cells even if another follower is standing there during Free Roam
     const path = this.grid.getMovePath(startCell, targetCell);
     if (path.length > 1) {
       this.clickWaypoints = path.slice(1).map((c) => this.grid.gridToWorld(c.x, c.y, 0.9));
+      const dest = this.clickWaypoints[this.clickWaypoints.length - 1];
+      const elevY = this.grid.getElevationY(targetCell.x, targetCell.y);
+      this.destMarker.position.set(dest.x, elevY + 0.06, dest.z);
+      this.destMarker.visible = true;
     }
   }
 
-  update(dt, keysPressed) {
+  update(dt, keysPressed, pods = []) {
     if (!this.active || !this.leader) return;
+    this._pulseTime += dt;
 
+    const shiftHeld = keysPressed.has('shift');
     const moveDir = this._getCameraRelativeWASD(keysPressed);
+    let moving = false;
+
     if (moveDir.lengthSq() > 0.001) {
       this.clickWaypoints = [];
-      this._moveLeaderContinuous(moveDir, dt);
+      this.destMarker.visible = false;
+      this.isSprinting = shiftHeld;
+      this._moveLeaderContinuous(moveDir, dt, this.isSprinting ? 1.5 : 1.0);
+      moving = true;
     } else if (this.clickWaypoints.length > 0) {
-      this._followClickWaypoints(dt);
+      this.isSprinting = shiftHeld;
+      this._followClickWaypoints(dt, this.isSprinting ? 1.5 : 1.0);
+      moving = true;
+    } else {
+      this.isSprinting = false;
+    }
+
+    if (moving && this.isSprinting) {
+      this._dustTimer += dt;
+      if (this._dustTimer >= 0.18) {
+        this._dustTimer = 0;
+        this.vfx?.spawnShockwave(this.leader.mesh.position, 0x94a3b8, 0.55, 0.26);
+      }
+    } else {
+      this._dustTimer = 0.12;
     }
 
     this._updateFollowers(dt);
+    this._updateVisualTelegraphs(pods);
     this.sceneCtrl.desiredTarget.x = this.leader.mesh.position.x;
     this.sceneCtrl.desiredTarget.z = this.leader.mesh.position.z;
   }
 
-  attemptFieldStrike(pods, preferredEnemy = null) {
-    if (!this.active || !this.leader) return false;
-    const isMeleeLeader = this.leader.data.archetype === 'knight';
-    const strikeRangeTiles = isMeleeLeader ? 2.2 : 4.5;
-    const maxWorldDist = strikeRangeTiles * this.grid.tileSize;
+  _getStrikeRangeTiles() {
+    return this.leader?.data?.archetype === 'knight' ? 2.2 : 4.5;
+  }
+
+  findBestFieldStrikeTarget(pods, preferredEnemy = null) {
+    if (!this.active || !this.leader) return null;
+    const maxWorldDist = this._getStrikeRangeTiles() * this.grid.tileSize;
 
     let bestTarget = null;
     let bestPod = null;
     let bestDist = Infinity;
 
     for (const pod of pods) {
-      if (pod.defeated) continue;
+      if (pod.defeated || pod.inCombat) continue;
       for (const enemy of pod.units) {
         if (enemy.isDead()) continue;
         if (preferredEnemy && enemy !== preferredEnemy) continue;
-        const toEnemy = enemy.mesh.position.clone().sub(this.leader.mesh.position);
-        const horizDist = Math.hypot(toEnemy.x, toEnemy.z);
+        const dx = enemy.mesh.position.x - this.leader.mesh.position.x;
+        const dz = enemy.mesh.position.z - this.leader.mesh.position.z;
+        const horizDist = Math.hypot(dx, dz);
         if (horizDist > maxWorldDist) continue;
 
         const leaderCell = this.grid.worldToGrid(this.leader.mesh.position);
@@ -108,9 +192,46 @@ export class FreeRoamController {
       }
     }
 
-    if (!bestTarget) return false;
+    return bestTarget ? { enemy: bestTarget, pod: bestPod, dist: bestDist } : null;
+  }
 
+  _updateVisualTelegraphs(pods) {
+    const leaderCell = this.grid.worldToGrid(this.leader.mesh.position);
+    const leaderY = this.grid.getElevationY(leaderCell.x, leaderCell.y) + 0.05;
+    const rangeWorld = this._getStrikeRangeTiles() * this.grid.tileSize;
+
+    this.strikeRangeRing.position.set(this.leader.mesh.position.x, leaderY, this.leader.mesh.position.z);
+    this.strikeRangeRing.scale.setScalar(rangeWorld);
+
+    if (this.destMarker.visible) {
+      const pulse = 1 + Math.sin(this._pulseTime * 6) * 0.14;
+      this.destMarker.scale.setScalar(pulse);
+    }
+
+    const match = this.findBestFieldStrikeTarget(pods);
+    this.strikeTarget = match?.enemy || null;
+    if (match) {
+      const eCell = this.grid.worldToGrid(match.enemy.mesh.position);
+      const eY = this.grid.getElevationY(eCell.x, eCell.y) + 0.07;
+      this.targetReticle.position.set(match.enemy.mesh.position.x, eY, match.enemy.mesh.position.z);
+      const pulse = 1 + Math.sin(this._pulseTime * 8) * 0.12;
+      this.targetReticle.scale.setScalar(pulse);
+      this.targetReticle.visible = true;
+    } else {
+      this.targetReticle.visible = false;
+    }
+  }
+
+  attemptFieldStrike(pods, preferredEnemy = null) {
+    const match = this.findBestFieldStrikeTarget(pods, preferredEnemy);
+    if (!match) return false;
+
+    const { enemy: bestTarget, pod: bestPod } = match;
     this.vfx?.spawnBolt(this.leader.mesh.position.clone(), bestTarget.mesh.position.clone(), 0x38bdf8, false, 0.25);
+    this.vfx?.spawnShockwave(bestTarget.mesh.position, 0x38bdf8, 1.5, 0.28);
+    bestTarget.flashHit?.();
+    this.sceneCtrl.shake?.(0.28, 120);
+
     const isPreemptive = bestPod.state !== 'ALERT' || !bestPod.isPointInFront(this.leader.mesh.position);
 
     this.exitFreeRoam();
@@ -137,9 +258,9 @@ export class FreeRoamController {
     return forward.multiplyScalar(-z).add(right.multiplyScalar(x)).normalize();
   }
 
-  _moveLeaderContinuous(dir, dt) {
+  _moveLeaderContinuous(dir, dt, speedMult = 1.0) {
     this.leaderFacing.copy(dir);
-    const step = dir.clone().multiplyScalar(this.moveSpeed * dt);
+    const step = dir.clone().multiplyScalar(this.moveSpeed * speedMult * dt);
     const pos = this.leader.mesh.position;
 
     const tryX = new THREE.Vector3(pos.x + step.x, pos.y, pos.z);
@@ -152,17 +273,20 @@ export class FreeRoamController {
     this._recordBreadcrumb(pos);
   }
 
-  _followClickWaypoints(dt) {
+  _followClickWaypoints(dt, speedMult = 1.0) {
     const target = this.clickWaypoints[0];
     const pos = this.leader.mesh.position;
     const delta = new THREE.Vector3(target.x - pos.x, 0, target.z - pos.z);
     const dist = delta.length();
-    const step = this.moveSpeed * dt;
+    const step = this.moveSpeed * speedMult * dt;
 
     if (dist <= step) {
       pos.x = target.x;
       pos.z = target.z;
       this.clickWaypoints.shift();
+      if (this.clickWaypoints.length === 0) {
+        this.destMarker.visible = false;
+      }
     } else {
       delta.normalize();
       this.leaderFacing.copy(delta);
@@ -211,7 +335,11 @@ export class FreeRoamController {
       const crumbIdx = Math.min(this.breadcrumbs.length - 1, slot * 4);
       const target = this.breadcrumbs[crumbIdx];
       if (target) {
-        this.units[i].mesh.position.lerp(target, Math.min(1, dt * 6));
+        const tc = this.grid.worldToGrid(target);
+        if (this.grid.inBounds(tc.x, tc.y) && !this.grid.cells[tc.x][tc.y].isVoid) {
+          this.units[i].mesh.position.lerp(target, Math.min(1, dt * 6));
+          this._syncElevationHeight(this.units[i]);
+        }
       }
       slot++;
     }

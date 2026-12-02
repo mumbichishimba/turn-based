@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { CARDINAL_DIRS, ELEVATION_HEIGHT } from '../battle/gridManager.js';
+import { CARDINAL_DIRS, CoverType, ELEVATION_HEIGHT } from '../battle/gridManager.js';
+
+const CONE_SLICES = 24;
 
 function isAdjacentToHigherElevation(cell, grid) {
   const elev = grid.getElevation(cell.x, cell.y);
@@ -119,7 +121,10 @@ export class PatrolManager {
 
   clearVisuals() {
     while (this.visualGroup.children.length > 0) {
-      this.visualGroup.remove(this.visualGroup.children[0]);
+      const child = this.visualGroup.children[0];
+      this.visualGroup.remove(child);
+      child.geometry?.dispose();
+      child.material?.dispose();
     }
   }
 
@@ -127,7 +132,7 @@ export class PatrolManager {
     this.visualGroup.visible = visible;
   }
 
-  update(dt, leader, leaderFacing, onEncounter) {
+  update(dt, leader, leaderFacing, onEncounter, isSprinting = false) {
     if (!leader || leader.isDead()) return;
 
     this._visionAccum += dt;
@@ -158,7 +163,8 @@ export class PatrolManager {
         pod._lastVisible = vision.visible;
         if (vision.visible) {
           pod.lastSeenPos = leader.mesh.position.clone();
-          pod.alertMeter = Math.min(1, pod.alertMeter + visionDt / vision.fillSeconds);
+          const rateMult = isSprinting ? 2.0 : 1.0;
+          pod.alertMeter = Math.min(1, pod.alertMeter + (visionDt * rateMult) / vision.fillSeconds);
           pod.state = pod.alertMeter >= 1 ? 'ALERT' : 'SUSPICIOUS';
           const dir = new THREE.Vector3(
             leader.mesh.position.x - lead.mesh.position.x,
@@ -189,7 +195,8 @@ export class PatrolManager {
         }
       }
 
-      this._updateConeVisual(pod, lead);
+      this._updateConeVisual(pod, lead, runVisionTick || !pod._coneInitialized);
+      pod._coneInitialized = true;
 
       const dx = lead.mesh.position.x - leader.mesh.position.x;
       const dz = lead.mesh.position.z - leader.mesh.position.z;
@@ -276,10 +283,19 @@ export class PatrolManager {
   }
 
   _createVisionCone(rangeTiles, angleDeg, opacity = 0.22) {
-    const radius = rangeTiles * this.grid.tileSize;
-    const angleRad = THREE.MathUtils.degToRad(angleDeg);
-    const geo = new THREE.CircleGeometry(radius, 24, -angleRad / 2, angleRad);
-    geo.rotateX(-Math.PI / 2);
+    const vertCount = CONE_SLICES + 2;
+    const positions = new Float32Array(vertCount * 3);
+    const indices = [];
+    for (let i = 1; i <= CONE_SLICES; i++) {
+      indices.push(0, i, i + 1);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    const posAttr = new THREE.BufferAttribute(positions, 3);
+    posAttr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', posAttr);
+    geo.setIndex(indices);
+
     const mat = new THREE.MeshBasicMaterial({
       color: 0xf59e0b,
       transparent: true,
@@ -287,10 +303,57 @@ export class PatrolManager {
       side: THREE.DoubleSide,
       depthWrite: false
     });
-    return new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.userData = {
+      rangeTiles,
+      angleRad: THREE.MathUtils.degToRad(angleDeg)
+    };
+    return mesh;
   }
 
-  _updateConeVisual(pod, lead) {
+  _updateClippedConeGeometry(mesh, originWorld, facing, sourceElev) {
+    const { rangeTiles, angleRad } = mesh.userData;
+    const tileSize = this.grid.tileSize;
+    const stepTiles = 0.35;
+    const baseAngle = Math.atan2(facing.z, facing.x);
+    const halfAngle = angleRad * 0.5;
+    const posAttr = mesh.geometry.getAttribute('position');
+    const arr = posAttr.array;
+
+    arr[0] = 0;
+    arr[1] = 0;
+    arr[2] = 0;
+
+    for (let i = 0; i <= CONE_SLICES; i++) {
+      const a = baseAngle - halfAngle + (i / CONE_SLICES) * angleRad;
+      const dx = Math.cos(a);
+      const dz = Math.sin(a);
+
+      let hitDistTiles = 0;
+      for (let d = stepTiles; d <= rangeTiles; d += stepTiles) {
+        const wx = originWorld.x + dx * d * tileSize;
+        const wz = originWorld.z + dz * d * tileSize;
+        const cx = Math.floor(wx / tileSize);
+        const cy = Math.floor(wz / tileSize);
+
+        if (!this.grid.inBounds(cx, cy)) break;
+        const cell = this.grid.cells[cx][cy];
+        if (cell.isVoid || cell.cover === CoverType.FULL || cell.cover === CoverType.WALL) break;
+        if (this.grid.getElevation(cx, cy) > sourceElev) break;
+        hitDistTiles = d;
+      }
+
+      const idx = (i + 1) * 3;
+      arr[idx] = dx * hitDistTiles * tileSize;
+      arr[idx + 1] = 0;
+      arr[idx + 2] = dz * hitDistTiles * tileSize;
+    }
+
+    posAttr.needsUpdate = true;
+    mesh.geometry.computeBoundingSphere();
+  }
+
+  _updateConeVisual(pod, lead, rebuildGeometry = true) {
     const cell = this.grid.worldToGrid(lead.mesh.position);
     const elev = this.grid.getElevation(cell.x, cell.y);
     const y = elev * ELEVATION_HEIGHT + 0.06;
@@ -299,13 +362,17 @@ export class PatrolManager {
     pod.coneMesh.material.color.setHex(color);
     pod.coneMesh.visible = true;
     pod.coneMesh.position.set(lead.mesh.position.x, y, lead.mesh.position.z);
-    pod.coneMesh.rotation.y = Math.atan2(-pod.patrolFacing.z, pod.patrolFacing.x);
+    if (rebuildGeometry) {
+      this._updateClippedConeGeometry(pod.coneMesh, lead.mesh.position, pod.patrolFacing, elev);
+    }
 
     if (elev > 0) {
       pod.subConeMesh.visible = true;
       pod.subConeMesh.material.color.setHex(color);
       pod.subConeMesh.position.set(lead.mesh.position.x, 0.06, lead.mesh.position.z);
-      pod.subConeMesh.rotation.y = pod.coneMesh.rotation.y;
+      if (rebuildGeometry) {
+        this._updateClippedConeGeometry(pod.subConeMesh, lead.mesh.position, pod.patrolFacing, 0);
+      }
     } else {
       pod.subConeMesh.visible = false;
     }

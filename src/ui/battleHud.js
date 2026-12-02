@@ -121,15 +121,24 @@ export class BattleHUD {
     this.actionBarEl.innerHTML = `
       <div class="confirm-summary">
         <span class="action-key">EXPLORATION</span>
-        <span class="action-label">WASD / Click Floor · 1–4 Swap Leader</span>
+        <span class="action-label">WASD / Click · Shift: Sprint · 1–4: Swap</span>
         <span class="action-meta">Leader: ${leader?.data?.name || 'Knight'}</span>
       </div>
       <button id="btn-field-strike" class="action-btn is-primary" type="button">
         <span class="action-key">[SPC / F]</span>
-        <span class="action-label">Field Strike</span>
+        <span class="action-label" id="field-strike-label">Field Strike</span>
       </button>
     `;
     document.getElementById('btn-field-strike')?.addEventListener('click', () => onFieldStrike?.());
+  }
+
+  updateFreeRoamStrikeReady(targetUnit) {
+    const btn = document.getElementById('btn-field-strike');
+    const lbl = document.getElementById('field-strike-label');
+    if (!btn || !lbl) return;
+    const ready = Boolean(targetUnit);
+    btn.classList.toggle('is-ready', ready);
+    lbl.textContent = ready ? `Strike ${targetUnit.data.name}` : 'Field Strike';
   }
 
   showEncounterBanner(opening) {
@@ -357,10 +366,21 @@ export class BattleHUD {
         tags.push(`<span class="plate-tag debuff">${st.type.slice(0, 4)}</span>`);
       }
 
+      let alertHtml = '';
       if (patrolPods && u.data.faction === Faction.MAGITECH_AI) {
         const pod = patrolPods.find((p) => p.units[0] === u);
-        if (pod && pod.state === 'SUSPICIOUS') tags.push('<span class="plate-tag alert-q">?</span>');
-        else if (pod && pod.state === 'ALERT') tags.push('<span class="plate-tag alert-ex">!</span>');
+        if (pod && (pod.alertMeter > 0.02 || pod.state !== 'PATROL')) {
+          const isAlert = pod.state === 'ALERT';
+          const fillPct = Math.round(Math.min(1, Math.max(0, pod.alertMeter)) * 100);
+          alertHtml = `
+            <div class="plate-alert-wrap">
+              <span class="plate-tag ${isAlert ? 'alert-ex' : 'alert-q'}">${isAlert ? '!' : '?'}</span>
+              <div class="plate-alert-track">
+                <div class="plate-alert-fill ${isAlert ? 'is-alert' : ''}" style="width:${fillPct}%"></div>
+              </div>
+            </div>
+          `;
+        }
       }
 
       html += `
@@ -370,6 +390,7 @@ export class BattleHUD {
             <div class="plate-hp-track"><div class="plate-hp-fill ${factionCls}" style="width:${pct}%"></div></div>
             ${u.shield > 0 ? `<span class="plate-shield-badge">+${u.shield}</span>` : ''}
           </div>
+          ${alertHtml}
           ${tags.length ? `<div class="plate-tags">${tags.join('')}</div>` : ''}
         </div>
       `;
