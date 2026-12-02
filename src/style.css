@@ -1,0 +1,170 @@
+:root {
+  --bg-studio: #ece7de;
+  --surface: rgba(250, 247, 242, 0.78);
+  --surface-hover: rgba(255, 253, 249, 0.94);
+  --surface-active: #1f1d1a;
+  --ink-primary: #1f1d1a;
+  --ink-secondary: #686258;
+  --ink-inverse: #faf7f2;
+  --hairline: rgba(31, 29, 26, 0.12);
+  --shadow-soft: 0 8px 24px rgba(31, 29, 26, 0.08);
+
+  --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --space-hud: clamp(16px, 2.4vw, 28px);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-studio);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.viewport {
+  position: relative;
+  width: 100vw;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.scene-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  cursor: grab;
+  touch-action: none;
+}
+
+.scene-canvas:active {
+  cursor: grabbing;
+}
+
+.scene-canvas.is-hovering {
+  cursor: pointer;
+}
+
+.hud {
+  position: absolute;
+  z-index: 10;
+  pointer-events: none;
+  user-select: none;
+}
+
+.hud-top-left {
+  top: var(--space-hud);
+  left: var(--space-hud);
+  max-width: min(360px, calc(100vw - 2 * var(--space-hud)));
+}
+
+.hud-title {
+  margin: 0;
+  font-size: clamp(1.05rem, 1.4vw, 1.25rem);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--ink-primary);
+}
+
+.hud-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+  font-weight: 400;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+
+.hud-bottom-left {
+  bottom: var(--space-hud);
+  left: var(--space-hud);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.hud-bottom-right {
+  bottom: var(--space-hud);
+  right: var(--space-hud);
+}
+
+.control-btn {
+  appearance: none;
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 0.825rem;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-soft);
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    border-color 160ms ease,
+    transform 120ms ease;
+}
+
+.control-btn:hover {
+  background: var(--surface-hover);
+  border-color: rgba(31, 29, 26, 0.22);
+}
+
+.control-btn:active {
+  transform: translateY(1px);
+}
+
+.control-btn:focus-visible {
+  outline: 2px solid var(--ink-primary);
+  outline-offset: 2px;
+}
+
+.control-btn[aria-pressed='true'] {
+  background: var(--surface-active);
+  color: var(--ink-inverse);
+  border-color: var(--surface-active);
+}
+
+.mono-readout {
+  display: inline-block;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--ink-secondary);
+}
+
+@media (max-width: 540px) {
+  .hud-bottom-right {
+    top: var(--space-hud);
+    bottom: auto;
+  }
+}

@@ -1,10 +1,47 @@
-<!DOCTYPE html>
-<html>
+<!doctype html>
+<html lang="en">
   <head>
-    <title>My Website</title>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="Interactive Three.js 3D starter application built with Vite, physically based rendering, studio lighting, and orbit controls."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <title>Three.js Studio — Turn-Based</title>
   </head>
   <body>
-    <h1>Hello, World!</h1>
-    <p>Welcome to my GitHub website.</p>
+    <main id="app" class="viewport">
+      <canvas id="scene-canvas" class="scene-canvas" aria-label="Interactive Three.js 3D scene"></canvas>
+
+      <header class="hud hud-top-left">
+        <h1 class="hud-title">Turn-Based</h1>
+        <p class="hud-subtitle" id="selection-status">Three.js · Drag to orbit · Click an object</p>
+      </header>
+
+      <nav class="hud hud-bottom-left" aria-label="Scene controls">
+        <button id="btn-toggle-motion" class="control-btn" type="button" aria-pressed="false">
+          Pause
+        </button>
+        <button id="btn-toggle-wireframe" class="control-btn" type="button" aria-pressed="false">
+          Wireframe
+        </button>
+        <button id="btn-reset-camera" class="control-btn" type="button">
+          Reset View
+        </button>
+      </nav>
+
+      <aside class="hud hud-bottom-right" aria-label="Performance readout">
+        <span id="fps-readout" class="mono-readout">60 FPS</span>
+      </aside>
+    </main>
+
+    <script type="module" src="/src/main.js"></script>
   </body>
 </html>
