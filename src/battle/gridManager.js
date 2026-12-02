@@ -713,23 +713,23 @@ export class GridManager {
     this.walkableMeshes.push(platInst);
     this.geometryGroup.add(platInst);
 
-    const halfGeo = new THREE.BoxGeometry(this.tileSize * 0.88, 0.88, this.tileSize * 0.62);
+    const halfGeo = new THREE.BoxGeometry(this.tileSize * 0.86, 0.82, this.tileSize * 0.34);
     const halfMat = new THREE.MeshStandardMaterial({ color: 0x8c8573, roughness: 0.78, metalness: 0.08 });
     const halfInst = new THREE.InstancedMesh(halfGeo, halfMat, maxCells);
     halfInst.castShadow = true;
     halfInst.receiveShadow = true;
     halfInst.count = 0;
 
-    const fullGeo = new THREE.BoxGeometry(this.tileSize * 0.76, 2.05, this.tileSize * 0.76);
+    const fullGeo = new THREE.BoxGeometry(this.tileSize * 0.56, 2.05, this.tileSize * 0.56);
     const fullMat = new THREE.MeshStandardMaterial({ color: 0x5c5852, roughness: 0.72, metalness: 0.12 });
     const fullInst = new THREE.InstancedMesh(fullGeo, fullMat, maxCells);
     fullInst.castShadow = true;
     fullInst.receiveShadow = true;
     fullInst.count = 0;
 
-    const wallGeo = new THREE.BoxGeometry(this.tileSize * 0.96, 2.6, this.tileSize * 0.96);
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x333742, roughness: 0.82, metalness: 0.15 });
-    const wallInst = new THREE.InstancedMesh(wallGeo, wallMat, maxCells);
+    const wallGeo = new THREE.BoxGeometry(this.tileSize * 1.16, 2.35, this.tileSize * 0.22);
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x3b4150, roughness: 0.8, metalness: 0.16 });
+    const wallInst = new THREE.InstancedMesh(wallGeo, wallMat, maxCells * 4);
     wallInst.castShadow = true;
     wallInst.receiveShadow = true;
     wallInst.count = 0;
@@ -774,7 +774,7 @@ export class GridManager {
         _dummy.scale.set(1, 1, 1);
 
         if (cell.cover === CoverType.HALF) {
-          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.44, (y + 0.5) * this.tileSize);
+          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.41, (y + 0.5) * this.tileSize);
           _dummy.updateMatrix();
           half.setMatrixAt(cHalf++, _dummy.matrix);
         } else if (cell.cover === CoverType.FULL) {
@@ -782,22 +782,50 @@ export class GridManager {
           _dummy.updateMatrix();
           full.setMatrixAt(cFull++, _dummy.matrix);
         } else if (cell.cover === CoverType.WALL) {
-          let touchesOpen = false;
-          for (let dy = -1; dy <= 1 && !touchesOpen; dy++) {
-            for (let dx = -1; dx <= 1; dx++) {
-              if (dx === 0 && dy === 0) continue;
-              const nx = x + dx;
-              const ny = y + dy;
+          const ts = this.tileSize;
+          const cx = (x + 0.5) * ts;
+          const cz = (y + 0.5) * ts;
+          let placedEdge = false;
+
+          const edges = [
+            { dx: 0, dy: -1, ox: 0, oz: -0.42 * ts, ry: 0 },
+            { dx: 0, dy: 1,  ox: 0, oz:  0.42 * ts, ry: 0 },
+            { dx: -1, dy: 0, ox: -0.42 * ts, oz: 0, ry: Math.PI / 2 },
+            { dx: 1, dy: 0,  ox:  0.42 * ts, oz: 0, ry: Math.PI / 2 }
+          ];
+
+          for (const e of edges) {
+            const nx = x + e.dx;
+            const ny = y + e.dy;
+            if (this.inBounds(nx, ny) && this.cells[nx][ny].cover !== CoverType.WALL) {
+              const nElevY = this.getElevationY(nx, ny);
+              _dummy.position.set(cx + e.ox, nElevY + 1.175, cz + e.oz);
+              _dummy.rotation.set(0, e.ry, 0);
+              _dummy.scale.set(1, 1, 1);
+              _dummy.updateMatrix();
+              wall.setMatrixAt(cWall++, _dummy.matrix);
+              placedEdge = true;
+            }
+          }
+
+          if (!placedEdge) {
+            const diags = [
+              { dx: -1, dy: -1 }, { dx: 1, dy: -1 }, { dx: -1, dy: 1 }, { dx: 1, dy: 1 }
+            ];
+            for (const d of diags) {
+              const nx = x + d.dx;
+              const ny = y + d.dy;
               if (this.inBounds(nx, ny) && this.cells[nx][ny].cover !== CoverType.WALL) {
-                touchesOpen = true;
+                const nElevY = this.getElevationY(nx, ny);
+                _dummy.position.set(cx + d.dx * 0.42 * ts, nElevY + 1.175, cz + d.dy * 0.42 * ts);
+                _dummy.rotation.set(0, 0, 0);
+                _dummy.scale.set(0.22, 1, 1.1);
+                _dummy.updateMatrix();
+                wall.setMatrixAt(cWall++, _dummy.matrix);
                 break;
               }
             }
           }
-          if (!touchesOpen) continue;
-          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 1.3, (y + 0.5) * this.tileSize);
-          _dummy.updateMatrix();
-          wall.setMatrixAt(cWall++, _dummy.matrix);
         }
       }
     }
