@@ -211,6 +211,34 @@ export class CombatManager {
         terminalMeshes.set(room.id, ped);
       }
 
+      // Interactive Mechanism Pressure Plates & Retractable Bridges
+      const mechanismMeshes = new Map();
+      const plateGeo = new THREE.RingGeometry(0.38, 0.65, 4);
+      const bridgeDeckGeo = new THREE.BoxGeometry(this.grid.tileSize * 0.96, 0.24, this.grid.tileSize * 0.96);
+      const bridgeDeckMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.65, metalness: 0.3 });
+      for (const room of floor.rooms) {
+        if (!room.mechanism) continue;
+        const plateMat = new THREE.MeshBasicMaterial({
+          color: 0xf59e0b, transparent: true, opacity: 0.85, side: THREE.DoubleSide
+        });
+        const plate = new THREE.Mesh(plateGeo, plateMat);
+        plate.rotation.x = -Math.PI / 2;
+        plate.rotation.z = Math.PI / 4;
+        plate.position.copy(this.grid.gridToWorld(room.mechanism.plateX, room.mechanism.plateY, 0.08));
+        this.grid.geometryGroup.add(plate);
+
+        const bridgeGroup = new THREE.Group();
+        bridgeGroup.visible = false;
+        for (const bc of room.mechanism.bridgeCells) {
+          const deck = new THREE.Mesh(bridgeDeckGeo, bridgeDeckMat);
+          deck.position.copy(this.grid.gridToWorld(bc.x, bc.y, -0.12));
+          deck.receiveShadow = true;
+          bridgeGroup.add(deck);
+        }
+        this.grid.geometryGroup.add(bridgeGroup);
+        mechanismMeshes.set(room.id, { plate, bridgeGroup });
+      }
+
       // Exit portal marker in EXIT room
       const ex = floor.exitCell;
       const exitRing = new THREE.Mesh(
@@ -226,7 +254,8 @@ export class CombatManager {
         armorBonus: 0,
         hasteNextCombat: false,
         sealMat,
-        terminalMeshes
+        terminalMeshes,
+        mechanismMeshes
       };
 
       const spawnOffsets = [{ x: 0, y: 0 }, { x: -1, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 1 }];
@@ -1230,6 +1259,23 @@ export class CombatManager {
       }
       this._log('2 Keys claimed! Antechamber fortification SHATTERED (Cyan)!', 'player');
     }
+  }
+
+  activateMechanism(room, leaderUnit) {
+    if (!room?.mechanism || room.mechanism.activated || !this.dungeonState) return;
+    room.mechanism.activated = true;
+    for (const bc of room.mechanism.bridgeCells) {
+      this.grid.cells[bc.x][bc.y].isVoid = false;
+    }
+    const visuals = this.dungeonState.mechanismMeshes?.get(room.id);
+    if (visuals) {
+      visuals.plate.material.color.setHex(0x38bdf8);
+      visuals.plate.material.opacity = 0.35;
+      visuals.bridgeGroup.visible = true;
+    }
+    const pos = leaderUnit?.mesh?.position?.clone() || this.grid.gridToWorld(room.mechanism.plateX, room.mechanism.plateY, 1);
+    this._emitFloat(pos, 'BRIDGE EXTENDED!', 'shield');
+    this._log('Pressure Plate activated — Retractable Bridge extended!', 'player');
   }
 
   completeDungeonFloor() {

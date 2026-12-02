@@ -489,6 +489,14 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
           combatManager.claimTerminal(curRoom, freeRoam.leader);
           refreshFreeRoamHud();
         }
+        if (
+          curRoom?.mechanism &&
+          !curRoom.mechanism.activated &&
+          lc.x === curRoom.mechanism.plateX &&
+          lc.y === curRoom.mechanism.plateY
+        ) {
+          combatManager.activateMechanism(curRoom, freeRoam.leader);
+        }
       }
       minimap.render(lc, patrolMgr.pods);
 

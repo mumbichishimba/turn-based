@@ -18,7 +18,11 @@ const COMBAT_ARCHETYPES_LOW = [
   'conduit_vault',
   'barricade_crossroad',
   'sunken_orrery',
-  'cliffside_bridge'
+  'cliffside_bridge',
+  'open_atrium',
+  'partial_walkway',
+  'multi_tier_cliff',
+  'mechanism_bridge'
 ];
 
 const COMBAT_ARCHETYPES_HIGH = [
@@ -31,10 +35,10 @@ const COMBAT_ARCHETYPES_HIGH = [
 
 const THEME_WEIGHTS = {
   mixed: null,
-  bsp_arena: ['pillared_hall', 'barricade_crossroad', 'overwatch_gallery'],
-  cliffside_bridge: ['cliffside_bridge', 'chasm_causeway', 'sunken_courtyard', 'overwatch_gallery'],
-  sunken_orrery: ['sunken_orrery', 'conduit_vault', 'chasm_causeway'],
-  relic_sanctum: ['pillared_hall', 'conduit_vault', 'barricade_crossroad']
+  bsp_arena: ['pillared_hall', 'barricade_crossroad', 'overwatch_gallery', 'open_atrium'],
+  cliffside_bridge: ['cliffside_bridge', 'chasm_causeway', 'multi_tier_cliff', 'partial_walkway'],
+  sunken_orrery: ['sunken_orrery', 'conduit_vault', 'chasm_causeway', 'open_atrium'],
+  relic_sanctum: ['pillared_hall', 'conduit_vault', 'open_atrium', 'mechanism_bridge']
 };
 
 const BONUS_TYPES = ['aether_reliquary', 'chrono_spire', 'forge_cache'];
@@ -101,6 +105,7 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
   for (const slot of slots) {
     slot.terminal = null;
     slot.prop = null;
+    slot.mechanism = null;
     slot.biome = theme === 'cliffside_bridge' ? 'cliffside' : theme === 'sunken_orrery' ? 'orrery' : theme === 'relic_sanctum' ? 'sanctum' : 'ruins';
 
     if (slot.role === 'START') {
@@ -488,6 +493,67 @@ function stampCombatArchetype(tiles, slot, arch, rng) {
     setCoverSafe(tiles, slot, cx + 2, cy, CoverType.HALF, true);
     setCoverSafe(tiles, slot, cx, cy + 2, CoverType.HALF, true);
     setCoverSafe(tiles, slot, cx, cy - 2, CoverType.FULL);
+  } else if (arch === 'open_atrium') {
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        tiles[cy + dy][cx + dx].elevation = 1;
+      }
+    }
+    tiles[cy][cx - 2].isStair = true;
+    tiles[cy][cx - 2].stairDir = { x: 1, y: 0 };
+    tiles[cy][cx + 2].isStair = true;
+    tiles[cy][cx + 2].stairDir = { x: -1, y: 0 };
+    tiles[cy - 2][cx].isStair = true;
+    tiles[cy - 2][cx].stairDir = { x: 0, y: 1 };
+    setCoverSafe(tiles, slot, cx - 1, cy - 1, CoverType.HALF);
+    setCoverSafe(tiles, slot, cx + 1, cy + 1, CoverType.HALF);
+  } else if (arch === 'partial_walkway') {
+    for (let tx = x + 2; tx < x + w - 2; tx++) {
+      if (!isNearDoor(slot, tx, y + 1)) tiles[y + 1][tx].elevation = 1;
+    }
+    for (let ty = y + 2; ty < y + h - 2; ty++) {
+      if (!isNearDoor(slot, x + 1, ty)) tiles[ty][x + 1].elevation = 1;
+    }
+    if (!isNearDoor(slot, cx, y + 2)) {
+      tiles[y + 2][cx].isStair = true;
+      tiles[y + 2][cx].stairDir = { x: 0, y: -1 };
+    }
+    setCoverSafe(tiles, slot, cx, cy + 1, CoverType.HALF);
+    setCoverSafe(tiles, slot, cx + 2, cy, CoverType.FULL);
+  } else if (arch === 'multi_tier_cliff') {
+    for (let ty = y + 2; ty < y + h - 2; ty++) {
+      for (let tx = x + 1; tx <= cx - 1; tx++) {
+        if (!isNearDoor(slot, tx, ty)) tiles[ty][tx].elevation = 1;
+      }
+      if (!isNearDoor(slot, cx + 1, ty) && Math.abs(ty - cy) > 1) {
+        tiles[ty][cx + 1].isVoid = true;
+      }
+    }
+    if (!isNearDoor(slot, cx, cy)) {
+      tiles[cy][cx].isStair = true;
+      tiles[cy][cx].stairDir = { x: -1, y: 0 };
+    }
+    setCoverSafe(tiles, slot, cx + 2, cy, CoverType.HALF);
+  } else if (arch === 'mechanism_bridge') {
+    const bridgeCells = [];
+    for (let ty = y + 2; ty < y + h - 2; ty++) {
+      if (!isNearDoor(slot, cx, ty) && ty !== y + 2 && ty !== y + h - 3) {
+        tiles[ty][cx].isVoid = true;
+        if (Math.abs(ty - cy) <= 1) {
+          bridgeCells.push({ x: cx, y: ty });
+        }
+      }
+    }
+    const plateX = Math.max(x + 2, cx - 2);
+    const plateY = cy;
+    slot.mechanism = {
+      plateX,
+      plateY,
+      bridgeCells,
+      activated: false
+    };
+    setCoverSafe(tiles, slot, cx + 2, cy - 1, CoverType.HALF);
+    setCoverSafe(tiles, slot, cx + 2, cy + 1, CoverType.HALF);
   } else {
     // barricade_crossroad
     setCoverSafe(tiles, slot, cx, cy, CoverType.FULL);
