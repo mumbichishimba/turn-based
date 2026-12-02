@@ -77,8 +77,9 @@ export class CombatManager {
     const playerRoster = ['knight', 'ranger', 'stormcaller', 'lithomancer'];
     const playerUnits = [];
 
-    if (roomType === 'dungeon_floor') {
-      const floor = generateDungeonFloor(this.rng, 7);
+    if (!this.missionOptions.singleArena) {
+      const floorTheme = roomType === 'dungeon_floor' ? 'mixed' : roomType;
+      const floor = generateDungeonFloor(this.rng, 7, floorTheme);
       this.dungeonFloor = floor;
       this.grid.initialize(floor.width, floor.height);
 
@@ -96,7 +97,29 @@ export class CombatManager {
           }
         }
       }
-      this.grid.buildThemedFloor('default');
+      const gridTheme =
+        floorTheme === 'cliffside_bridge'
+          ? 'cliffside'
+          : floorTheme === 'sunken_orrery'
+          ? 'orrery'
+          : floorTheme === 'relic_sanctum'
+          ? 'sanctum'
+          : 'default';
+      const roomBiomes = new Map(floor.rooms.map((r) => [r.id, r.biome]));
+      this.grid.buildThemedFloor(gridTheme, roomBiomes);
+
+      // Signature 3D room props (Orrery Astrolabe & Relic Altar Crystals)
+      for (const room of floor.rooms) {
+        if (room.prop === 'orrery') {
+          const wp = this.grid.gridToWorld(room.center.x, room.center.y, 0);
+          this.grid.spawnOrreryProp(wp.x, wp.z);
+        } else if (room.prop === 'relic_altar') {
+          const ax = room.center.x - 2;
+          const ay = room.center.y - 2;
+          const wp = this.grid.gridToWorld(ax, ay, 0);
+          this.grid.spawnRelicAltarProp(wp.x, wp.z, wp.y);
+        }
+      }
 
       // Volatile Aether Conduit crystals
       const conduitGeo = new THREE.CylinderGeometry(0.22, 0.32, 1.35, 8);

@@ -16,19 +16,30 @@ const COMBAT_ARCHETYPES_LOW = [
   'sunken_courtyard',
   'chasm_causeway',
   'conduit_vault',
-  'barricade_crossroad'
+  'barricade_crossroad',
+  'sunken_orrery',
+  'cliffside_bridge'
 ];
 
 const COMBAT_ARCHETYPES_HIGH = [
   'pillared_hall',
   'chasm_causeway',
   'conduit_vault',
-  'barricade_crossroad'
+  'barricade_crossroad',
+  'sunken_orrery'
 ];
+
+const THEME_WEIGHTS = {
+  mixed: null,
+  bsp_arena: ['pillared_hall', 'barricade_crossroad', 'overwatch_gallery'],
+  cliffside_bridge: ['cliffside_bridge', 'chasm_causeway', 'sunken_courtyard', 'overwatch_gallery'],
+  sunken_orrery: ['sunken_orrery', 'conduit_vault', 'chasm_causeway'],
+  relic_sanctum: ['pillared_hall', 'conduit_vault', 'barricade_crossroad']
+};
 
 const BONUS_TYPES = ['aether_reliquary', 'chrono_spire', 'forge_cache'];
 
-export function generateDungeonFloor(rng = Math.random, targetRooms = 7) {
+export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme = 'mixed') {
   const graph = buildValidatedGraph(rng, targetRooms);
 
   const tiles = Array.from({ length: GRID_SIZE }, () =>
@@ -89,31 +100,56 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7) {
   const pods = [];
   for (const slot of slots) {
     slot.terminal = null;
+    slot.prop = null;
+    slot.biome = theme === 'cliffside_bridge' ? 'cliffside' : theme === 'sunken_orrery' ? 'orrery' : theme === 'relic_sanctum' ? 'sanctum' : 'ruins';
+
     if (slot.role === 'START') {
       slot.archetype = 'start_sanctuary';
       continue;
     }
     if (slot.role === 'EXIT') {
       slot.archetype = 'extraction_pad';
+      slot.biome = 'sanctum';
       continue;
     }
 
     if (slot.role === 'ANTECHAMBER') {
       slot.archetype = 'fortified_sanctum';
+      slot.biome = 'sanctum';
+      slot.prop = 'relic_altar';
       stampFortifiedSanctum(tiles, slot);
     } else if (slot.role === 'BONUS') {
       const bType = BONUS_TYPES[Math.floor(rng() * BONUS_TYPES.length)];
       slot.archetype = bType;
+      slot.biome = 'sanctum';
       stampBonusRoom(tiles, slot, bType);
     } else if (slot.role === 'KEY_A' || slot.role === 'KEY_B') {
-      const arch = slot.elevation === 0 && rng() < 0.55 ? 'wardens_dais' : 'twin_pillar_vault';
-      slot.archetype = arch;
-      if (arch === 'wardens_dais') stampWardensDais(tiles, slot);
-      else stampTwinPillarVault(tiles, slot);
+      if (theme === 'mixed' && slot.role === 'KEY_B' && rng() < 0.5) {
+        slot.archetype = 'sunken_orrery';
+        slot.biome = 'orrery';
+        slot.prop = 'orrery';
+        stampSunkenOrrery(tiles, slot);
+        slot.terminal = { x: slot.center.x, y: slot.center.y - 2, kind: 'KEY', bonusType: 'key', unlocked: false, claimed: false };
+      } else {
+        const arch = slot.elevation === 0 && rng() < 0.55 ? 'wardens_dais' : 'twin_pillar_vault';
+        slot.archetype = arch;
+        if (arch === 'wardens_dais') stampWardensDais(tiles, slot);
+        else stampTwinPillarVault(tiles, slot);
+      }
     } else {
-      const pool = slot.elevation === 0 ? COMBAT_ARCHETYPES_LOW : COMBAT_ARCHETYPES_HIGH;
+      const basePool = slot.elevation === 0 ? COMBAT_ARCHETYPES_LOW : COMBAT_ARCHETYPES_HIGH;
+      const themed = THEME_WEIGHTS[theme]?.filter((a) => basePool.includes(a));
+      const pool = themed && themed.length > 0 && rng() < 0.75 ? themed : basePool;
       const arch = pool[Math.floor(rng() * pool.length)];
       slot.archetype = arch;
+      if (arch === 'sunken_orrery') {
+        slot.biome = 'orrery';
+        slot.prop = 'orrery';
+      } else if (arch === 'cliffside_bridge' || arch === 'chasm_causeway') {
+        slot.biome = 'cliffside';
+      } else if (arch === 'conduit_vault') {
+        slot.biome = 'sanctum';
+      }
       stampCombatArchetype(tiles, slot, arch, rng);
     }
 
@@ -434,6 +470,19 @@ function stampCombatArchetype(tiles, slot, arch, rng) {
     }
     setCoverSafe(tiles, slot, cx - 1, cy, CoverType.HALF);
     setCoverSafe(tiles, slot, cx + 1, cy, CoverType.HALF);
+  } else if (arch === 'sunken_orrery') {
+    stampSunkenOrrery(tiles, slot);
+  } else if (arch === 'cliffside_bridge') {
+    for (let ty = y + 2; ty < y + h - 2; ty++) {
+      if (!isNearDoor(slot, x + 1, ty)) tiles[ty][x + 1].elevation = 1;
+      if (!isNearDoor(slot, x + w - 2, ty) && Math.abs(ty - cy) > 1) tiles[ty][x + w - 2].isVoid = true;
+    }
+    if (!isNearDoor(slot, x + 2, cy)) {
+      tiles[cy][x + 2].isStair = true;
+      tiles[cy][x + 2].stairDir = { x: -1, y: 0 };
+    }
+    setCoverSafe(tiles, slot, cx, cy - 1, CoverType.HALF);
+    setCoverSafe(tiles, slot, cx, cy + 1, CoverType.HALF);
   } else if (arch === 'conduit_vault') {
     setCoverSafe(tiles, slot, cx - 2, cy, CoverType.HALF, true);
     setCoverSafe(tiles, slot, cx + 2, cy, CoverType.HALF, true);
@@ -446,6 +495,27 @@ function stampCombatArchetype(tiles, slot, arch, rng) {
     setCoverSafe(tiles, slot, cx - 2, cy - 2, CoverType.HALF);
     setCoverSafe(tiles, slot, cx + 2, cy + 2, CoverType.HALF);
   }
+}
+
+function stampSunkenOrrery(tiles, slot) {
+  const cx = slot.center.x;
+  const cy = slot.center.y;
+  // Moat ring (radius 3) with 4 cardinal bridges (1-tile wide)
+  for (let dy = -3; dy <= 3; dy++) {
+    for (let dx = -3; dx <= 3; dx++) {
+      const dist = Math.max(Math.abs(dx), Math.abs(dy));
+      if (dist === 3 && dx !== 0 && dy !== 0) {
+        const tx = cx + dx;
+        const ty = cy + dy;
+        if (!isNearDoor(slot, tx, ty)) {
+          tiles[ty][tx].isVoid = true;
+        }
+      }
+    }
+  }
+  setCoverSafe(tiles, slot, cx, cy, CoverType.FULL);
+  setCoverSafe(tiles, slot, cx - 2, cy - 2, CoverType.HALF);
+  setCoverSafe(tiles, slot, cx + 2, cy + 2, CoverType.HALF);
 }
 
 function stampWardensDais(tiles, slot) {

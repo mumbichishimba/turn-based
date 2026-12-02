@@ -615,7 +615,7 @@ export class GridManager {
     this.geometryGroup.add(floor);
   }
 
-  buildThemedFloor(theme = 'default') {
+  buildThemedFloor(theme = 'default', roomBiomes = null) {
     if (this.floorInstanced) this.geometryGroup.remove(this.floorInstanced);
     if (this.abyssPlane) this.geometryGroup.remove(this.abyssPlane);
 
@@ -624,6 +624,12 @@ export class GridManager {
       cliffside: 0x2b2d30,
       orrery: 0x1e2936,
       sanctum: 0x242030
+    };
+    const biomeTints = {
+      ruins: 0xd8dee9,
+      cliffside: 0xe2e8f0,
+      orrery: 0xbae6fd,
+      sanctum: 0xe9d5ff
     };
     const abyssColors = {
       default: 0x0b0f17,
@@ -661,12 +667,18 @@ export class GridManager {
     inst.receiveShadow = true;
 
     const dummy = new THREE.Object3D();
+    const tintColor = new THREE.Color();
     nonVoid.forEach((c, idx) => {
       dummy.position.set((c.x + 0.5) * this.tileSize, -0.12, (c.y + 0.5) * this.tileSize);
       dummy.updateMatrix();
       inst.setMatrixAt(idx, dummy.matrix);
+      const rid = this.cells[c.x][c.y].roomId;
+      const biome = roomBiomes && rid >= 0 ? roomBiomes.get(rid) : null;
+      tintColor.setHex(biomeTints[biome] ?? 0xffffff);
+      inst.setColorAt(idx, tintColor);
     });
     inst.instanceMatrix.needsUpdate = true;
+    if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     this.floorInstanced = inst;
     this.geometryGroup.add(inst);
 
