@@ -19,11 +19,12 @@ export const CombatState = Object.freeze({
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class CombatManager {
-  constructor(grid, enemyAI, scene, onHudUpdate) {
+  constructor(grid, enemyAI, scene, onHudUpdate, vfx = null) {
     this.grid = grid;
     this.enemyAI = enemyAI;
     this.scene = scene;
     this.onHudUpdate = onHudUpdate;
+    this.vfx = vfx;
 
     this.state = CombatState.BATTLE_START;
     this.units = [];
@@ -89,7 +90,12 @@ export class CombatManager {
     if (next.kind === 'rift') {
       this.timeline.shift();
       this.state = CombatState.EXECUTING_ACTION;
+      const riftData = this.grid.activeRifts.get(next.ref);
+      const riftCenter = riftData?.center;
       const hits = this.grid.detonateRift(next.ref);
+      if (this.vfx && riftCenter) {
+        this.vfx.spawnRiftDetonation(this.grid.gridToWorld(riftCenter.x, riftCenter.y, 0));
+      }
       this._log(`Telegraphed Rift detonates! (${hits.length} hit${hits.length === 1 ? '' : 's'})`, 'rift');
       for (const hit of hits) {
         const dealt = hit.unit.takeDamage(hit.damage, false);
@@ -237,6 +243,9 @@ export class CombatManager {
       case EffectType.KNOCKBACK:
         if (skill.aoeRadius > 0) {
           // Gale Surge (3x3)
+          if (this.vfx) {
+            this.vfx.spawnShockwave(this.grid.gridToWorld(targetCell.x, targetCell.y, 0), 0x38bdf8, 3.6, 0.55);
+          }
           for (let dx = -skill.aoeRadius; dx <= skill.aoeRadius; dx++) {
             for (let dy = -skill.aoeRadius; dy <= skill.aoeRadius; dy++) {
               const victim = this.grid.getOccupant(targetCell.x + dx, targetCell.y + dy);
@@ -268,12 +277,18 @@ export class CombatManager {
 
       case EffectType.CHAIN:
         if (targetUnit) {
+          if (this.vfx) {
+            this.vfx.spawnBolt(unit.mesh.position.clone(), targetUnit.mesh.position.clone(), 0x38bdf8, true, 0.35);
+          }
           this._resolveAttack(unit, targetUnit, skill);
           const secondary = this.units.find(
             (u) => !u.isDead() && u !== targetUnit && u.data.faction !== unit.data.faction &&
             Math.abs(u.gridPos.x - targetUnit.gridPos.x) + Math.abs(u.gridPos.y - targetUnit.gridPos.y) <= skill.chainRadius
           );
           if (secondary) {
+            if (this.vfx) {
+              this.vfx.spawnBolt(targetUnit.mesh.position.clone(), secondary.mesh.position.clone(), 0x7dd3fc, true, 0.35);
+            }
             this._log(`Arc Bolt chains to ${secondary.data.name}!`, 'player');
             this._resolveAttack(unit, secondary, skill);
           }
@@ -282,6 +297,9 @@ export class CombatManager {
 
       case EffectType.SPAWN_COVER:
         this.grid.spawnFerricBulwark(targetCell.x, targetCell.y, unit.id, skill.statusDuration);
+        if (this.vfx) {
+          this.vfx.spawnShockwave(this.grid.gridToWorld(targetCell.x, targetCell.y, 0), 0x38bdf8, 1.5, 0.42);
+        }
         break;
 
       case EffectType.HEAL_BUFF:
@@ -325,6 +343,10 @@ export class CombatManager {
   }
 
   _resolveAttack(attacker, defender, mod = {}) {
+    if (this.vfx && attacker !== defender) {
+      const boltColor = attacker.data.faction === Faction.RADIANT ? 0x38bdf8 : 0xe879f9;
+      this.vfx.spawnBolt(attacker.mesh.position.clone(), defender.mesh.position.clone(), boltColor, false, 0.22);
+    }
     let cover = this.grid.getCoverAgainst(attacker.gridPos, defender.gridPos);
     if (mod.ignoresHalfCover && cover === CoverType.HALF) cover = CoverType.NONE;
 

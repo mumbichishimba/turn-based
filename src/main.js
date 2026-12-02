@@ -6,6 +6,7 @@ import { StatusType } from './data/statuses.js';
 import { GridManager, CoverType } from './battle/gridManager.js';
 import { CombatManager, CombatState } from './battle/combatManager.js';
 import { EnemyAI } from './battle/enemyAI.js';
+import { VfxManager } from './battle/vfxManager.js';
 
 // --- DOM Elements ---
 const canvas = document.getElementById('scene-canvas');
@@ -41,7 +42,7 @@ renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
-// --- Isometric Perspective Camera (45° Y / -35.264° X) ---
+// --- Isometric Perspective Camera (45° Y / -35.264° X default, rotatable) ---
 const camera = new THREE.PerspectiveCamera(
   36,
   window.innerWidth / window.innerHeight,
@@ -49,17 +50,21 @@ const camera = new THREE.PerspectiveCamera(
   220
 );
 
-// Exact isometric offset: dx = dz = d, dy = d -> yaw 45°, pitch -35.264°
-let currentDist = 26;
-let desiredDist = 26;
+let currentRadius = 42;
+let desiredRadius = 42;
+let cameraYaw = Math.PI / 4;
+let desiredYaw = Math.PI / 4;
+let cameraPitch = Math.atan(1 / Math.SQRT2); // 35.264°
+let desiredPitch = cameraPitch;
 const cameraTarget = new THREE.Vector3(24, 0, 24);
 const desiredTarget = new THREE.Vector3(24, 0, 24);
 
 function syncCameraTransform() {
+  const horiz = currentRadius * Math.cos(cameraPitch);
   camera.position.set(
-    cameraTarget.x + currentDist,
-    cameraTarget.y + currentDist,
-    cameraTarget.z + currentDist
+    cameraTarget.x + horiz * Math.sin(cameraYaw),
+    cameraTarget.y + currentRadius * Math.sin(cameraPitch),
+    cameraTarget.z + horiz * Math.cos(cameraYaw)
   );
   camera.lookAt(cameraTarget);
 }
@@ -198,6 +203,7 @@ function addShieldSprite(group, x, y, coverType) {
 // --- Core Game Instances ---
 const grid = new GridManager(scene, 24, 24, 2.0);
 const enemyAI = new EnemyAI();
+const vfx = new VfxManager(scene);
 
 let inputMode = 'move';
 let cachedReachable = new Map();
@@ -215,7 +221,7 @@ const combatManager = new CombatManager(grid, enemyAI, scene, (payload) => {
   }
   refreshSpatialOverlays();
   renderHud(payload);
-});
+}, vfx);
 
 function focusCameraOnCell(cell) {
   const pos = grid.gridToWorld(cell.x, cell.y, 0);
@@ -356,11 +362,12 @@ function showHoverTip(text) {
   hoverTipEl.hidden = false;
 }
 
-// --- Raycasting & Camera Pan/Zoom ---
+// --- Raycasting & Camera Orbit/Pan/Zoom ---
 const raycaster = new THREE.Raycaster();
 const pointerNDC = new THREE.Vector2();
 let isPanning = false;
-let panStart = { x: 0, y: 0 };
+let isRotating = false;
+let dragLast = { x: 0, y: 0 };
 let pointerDown = { x: 0, y: 0 };
 
 function updatePointerNDC(e) {
@@ -383,20 +390,30 @@ canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 canvas.addEventListener('pointerdown', (e) => {
   pointerDown = { x: e.clientX, y: e.clientY };
-  if (e.button === 1 || e.button === 2) {
+  dragLast = { x: e.clientX, y: e.clientY };
+  if (e.button === 0) {
+    isRotating = true;
+  } else if (e.button === 1 || e.button === 2) {
     isPanning = true;
-    panStart = { x: e.clientX, y: e.clientY };
   }
 });
 
 canvas.addEventListener('pointermove', (e) => {
+  const dx = e.clientX - dragLast.x;
+  const dy = e.clientY - dragLast.y;
+  dragLast = { x: e.clientX, y: e.clientY };
+
+  if (isRotating && Math.hypot(e.clientX - pointerDown.x, e.clientY - pointerDown.y) > 4) {
+    desiredYaw -= dx * 0.0065;
+    desiredPitch = THREE.MathUtils.clamp(desiredPitch + dy * 0.0055, 0.35, 1.32);
+    hoverTipEl.hidden = true;
+    return;
+  }
+
   if (isPanning) {
-    const dx = e.clientX - panStart.x;
-    const dy = e.clientY - panStart.y;
-    panStart = { x: e.clientX, y: e.clientY };
-    const scale = (currentDist * 1.15) / window.innerHeight;
-    const right = new THREE.Vector3(1, 0, -1).normalize();
-    const forward = new THREE.Vector3(-1, 0, -1).normalize();
+    const scale = (currentRadius * 0.72) / window.innerHeight;
+    const right = new THREE.Vector3(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw));
+    const forward = new THREE.Vector3(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
     desiredTarget.addScaledVector(right, -dx * scale);
     desiredTarget.addScaledVector(forward, dy * scale * 1.4);
     return;
@@ -417,10 +434,12 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 canvas.addEventListener('pointerup', async (e) => {
+  if (e.button === 0) isRotating = false;
   if (e.button === 1 || e.button === 2) {
     isPanning = false;
     return;
   }
+  if (e.button !== 0) return;
   if (Math.hypot(e.clientX - pointerDown.x, e.clientY - pointerDown.y) > 6) return;
 
   const unit = combatManager.activeUnit;
@@ -474,7 +493,7 @@ canvas.addEventListener('pointerup', async (e) => {
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const factor = e.deltaY > 0 ? 1.1 : 0.9;
-  desiredDist = THREE.MathUtils.clamp(desiredDist * factor, 12, 52);
+  desiredRadius = THREE.MathUtils.clamp(desiredRadius * factor, 20, 82);
 }, { passive: false });
 
 // --- Keyboard Shortcuts & Panning ---
@@ -837,8 +856,8 @@ function animate(timestamp) {
   const elapsed = timer.getElapsed();
 
   const panSpeed = 18 * delta;
-  const right = new THREE.Vector3(1, 0, -1).normalize();
-  const forward = new THREE.Vector3(-1, 0, -1).normalize();
+  const right = new THREE.Vector3(Math.cos(cameraYaw), 0, -Math.sin(cameraYaw));
+  const forward = new THREE.Vector3(-Math.sin(cameraYaw), 0, -Math.cos(cameraYaw));
   if (keysPressed.has('w') || keysPressed.has('arrowup')) desiredTarget.addScaledVector(forward, panSpeed);
   if (keysPressed.has('s') || keysPressed.has('arrowdown')) desiredTarget.addScaledVector(forward, -panSpeed);
   if (keysPressed.has('a') || keysPressed.has('arrowleft')) desiredTarget.addScaledVector(right, -panSpeed);
@@ -847,11 +866,15 @@ function animate(timestamp) {
   desiredTarget.x = THREE.MathUtils.clamp(desiredTarget.x, 4, 44);
   desiredTarget.z = THREE.MathUtils.clamp(desiredTarget.z, 4, 44);
 
-  currentDist = THREE.MathUtils.lerp(currentDist, desiredDist, Math.min(1, delta * 10));
+  const smooth = Math.min(1, delta * 10);
+  currentRadius = THREE.MathUtils.lerp(currentRadius, desiredRadius, smooth);
+  cameraYaw = THREE.MathUtils.lerp(cameraYaw, desiredYaw, smooth);
+  cameraPitch = THREE.MathUtils.lerp(cameraPitch, desiredPitch, smooth);
   cameraTarget.lerp(desiredTarget, Math.min(1, delta * 8));
   syncCameraTransform();
 
   grid.updateVfx(elapsed);
+  vfx.update(delta);
   updateUnitPlates();
   renderer.render(scene, camera);
 }

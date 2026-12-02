@@ -333,7 +333,7 @@ export class GridManager {
         visuals.push(this._spawnRiftWarning(x, y));
       }
     }
-    this.activeRifts.set(riftId, { id: riftId, cells: affected, damage, source, visuals });
+    this.activeRifts.set(riftId, { id: riftId, center: { ...center }, cells: affected, damage, source, visuals });
     return affected;
   }
 
