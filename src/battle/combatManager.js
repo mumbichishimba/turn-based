@@ -35,9 +35,11 @@ export class CombatManager {
     this.pendingSkill = null;
     this._riftCounter = 0;
     this.logs = [];
+    this.roomType = null;
   }
 
-  startBattle() {
+  startBattle(roomType = this.roomType) {
+    this.roomType = roomType;
     // Cleanup previous units if redeploying
     for (const u of this.units) u.dispose();
 
@@ -47,7 +49,7 @@ export class CombatManager {
     this._riftCounter = 0;
     this.logs = [];
 
-    const { playerSpawns, enemySpawns } = BSPGenerator.generateArena(this.grid, 24, 24);
+    const { playerSpawns, enemySpawns } = BSPGenerator.generateArena(this.grid, 24, 24, roomType);
 
     const playerRoster = ['knight', 'ranger', 'stormcaller', 'lithomancer'];
     const enemyRoster = ['striker_shell', 'aether_fusilier', 'archon_vessel'];

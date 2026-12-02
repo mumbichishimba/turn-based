@@ -460,7 +460,9 @@ function raycastFloor() {
   if (hits.length === 0) return null;
   const hit = hits[0];
   const cell = hit.object.userData?.gridCell ?? grid.worldToGrid(hit.point);
-  return grid.inBounds(cell.x, cell.y) ? cell : null;
+  if (!grid.inBounds(cell.x, cell.y)) return null;
+  if (grid.cells[cell.x][cell.y].isVoid) return null;
+  return cell;
 }
 
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -906,17 +908,24 @@ academyModalEl.querySelectorAll('.academy-tab').forEach((btn) => {
   btn.addEventListener('click', () => renderAcademyTab(btn.dataset.tab));
 });
 
+const selectRoomType = document.getElementById('select-room-type');
+selectRoomType.addEventListener('change', () => {
+  clearGroup(overlayGroup);
+  clearGroup(hoverGroup);
+  combatManager.startBattle(selectRoomType.value);
+});
+
 btnNewMap.addEventListener('click', () => {
   clearGroup(overlayGroup);
   clearGroup(hoverGroup);
-  combatManager.startBattle();
+  combatManager.startBattle(selectRoomType.value);
 });
 
 btnRedeploy.addEventListener('click', () => {
   battleEndEl.hidden = true;
   clearGroup(overlayGroup);
   clearGroup(hoverGroup);
-  combatManager.startBattle();
+  combatManager.startBattle(selectRoomType.value);
 });
 
 // --- Resize & Render Loop ---

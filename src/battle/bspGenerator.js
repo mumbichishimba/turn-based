@@ -1,5 +1,12 @@
 import { CoverType, CARDINAL_DIRS } from './gridManager.js';
 
+export const RoomType = Object.freeze({
+  BSP_ARENA: 'bsp_arena',
+  CLIFFSIDE_BRIDGE: 'cliffside_bridge',
+  SUNKEN_ORRERY: 'sunken_orrery',
+  RELIC_SANCTUM: 'relic_sanctum'
+});
+
 class BSPNode {
   constructor(x, y, w, h) {
     this.x = x; this.y = y; this.w = w; this.h = h;
@@ -28,10 +35,23 @@ class BSPNode {
 }
 
 export class BSPGenerator {
-  static generateArena(grid, width = 24, height = 24) {
+  static generateArena(grid, width = 24, height = 24, roomType = RoomType.BSP_ARENA) {
+    if (roomType === RoomType.CLIFFSIDE_BRIDGE) {
+      return this._generateCliffsideBridge(grid, width, height);
+    }
+    if (roomType === RoomType.SUNKEN_ORRERY) {
+      return this._generateSunkenOrrery(grid, width, height);
+    }
+    if (roomType === RoomType.RELIC_SANCTUM) {
+      return this._generateRelicSanctum(grid, width, height);
+    }
+    return this._generateBSPArena(grid, width, height);
+  }
+
+  // --- 1. Classic BSP Ruins ---
+  static _generateBSPArena(grid, width, height) {
     grid.initialize(width, height);
 
-    // 1. Fill interior with WALL, then carve BSP rooms + corridors
     for (let x = 0; x < width; x++) {
       for (let y = 0; y < height; y++) {
         grid.setCover(x, y, CoverType.WALL, false);
@@ -51,7 +71,6 @@ export class BSPGenerator {
       }
     }
 
-    // Carve rooms (leave 1-tile margin inside each leaf)
     const rooms = [];
     for (const leaf of leaves) {
       const rw = Math.max(4, leaf.w - 2);
@@ -71,24 +90,18 @@ export class BSPGenerator {
       }
     }
 
-    // Connect rooms with 2-tile-wide corridors so flanking lanes always exist
     for (let i = 1; i < rooms.length; i++) {
       this._carveCorridor(grid, rooms[i - 1], rooms[i]);
     }
 
-    // 2. Carve guaranteed spawn bays (South = Radiant, North = Magitech-AI)
     const playerSpawns = this._carveSpawnZone(grid, Math.floor(width / 2) - 2, height - 4, 4);
     const enemySpawns = this._carveSpawnZone(grid, Math.floor(width / 2) - 2, 2, 3);
 
-    // Connect spawn bays to nearest room
     this._carveCorridor(grid, { cx: Math.floor(width / 2), cy: height - 3 }, rooms[rooms.length - 1]);
     this._carveCorridor(grid, { cx: Math.floor(width / 2), cy: 3 }, rooms[0]);
 
-    // 2b. Carve central elevated tactical terrace + 2-tile-wide stairways
     this._carveElevatedTerrace(grid, width, height);
 
-    // 3. Populate interior cover: 30% Full / 40% Half / 30% Open
-    //    Never place cover adjacent to a WALL or on stairs so entrances stay wide open.
     const spawnSet = new Set([...playerSpawns, ...enemySpawns].map((p) => `${p.x},${p.y}`));
     for (let x = 2; x < width - 2; x++) {
       for (let y = 4; y < height - 4; y++) {
@@ -98,18 +111,212 @@ export class BSPGenerator {
         if (this._hasAdjacentWall(grid, x, y)) continue;
         if (this._hasAdjacentCover(grid, x, y)) continue;
 
-        const roll = Math.random();
-        if (roll < 0.25) {
-          const coverRoll = Math.random();
-          const type = coverRoll < 0.43 ? CoverType.FULL : CoverType.HALF;
+        if (Math.random() < 0.25) {
+          const type = Math.random() < 0.43 ? CoverType.FULL : CoverType.HALF;
           grid.setCover(x, y, type, false);
         }
       }
     }
 
-    // 4. Spawn Three.js meshes once all carving & cover decisions are finalized
+    this._finalizeMeshes(grid, 'default');
+    return { playerSpawns, enemySpawns };
+  }
+
+  // --- 2. Cliffside Ruins & Bridge (image.png) ---
+  static _generateCliffsideBridge(grid, width, height) {
+    grid.initialize(width, height);
+
+    // Chasm void on East/South-East (x >= 14) except for the stone bridge & East plateau
     for (let x = 0; x < width; x++) {
       for (let y = 0; y < height; y++) {
+        if (x === 0 || x === width - 1 || y === 0 || y === height - 1) {
+          if (x < 14) grid.setCover(x, y, CoverType.WALL, false);
+          else grid.setVoid(x, y, true);
+        } else if (x >= 14 && x <= 17) {
+          // Chasm
+          grid.setVoid(x, y, true);
+        } else if (x >= 18 && (y < 5 || y > 18)) {
+          grid.setVoid(x, y, true);
+        }
+      }
+    }
+
+    // 3-tile-wide Stone Bridge spanning the chasm (x: 14..17, y: 10..12)
+    for (let x = 14; x <= 17; x++) {
+      for (let y = 10; y <= 12; y++) {
+        grid.setVoid(x, y, false);
+      }
+    }
+
+    // West Elevated Cliff Ruins (elevation = 1, x: 2..8, y: 5..17)
+    for (let x = 2; x <= 8; x++) {
+      for (let y = 5; y <= 17; y++) {
+        grid.setElevation(x, y, 1, false);
+      }
+    }
+
+    // Two wide stairways descending East from the cliff terrace
+    for (const sy of [7, 8, 14, 15]) {
+      grid.setStair(9, sy, { x: -1, y: 0 }, false);
+    }
+
+    // Ruined Full Cover pillars & Half Cover sandbags/barricades
+    grid.setCover(6, 10, CoverType.FULL, false);
+    grid.setCover(6, 13, CoverType.FULL, false);
+    grid.setCover(8, 6, CoverType.HALF, false);
+    grid.setCover(8, 16, CoverType.HALF, false);
+
+    grid.setCover(11, 9, CoverType.HALF, false);
+    grid.setCover(11, 13, CoverType.HALF, false);
+    grid.setCover(12, 6, CoverType.FULL, false);
+    grid.setCover(12, 16, CoverType.FULL, false);
+
+    // East cliffhead barricades
+    grid.setCover(18, 9, CoverType.HALF, false);
+    grid.setCover(18, 13, CoverType.HALF, false);
+    grid.setCover(20, 8, CoverType.FULL, false);
+    grid.setCover(20, 15, CoverType.FULL, false);
+
+    const playerSpawns = [
+      { x: 4, y: 8 }, { x: 4, y: 10 }, { x: 4, y: 12 }, { x: 4, y: 14 }
+    ];
+    const enemySpawns = [
+      { x: 20, y: 10 }, { x: 20, y: 12 }, { x: 21, y: 11 }
+    ];
+
+    this._finalizeMeshes(grid, 'cliffside');
+    return { playerSpawns, enemySpawns };
+  }
+
+  // --- 3. The Sunken Orrery & Astrolabe Chamber (image_2.png) ---
+  static _generateSunkenOrrery(grid, width, height) {
+    grid.initialize(width, height);
+    const cx = 11.5;
+    const cy = 11.5;
+
+    for (let x = 0; x < width; x++) {
+      for (let y = 0; y < height; y++) {
+        if (x === 0 || x === width - 1 || y === 0 || y === height - 1) {
+          grid.setCover(x, y, CoverType.WALL, false);
+          continue;
+        }
+
+        const dist = Math.hypot(x - cx, y - cy);
+        // Outer elevated gallery ring
+        if (x <= 3 || x >= width - 4 || y <= 3 || y >= height - 4) {
+          grid.setElevation(x, y, 1, false);
+        } else if (dist > 3.2 && dist < 7.6) {
+          // Sunken glowing Aether water basin
+          grid.setVoid(x, y, true);
+        }
+      }
+    }
+
+    // 4 Radial Stone Bridges (2 tiles wide along N/S/E/W)
+    for (let i = 4; i <= width - 5; i++) {
+      grid.setVoid(i, 11, false);
+      grid.setVoid(i, 12, false);
+      grid.setVoid(11, i, false);
+      grid.setVoid(12, i, false);
+    }
+
+    // 4 Stairways connecting outer elevated gallery to lower ring/bridges
+    grid.setStair(11, 4, { x: 0, y: -1 }, false);
+    grid.setStair(12, 4, { x: 0, y: -1 }, false);
+    grid.setStair(11, height - 5, { x: 0, y: 1 }, false);
+    grid.setStair(12, height - 5, { x: 0, y: 1 }, false);
+    grid.setStair(4, 11, { x: -1, y: 0 }, false);
+    grid.setStair(4, 12, { x: -1, y: 0 }, false);
+    grid.setStair(width - 5, 11, { x: 1, y: 0 }, false);
+    grid.setStair(width - 5, 12, { x: 1, y: 0 }, false);
+
+    // Central Orrery Dais cover & outer gallery battlements
+    grid.setCover(10, 10, CoverType.HALF, false);
+    grid.setCover(13, 10, CoverType.HALF, false);
+    grid.setCover(10, 13, CoverType.HALF, false);
+    grid.setCover(13, 13, CoverType.HALF, false);
+
+    grid.setCover(6, 3, CoverType.FULL, false);
+    grid.setCover(17, 3, CoverType.FULL, false);
+    grid.setCover(6, 20, CoverType.FULL, false);
+    grid.setCover(17, 20, CoverType.FULL, false);
+
+    const playerSpawns = [
+      { x: 9, y: 21 }, { x: 10, y: 21 }, { x: 13, y: 21 }, { x: 14, y: 21 }
+    ];
+    const enemySpawns = [
+      { x: 10, y: 2 }, { x: 12, y: 2 }, { x: 13, y: 2 }
+    ];
+
+    this._finalizeMeshes(grid, 'orrery');
+    grid.spawnOrreryProp(12 * grid.tileSize, 12 * grid.tileSize);
+    return { playerSpawns, enemySpawns };
+  }
+
+  // --- 4. Relic Sanctum / Catacombs (image_3.png) ---
+  static _generateRelicSanctum(grid, width, height) {
+    grid.initialize(width, height);
+
+    for (let x = 0; x < width; x++) {
+      for (let y = 0; y < height; y++) {
+        if (x === 0 || x === width - 1 || y === 0 || y === height - 1) {
+          grid.setCover(x, y, CoverType.WALL, false);
+        }
+      }
+    }
+
+    // Sunken catacomb trenches on East/West flanks
+    for (let y = 6; y <= 17; y++) {
+      if (y === 11 || y === 12) continue; // Side stone bridges
+      for (const tx of [4, 5, 18, 19]) {
+        grid.setVoid(tx, y, true);
+      }
+    }
+
+    // Raised Central Relic Dais (elevation = 1, x: 8..15, y: 8..15)
+    for (let x = 8; x <= 15; x++) {
+      for (let y = 8; y <= 15; y++) {
+        grid.setElevation(x, y, 1, false);
+      }
+    }
+
+    // 4-way Stairways into the Relic Dais
+    grid.setStair(11, 16, { x: 0, y: -1 }, false);
+    grid.setStair(12, 16, { x: 0, y: -1 }, false);
+    grid.setStair(11, 7, { x: 0, y: 1 }, false);
+    grid.setStair(12, 7, { x: 0, y: 1 }, false);
+    grid.setStair(7, 11, { x: 1, y: 0 }, false);
+    grid.setStair(7, 12, { x: 1, y: 0 }, false);
+    grid.setStair(16, 11, { x: -1, y: 0 }, false);
+    grid.setStair(16, 12, { x: -1, y: 0 }, false);
+
+    // 4 Obelisk Pillars at Dais corners + flank cover
+    grid.setCover(8, 8, CoverType.FULL, false);
+    grid.setCover(15, 8, CoverType.FULL, false);
+    grid.setCover(8, 15, CoverType.FULL, false);
+    grid.setCover(15, 15, CoverType.FULL, false);
+
+    grid.setCover(9, 19, CoverType.HALF, false);
+    grid.setCover(14, 19, CoverType.HALF, false);
+    grid.setCover(9, 4, CoverType.HALF, false);
+    grid.setCover(14, 4, CoverType.HALF, false);
+
+    const playerSpawns = [
+      { x: 10, y: 21 }, { x: 11, y: 21 }, { x: 12, y: 21 }, { x: 13, y: 21 }
+    ];
+    const enemySpawns = [
+      { x: 10, y: 2 }, { x: 12, y: 2 }, { x: 13, y: 2 }
+    ];
+
+    this._finalizeMeshes(grid, 'sanctum');
+    grid.spawnRelicAltarProp(12 * grid.tileSize, 12 * grid.tileSize);
+    return { playerSpawns, enemySpawns };
+  }
+
+  static _finalizeMeshes(grid, theme) {
+    grid.buildThemedFloor(theme);
+    for (let x = 0; x < grid.width; x++) {
+      for (let y = 0; y < grid.height; y++) {
         const cell = grid.cells[x][y];
         if (cell.elevation > 0) {
           grid.setElevation(x, y, cell.elevation, true);
@@ -122,17 +329,14 @@ export class BSPGenerator {
         }
       }
     }
-
-    return { playerSpawns, enemySpawns };
   }
 
   static _carveElevatedTerrace(grid, width, height) {
-    const x0 = Math.floor(width / 2) - 3;  // 9
-    const x1 = Math.floor(width / 2) + 2;  // 14 (6x6 terrace)
-    const y0 = Math.floor(height / 2) - 3; // 9
-    const y1 = Math.floor(height / 2) + 2; // 14
+    const x0 = Math.floor(width / 2) - 3;
+    const x1 = Math.floor(width / 2) + 2;
+    const y0 = Math.floor(height / 2) - 3;
+    const y1 = Math.floor(height / 2) + 2;
 
-    // Clear a 2-tile apron around the terrace so stairs & flanking lanes are open
     for (let x = x0 - 2; x <= x1 + 2; x++) {
       for (let y = y0 - 2; y <= y1 + 2; y++) {
         if (x > 0 && x < width - 1 && y > 0 && y < height - 1) {
@@ -141,23 +345,18 @@ export class BSPGenerator {
       }
     }
 
-    // Raise the 6x6 terrace to elevation = 1
     for (let x = x0; x <= x1; x++) {
       for (let y = y0; y <= y1; y++) {
         grid.setElevation(x, y, 1, false);
       }
     }
 
-    // 2-tile-wide South stairs (facing North into terrace: dir {x:0, y:-1})
-    const midX = Math.floor((x0 + x1) / 2); // 11
+    const midX = Math.floor((x0 + x1) / 2);
     grid.setStair(midX, y1 + 1, { x: 0, y: -1 }, false);
     grid.setStair(midX + 1, y1 + 1, { x: 0, y: -1 }, false);
-
-    // 2-tile-wide North stairs (facing South into terrace: dir {x:0, y:1})
     grid.setStair(midX, y0 - 1, { x: 0, y: 1 }, false);
     grid.setStair(midX + 1, y0 - 1, { x: 0, y: 1 }, false);
 
-    // Tactical Half Cover battlements & Full Cover pillars on the high ground
     grid.setCover(x0, y0, CoverType.HALF, false);
     grid.setCover(x0, y1, CoverType.HALF, false);
     grid.setCover(x1, y0, CoverType.HALF, false);

@@ -307,7 +307,8 @@ body {
   gap: 8px;
 }
 
-.top-btn {
+.top-btn,
+.top-select {
   appearance: none;
   border: 1px solid var(--border-subtle);
   background: var(--panel-bg);
@@ -322,7 +323,8 @@ body {
   transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.top-btn:hover {
+.top-btn:hover,
+.top-select:hover {
   border-color: var(--border-cyan);
   background: var(--panel-elevated);
 }

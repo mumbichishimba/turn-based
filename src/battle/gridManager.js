@@ -36,6 +36,9 @@ export class GridManager {
 
     this.floorMesh = null;
     this.walkableMeshes = [];
+    this.floorInstanced = null;
+    this.abyssPlane = null;
+    this.animatedProps = [];
 
     this.initialize(width, height);
   }
@@ -46,17 +49,20 @@ export class GridManager {
     this.activeBulwarks = [];
     this.activeRifts.clear();
     this.walkableMeshes = [];
+    this.floorInstanced = null;
+    this.abyssPlane = null;
+    this.animatedProps = [];
     this._clearGroup(this.geometryGroup);
     this._clearGroup(this.vfxGroup);
 
     this.cells = Array.from({ length: width }, (_, x) =>
       Array.from({ length: height }, (_, y) => ({
         x, y, cover: CoverType.NONE, occupant: null, visual: null,
-        elevation: 0, isStair: false, stairDir: null
+        elevation: 0, isStair: false, stairDir: null, isVoid: false
       }))
     );
 
-    this._buildFloorMesh();
+    this._buildFloorCollider();
   }
 
   inBounds(x, y) {
@@ -92,7 +98,17 @@ export class GridManager {
   isSolid(x, y) {
     if (!this.inBounds(x, y)) return true;
     const c = this.cells[x][y];
-    return c.cover !== CoverType.NONE || c.occupant !== null;
+    return c.isVoid || c.cover !== CoverType.NONE || c.occupant !== null;
+  }
+
+  setVoid(x, y, isVoid = true) {
+    if (!this.inBounds(x, y)) return;
+    this.cells[x][y].isVoid = isVoid;
+    if (isVoid) {
+      this.cells[x][y].elevation = 0;
+      this.cells[x][y].isStair = false;
+      this.cells[x][y].cover = CoverType.NONE;
+    }
   }
 
   setCover(x, y, coverType, spawnMesh = true) {
@@ -454,6 +470,9 @@ export class GridManager {
         if (fill?.material) fill.material.opacity = pulse;
       }
     }
+    for (const prop of this.animatedProps) {
+      prop.update(elapsed);
+    }
   }
 
   // --- Helpers & Greybox Meshes ---
@@ -473,26 +492,140 @@ export class GridManager {
     return pts;
   }
 
-  _buildFloorMesh() {
-    const geo = new THREE.BoxGeometry(this.width * this.tileSize, 0.2, this.height * this.tileSize);
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0x222630,
-      roughness: 0.88,
-      metalness: 0.12
-    });
+  _buildFloorCollider() {
+    // Invisible raycast plane for ground-level tiles (visible tiles built via buildThemedFloor)
+    const geo = new THREE.PlaneGeometry(this.width * this.tileSize, this.height * this.tileSize);
+    const mat = new THREE.MeshBasicMaterial({ visible: false });
     const floor = new THREE.Mesh(geo, mat);
-    floor.position.set(this.width * this.tileSize * 0.5, -0.1, this.height * this.tileSize * 0.5);
-    floor.receiveShadow = true;
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(this.width * this.tileSize * 0.5, 0, this.height * this.tileSize * 0.5);
     floor.name = 'TacticalFloor';
     this.floorMesh = floor;
     this.walkableMeshes.push(floor);
     this.geometryGroup.add(floor);
+  }
 
-    const gridHelper = new THREE.GridHelper(
-      this.width * this.tileSize, this.width, 0x3b4454, 0x2d3340
-    );
-    gridHelper.position.set(this.width * this.tileSize * 0.5, 0.01, this.height * this.tileSize * 0.5);
-    this.geometryGroup.add(gridHelper);
+  buildThemedFloor(theme = 'default') {
+    if (this.floorInstanced) this.geometryGroup.remove(this.floorInstanced);
+    if (this.abyssPlane) this.geometryGroup.remove(this.abyssPlane);
+
+    const floorColors = {
+      default: 0x222630,
+      cliffside: 0x2b2d30,
+      orrery: 0x1e2936,
+      sanctum: 0x242030
+    };
+    const abyssColors = {
+      default: 0x0b0f17,
+      cliffside: 0x07131a,
+      orrery: 0x083344,
+      sanctum: 0x1e1030
+    };
+
+    // Thematic abyss / water plane beneath chasms and sunken basins
+    const abyssGeo = new THREE.PlaneGeometry(this.width * this.tileSize * 1.6, this.height * this.tileSize * 1.6);
+    const abyssMat = new THREE.MeshBasicMaterial({
+      color: abyssColors[theme] ?? abyssColors.default
+    });
+    const abyss = new THREE.Mesh(abyssGeo, abyssMat);
+    abyss.rotation.x = -Math.PI / 2;
+    abyss.position.set(this.width * this.tileSize * 0.5, -2.4, this.height * this.tileSize * 0.5);
+    this.abyssPlane = abyss;
+    this.geometryGroup.add(abyss);
+
+    // Instanced floor tiles only on non-void cells
+    const nonVoid = [];
+    for (let x = 0; x < this.width; x++) {
+      for (let y = 0; y < this.height; y++) {
+        if (!this.cells[x][y].isVoid) nonVoid.push({ x, y });
+      }
+    }
+
+    const tileGeo = new THREE.BoxGeometry(this.tileSize * 0.98, 0.24, this.tileSize * 0.98);
+    const tileMat = new THREE.MeshStandardMaterial({
+      color: floorColors[theme] ?? floorColors.default,
+      roughness: 0.86,
+      metalness: 0.12
+    });
+    const inst = new THREE.InstancedMesh(tileGeo, tileMat, nonVoid.length);
+    inst.receiveShadow = true;
+
+    const dummy = new THREE.Object3D();
+    nonVoid.forEach((c, idx) => {
+      dummy.position.set((c.x + 0.5) * this.tileSize, -0.12, (c.y + 0.5) * this.tileSize);
+      dummy.updateMatrix();
+      inst.setMatrixAt(idx, dummy.matrix);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    this.floorInstanced = inst;
+    this.geometryGroup.add(inst);
+  }
+
+  spawnOrreryProp(worldX, worldZ) {
+    const group = new THREE.Group();
+    group.position.set(worldX, 0.2, worldZ);
+
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xd4a34f,
+      metalness: 0.85,
+      roughness: 0.24
+    });
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.3
+    });
+
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 1), coreMat);
+    core.position.y = 2.4;
+    group.add(core);
+
+    const ring1 = new THREE.Mesh(new THREE.TorusGeometry(1.35, 0.08, 12, 48), brassMat);
+    ring1.position.y = 2.4;
+    group.add(ring1);
+
+    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(1.85, 0.07, 12, 48), brassMat);
+    ring2.position.y = 2.4;
+    ring2.rotation.x = Math.PI / 3;
+    group.add(ring2);
+
+    this.geometryGroup.add(group);
+    this.animatedProps.push({
+      update: (t) => {
+        core.rotation.y = t * 0.9;
+        ring1.rotation.y = t * 0.6;
+        ring1.rotation.x = Math.sin(t * 0.5) * 0.4;
+        ring2.rotation.z = -t * 0.45;
+      }
+    });
+  }
+
+  spawnRelicAltarProp(worldX, worldZ, yOffset = ELEVATION_HEIGHT) {
+    const group = new THREE.Group();
+    group.position.set(worldX, yOffset, worldZ);
+
+    const stoneMat = new THREE.MeshStandardMaterial({ color: 0x3b334d, roughness: 0.75 });
+    const runeMat = new THREE.MeshStandardMaterial({
+      color: 0xd946ef,
+      emissive: 0xa21caf,
+      emissiveIntensity: 1.4
+    });
+
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.35, 0.45, 8), stoneMat);
+    base.position.y = 0.22;
+    group.add(base);
+
+    const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.48, 0), runeMat);
+    crystal.position.y = 1.35;
+    group.add(crystal);
+
+    this.geometryGroup.add(group);
+    this.animatedProps.push({
+      update: (t) => {
+        crystal.rotation.y = t * 0.85;
+        crystal.position.y = 1.35 + Math.sin(t * 2.2) * 0.14;
+      }
+    });
   }
 
   _spawnPlatformMesh(x, y, elevation) {
