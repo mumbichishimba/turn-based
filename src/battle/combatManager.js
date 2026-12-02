@@ -171,7 +171,7 @@ export class CombatManager {
     this.state = CombatState.EXECUTING_ACTION;
 
     if (action.type === 'move') {
-      await this._executeMove(unit, action.path, false, false);
+      await this._executeMove(unit, action.path, false, false, action.apCost ?? 1);
     } else if (action.type === 'basic_attack') {
       unit.spendAp(1, 8);
       await this._resolveAttack(unit, action.targetUnit, { damageMult: 1.0 });
@@ -199,9 +199,9 @@ export class CombatManager {
     }
   }
 
-  async _executeMove(unit, path, ignoresOverwatch = false, freeMove = false) {
+  async _executeMove(unit, path, ignoresOverwatch = false, freeMove = false, apCost = 1) {
     unit.clearSuppressionLink();
-    if (!freeMove) unit.spendAp(1, 5);
+    if (!freeMove) unit.spendAp(apCost, apCost * 5);
     this.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null);
 
     for (let i = 1; i < path.length; i++) {

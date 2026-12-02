@@ -147,8 +147,16 @@ const moveTileMat = new THREE.MeshBasicMaterial({
 });
 const moveEdgeMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.75 });
 
+const sprintTileMat = new THREE.MeshBasicMaterial({
+  color: 0xf59e0b, transparent: true, opacity: 0.2, side: THREE.DoubleSide, depthWrite: false
+});
+const sprintEdgeMat = new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.72 });
+
 const pathTileMat = new THREE.MeshBasicMaterial({
   color: 0x7dd3fc, transparent: true, opacity: 0.48, side: THREE.DoubleSide, depthWrite: false
+});
+const sprintPathTileMat = new THREE.MeshBasicMaterial({
+  color: 0xfcd34d, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false
 });
 
 const attackTileMat = new THREE.MeshBasicMaterial({
@@ -239,10 +247,21 @@ function refreshSpatialOverlays() {
   }
 
   if (inputMode === 'move' && unit.ap >= 1) {
-    const cells = grid.getReachableCells(unit.gridPos, unit.getEffectiveMoveRange());
+    const moveRange = unit.getEffectiveMoveRange();
+    const maxRange = unit.ap >= 2 ? moveRange * 2 : moveRange;
+    const cells = grid.getReachableCells(unit.gridPos, maxRange);
     for (const c of cells) {
-      cachedReachable.set(`${c.x},${c.y}`, c);
-      addTileOverlay(overlayGroup, c.x, c.y, moveTileMat, moveEdgeMat, 0.03);
+      const isSprint = c.dist > moveRange;
+      const apCost = isSprint ? 2 : 1;
+      cachedReachable.set(`${c.x},${c.y}`, { ...c, apCost });
+      addTileOverlay(
+        overlayGroup,
+        c.x,
+        c.y,
+        isSprint ? sprintTileMat : moveTileMat,
+        isSprint ? sprintEdgeMat : moveEdgeMat,
+        0.03
+      );
       const cov = grid.getBestAdjacentCover(c.x, c.y);
       if (cov !== CoverType.NONE) {
         addShieldSprite(overlayGroup, c.x, c.y, cov);
@@ -314,13 +333,19 @@ function refreshHoverPreview() {
   const key = `${hoveredCell.x},${hoveredCell.y}`;
 
   if (inputMode === 'move' && cachedReachable.has(key)) {
-    const path = grid.getMovePath(unit.gridPos, hoveredCell, unit.getEffectiveMoveRange());
+    const targetInfo = cachedReachable.get(key);
+    const isSprint = targetInfo.apCost === 2;
+    const maxRange = unit.getEffectiveMoveRange() * (isSprint ? 2 : 1);
+    const path = grid.getMovePath(unit.gridPos, hoveredCell, maxRange);
     for (let i = 1; i < path.length; i++) {
-      addTileOverlay(hoverGroup, path[i].x, path[i].y, pathTileMat, null, 0.045);
+      addTileOverlay(hoverGroup, path[i].x, path[i].y, isSprint ? sprintPathTileMat : pathTileMat, null, 0.045);
     }
     const cov = grid.getBestAdjacentCover(hoveredCell.x, hoveredCell.y);
-    if (cov !== CoverType.NONE) {
-      showHoverTip(cov === CoverType.FULL ? 'Full Cover (+40% Def)' : 'Half Cover (+20% Def)');
+    const covText = cov === CoverType.FULL ? ' · Full Cover (+40% Def)' : cov === CoverType.HALF ? ' · Half Cover (+20% Def)' : '';
+    if (isSprint) {
+      showHoverTip(`SPRINT (2 AP · Ends Turn)${covText}`);
+    } else if (covText) {
+      showHoverTip(`Move (1 AP)${covText}`);
     }
     return;
   }
@@ -454,12 +479,15 @@ canvas.addEventListener('pointerup', async (e) => {
   const key = `${cell.x},${cell.y}`;
 
   if (inputMode === 'move' && cachedReachable.has(key)) {
-    const path = grid.getMovePath(unit.gridPos, cell, unit.getEffectiveMoveRange());
+    const targetInfo = cachedReachable.get(key);
+    const apCost = targetInfo.apCost ?? 1;
+    const maxRange = unit.getEffectiveMoveRange() * apCost;
+    const path = grid.getMovePath(unit.gridPos, cell, maxRange);
     if (path.length > 1) {
       clearGroup(overlayGroup);
       clearGroup(hoverGroup);
       hoverTipEl.hidden = true;
-      await combatManager.executeAction(unit, { type: 'move', path });
+      await combatManager.executeAction(unit, { type: 'move', path, apCost });
     }
     return;
   }
@@ -635,11 +663,12 @@ function renderActionBar(unit, state) {
   const cd2 = unit.cooldowns.get(s2.id) ?? 0;
   const pinned = unit.hasStatus(StatusType.PINNED);
 
+  const moveRng = unit.getEffectiveMoveRange();
   actionBarEl.innerHTML = `
     <button class="action-btn ${inputMode === 'move' ? 'is-active' : ''}" data-act="move" ${unit.ap < 1 ? 'disabled' : ''}>
       <span class="action-key">[1] MOVE</span>
-      <span class="action-label">Move</span>
-      <span class="action-meta">1 AP · ${unit.getEffectiveMoveRange()} tiles</span>
+      <span class="action-label">${unit.ap >= 2 ? 'Move / Sprint' : 'Move'}</span>
+      <span class="action-meta">${unit.ap >= 2 ? `1 AP: ${moveRng} · 2 AP: ${moveRng * 2}` : `1 AP · ${moveRng} tiles`}</span>
     </button>
     <button class="action-btn ${inputMode === 'attack' ? 'is-active' : ''}" data-act="attack" ${unit.ap < 1 ? 'disabled' : ''}>
       <span class="action-key">[2] ATTACK</span>

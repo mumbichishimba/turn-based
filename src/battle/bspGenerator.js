@@ -85,15 +85,17 @@ export class BSPGenerator {
     this._carveCorridor(grid, { cx: Math.floor(width / 2), cy: 3 }, rooms[0]);
 
     // 3. Populate interior cover: 30% Full / 40% Half / 30% Open
+    //    Never place cover adjacent to a WALL so room entrances and corridors stay wide open.
     const spawnSet = new Set([...playerSpawns, ...enemySpawns].map((p) => `${p.x},${p.y}`));
     for (let x = 2; x < width - 2; x++) {
       for (let y = 4; y < height - 4; y++) {
         if (grid.cells[x][y].cover !== CoverType.NONE) continue;
         if (spawnSet.has(`${x},${y}`)) continue;
+        if (this._hasAdjacentWall(grid, x, y)) continue;
         if (this._hasAdjacentCover(grid, x, y)) continue;
 
         const roll = Math.random();
-        if (roll < 0.24) {
+        if (roll < 0.25) {
           const coverRoll = Math.random();
           const type = coverRoll < 0.43 ? CoverType.FULL : CoverType.HALF;
           grid.setCover(x, y, type, false);
@@ -116,20 +118,27 @@ export class BSPGenerator {
 
   static _carveCorridor(grid, a, b) {
     let x = a.cx, y = a.cy;
-    while (x !== b.cx) {
-      grid.setCover(x, y, CoverType.NONE, false);
-      if (grid.inBounds(x, y + 1) && y + 1 < grid.height - 1) {
-        grid.setCover(x, y + 1, CoverType.NONE, false);
+    const carveBrush = (cx, cy) => {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const nx = cx + dx;
+          const ny = cy + dy;
+          if (nx > 0 && nx < grid.width - 1 && ny > 0 && ny < grid.height - 1) {
+            grid.setCover(nx, ny, CoverType.NONE, false);
+          }
+        }
       }
+    };
+
+    while (x !== b.cx) {
+      carveBrush(x, y);
       x += Math.sign(b.cx - x);
     }
     while (y !== b.cy) {
-      grid.setCover(x, y, CoverType.NONE, false);
-      if (grid.inBounds(x + 1, y) && x + 1 < grid.width - 1) {
-        grid.setCover(x + 1, y, CoverType.NONE, false);
-      }
+      carveBrush(x, y);
       y += Math.sign(b.cy - y);
     }
+    carveBrush(x, y);
   }
 
   static _carveSpawnZone(grid, startX, startY, count) {
@@ -151,6 +160,16 @@ export class BSPGenerator {
       spawns.push({ x: sx, y: sy });
     }
     return spawns;
+  }
+
+  static _hasAdjacentWall(grid, x, y) {
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        if (grid.cells[x + dx]?.[y + dy]?.cover === CoverType.WALL) return true;
+      }
+    }
+    return false;
   }
 
   static _hasAdjacentCover(grid, x, y) {
