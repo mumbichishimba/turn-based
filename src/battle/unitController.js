@@ -27,7 +27,8 @@ export class UnitController {
     this.hasZeroApAvailable = false;
 
     // Tactical state
-    this.gridPos = { ...startCell };
+    this.gridPos = { x: startCell.x, y: startCell.y };
+    this.surfaceId = startCell.surfaceId || 'surface_0';
     this.isOverwatching = false;
     this.suppressingTarget = null;
     this.statuses = [];
@@ -35,9 +36,9 @@ export class UnitController {
 
     // Three.js Greybox Capsule + Faction Base Ring
     this.mesh = this._createCapsuleMesh(blueprint.color, blueprint.faction);
-    this.mesh.position.copy(grid.gridToWorld(startCell.x, startCell.y, 0.9));
+    this.mesh.position.copy(grid.gridToWorld(startCell.x, startCell.y, 0.9, this.surfaceId));
     this.scene.add(this.mesh);
-    this.grid.setOccupant(startCell.x, startCell.y, this);
+    this.grid.setOccupant(startCell.x, startCell.y, this, this.surfaceId);
   }
 
   isDead() {
@@ -219,7 +220,9 @@ export class UnitController {
   // --- Async Three.js Movement Tween (Tab-Safe) ---
   tweenToCell(cell, durationMs = 150) {
     const start = this.mesh.position.clone();
-    const end = this.grid.gridToWorld(cell.x, cell.y, 0.9);
+    const surfId = cell.surfaceId || this.surfaceId;
+    this.surfaceId = surfId;
+    const end = this.grid.gridToWorld(cell.x, cell.y, 0.9, surfId);
     return tweenPromise(durationMs, (t) => {
       this.mesh.position.lerpVectors(start, end, t);
     });

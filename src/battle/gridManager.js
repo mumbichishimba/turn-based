@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { disposeGroup, sharedAssets } from '../scene/assetCache.js';
+import { SurfaceRegistry, surfaceCellKey } from '../dungeon/navigation/surfaceRegistry.js';
 
 export const CoverType = Object.freeze({
   NONE: 0,
@@ -68,6 +69,7 @@ export class GridManager {
     this.coverInstanced = { half: null, full: null, wall: null };
     this.abyssPlane = null;
     this.animatedProps = [];
+    this.surfaceRegistry = new SurfaceRegistry(tileSize);
 
     this.initialize(width, height);
   }
@@ -87,12 +89,28 @@ export class GridManager {
     this._clearGroup(this.geometryGroup);
     this._clearGroup(this.vfxGroup);
 
+    if (!this.surfaceRegistry) this.surfaceRegistry = new SurfaceRegistry(this.tileSize);
+    this.surfaceRegistry.clear();
+    this.surfaceRegistry.registerSurface({
+      id: 'surface_0',
+      roomId: -1,
+      elevation: 0,
+      worldY: 0,
+      bounds: { x: 0, y: 0, w: width, h: height },
+      surfaceType: 'floor'
+    });
+
     this.cells = Array.from({ length: width }, (_, x) =>
-      Array.from({ length: height }, (_, y) => ({
-        x, y, cover: CoverType.NONE, occupant: null, visual: null,
-        elevation: 0, isStair: false, stairDir: null, ladderTo: null,
-        isVoid: false, visibility: VisibilityState.UNSEEN, roomId: -1
-      }))
+      Array.from({ length: height }, (_, y) => {
+        const cell = {
+          x, y, cover: CoverType.NONE, occupant: null, visual: null,
+          elevation: 0, worldY: 0, surfaceId: 'surface_0',
+          isStair: false, stairDir: null, ladderTo: null,
+          isVoid: false, visibility: VisibilityState.UNSEEN, roomId: -1
+        };
+        this.surfaceRegistry.setSurfaceCell('surface_0', x, y, cell);
+        return cell;
+      })
     );
 
     this._buildFloorCollider();
@@ -106,21 +124,37 @@ export class GridManager {
     return this.inBounds(x, y) ? this.cells[x][y] : null;
   }
 
-  getElevation(x, y) {
+  getCell(x, y, surfaceId = null) {
+    if (surfaceId && surfaceId !== 'surface_0') {
+      return this.surfaceRegistry.getCell(x, y, surfaceId);
+    }
+    return this.getTile(x, y);
+  }
+
+  getElevation(x, y, surfaceId = null) {
+    if (surfaceId && surfaceId !== 'surface_0') {
+      return this.surfaceRegistry.getCell(x, y, surfaceId)?.elevation ?? 0;
+    }
     return this.inBounds(x, y) ? this.cells[x][y].elevation : 0;
   }
 
-  getElevationY(x, y) {
+  getElevationY(x, y, surfaceId = null) {
+    if (surfaceId && surfaceId !== 'surface_0') {
+      const cell = this.surfaceRegistry.getCell(x, y, surfaceId);
+      if (!cell) return 0;
+      if (cell.isStair) return cell.worldY + ELEVATION_HEIGHT * 0.5;
+      return cell.worldY;
+    }
     if (!this.inBounds(x, y)) return 0;
     const cell = this.cells[x][y];
     if (cell.isStair) return ELEVATION_HEIGHT * 0.5;
     return cell.elevation * ELEVATION_HEIGHT;
   }
 
-  gridToWorld(x, y, yOffset = 0) {
+  gridToWorld(x, y, yOffset = 0, surfaceId = null) {
     return new THREE.Vector3(
       (x + 0.5) * this.tileSize,
-      this.getElevationY(x, y) + yOffset,
+      this.getElevationY(x, y, surfaceId) + yOffset,
       (y + 0.5) * this.tileSize
     );
   }
@@ -132,9 +166,9 @@ export class GridManager {
     };
   }
 
-  isSolid(x, y) {
-    if (!this.inBounds(x, y)) return true;
-    const c = this.cells[x][y];
+  isSolid(x, y, surfaceId = null) {
+    const c = this.getCell(x, y, surfaceId);
+    if (!c) return true;
     return c.isVoid || c.cover !== CoverType.NONE || c.occupant !== null;
   }
 
@@ -161,13 +195,13 @@ export class GridManager {
     }
   }
 
-  setOccupant(x, y, unit) {
-    if (!this.inBounds(x, y)) return;
-    this.cells[x][y].occupant = unit;
+  setOccupant(x, y, unit, surfaceId = null) {
+    const c = this.getCell(x, y, surfaceId);
+    if (c) c.occupant = unit;
   }
 
-  getOccupant(x, y) {
-    return this.inBounds(x, y) ? this.cells[x][y].occupant : null;
+  getOccupant(x, y, surfaceId = null) {
+    return this.getCell(x, y, surfaceId)?.occupant ?? null;
   }
 
   setElevation(x, y, elevation = 1, spawnMesh = true) {
@@ -212,55 +246,75 @@ export class GridManager {
     return a.elevation === b.elevation;
   }
 
-  // --- A* Pathfinding (Elevation & No Diagonal Corner-Cutting) ---
+  // --- A* Pathfinding (Surface-Aware + Multi-Level Vertical Connectors) ---
   getMovePath(start, goal, maxSteps = Infinity) {
-    if (!this.inBounds(goal.x, goal.y) || this.isSolid(goal.x, goal.y)) return [];
-    if (start.x === goal.x && start.y === goal.y) return [];
+    const startSurf = start.surfaceId || 'surface_0';
+    const goalSurf = goal.surfaceId || startSurf;
+    if (this.isSolid(goal.x, goal.y, goalSurf)) return [];
+    if (start.x === goal.x && start.y === goal.y && startSurf === goalSurf) return [];
 
-    const key = (p) => `${p.x},${p.y}`;
-    const open = [{ ...start, g: 0, f: Math.abs(goal.x - start.x) + Math.abs(goal.y - start.y) }];
+    const key = (p) => surfaceCellKey(p.surfaceId, p.x, p.y);
+    const open = [{ x: start.x, y: start.y, surfaceId: startSurf, g: 0, f: Math.abs(goal.x - start.x) + Math.abs(goal.y - start.y) }];
     const cameFrom = new Map();
-    const gScore = new Map([[key(start), 0]]);
+    const gScore = new Map([[key(open[0]), 0]]);
 
     while (open.length > 0) {
       open.sort((a, b) => a.f - b.f);
       const curr = open.shift();
-      if (curr.x === goal.x && curr.y === goal.y) {
+      if (curr.x === goal.x && curr.y === goal.y && curr.surfaceId === goalSurf) {
         const path = [];
         let node = curr;
         while (node) {
-          path.unshift({ x: node.x, y: node.y });
+          path.unshift({ x: node.x, y: node.y, surfaceId: node.surfaceId });
           node = cameFrom.get(key(node));
         }
         return path.length - 1 <= maxSteps ? path : [];
       }
 
+      const neighbors = [];
       for (const dir of ALL_DIRS) {
         const nx = curr.x + dir.x;
         const ny = curr.y + dir.y;
-        if (!this.inBounds(nx, ny)) continue;
-        if (!this.canStep(curr.x, curr.y, nx, ny)) continue;
-        if (this.isSolid(nx, ny) && !(nx === goal.x && ny === goal.y)) continue;
+        const nCell = this.getCell(nx, ny, curr.surfaceId);
+        if (!nCell) continue;
+        if (curr.surfaceId === 'surface_0' && !this.canStep(curr.x, curr.y, nx, ny)) continue;
+        if (this.isSolid(nx, ny, curr.surfaceId) && !(nx === goal.x && ny === goal.y && curr.surfaceId === goalSurf)) continue;
 
-        // Prevent diagonal clipping past corners or cliffs
         if (dir.x !== 0 && dir.y !== 0) {
           if (
-            this.isSolid(curr.x + dir.x, curr.y) ||
-            this.isSolid(curr.x, curr.y + dir.y) ||
-            !this.canStep(curr.x, curr.y, curr.x + dir.x, curr.y) ||
-            !this.canStep(curr.x, curr.y, curr.x, curr.y + dir.y)
+            this.isSolid(curr.x + dir.x, curr.y, curr.surfaceId) ||
+            this.isSolid(curr.x, curr.y + dir.y, curr.surfaceId)
+          ) {
+            continue;
+          }
+          if (
+            curr.surfaceId === 'surface_0' &&
+            (!this.canStep(curr.x, curr.y, curr.x + dir.x, curr.y) ||
+              !this.canStep(curr.x, curr.y, curr.x, curr.y + dir.y))
           ) {
             continue;
           }
         }
+        neighbors.push({ x: nx, y: ny, surfaceId: curr.surfaceId, cost: 1 });
+      }
 
-        const tentativeG = curr.g + 1;
-        const nk = `${nx},${ny}`;
+      // Expand registered vertical connectors (stairs, ramps, bridges, one-way drops)
+      const conns = this.surfaceRegistry.getConnectorsFrom(curr.x, curr.y, curr.surfaceId);
+      for (const c of conns) {
+        const isGoalCell = c.toCell.x === goal.x && c.toCell.y === goal.y && c.toSurfaceId === goalSurf;
+        if (!this.isSolid(c.toCell.x, c.toCell.y, c.toSurfaceId) || isGoalCell) {
+          neighbors.push({ x: c.toCell.x, y: c.toCell.y, surfaceId: c.toSurfaceId, cost: c.cost ?? 1 });
+        }
+      }
+
+      for (const nb of neighbors) {
+        const tentativeG = curr.g + nb.cost;
+        const nk = surfaceCellKey(nb.surfaceId, nb.x, nb.y);
         if (tentativeG < (gScore.get(nk) ?? Infinity)) {
           cameFrom.set(nk, curr);
           gScore.set(nk, tentativeG);
-          const h = Math.abs(goal.x - nx) + Math.abs(goal.y - ny);
-          open.push({ x: nx, y: ny, g: tentativeG, f: tentativeG + h });
+          const h = Math.abs(goal.x - nb.x) + Math.abs(goal.y - nb.y);
+          open.push({ x: nb.x, y: nb.y, surfaceId: nb.surfaceId, g: tentativeG, f: tentativeG + h });
         }
       }
     }
@@ -268,27 +322,57 @@ export class GridManager {
   }
 
   getReachableCells(origin, moveRange) {
+    const startSurf = origin.surfaceId || 'surface_0';
     const reachable = [];
-    const visited = new Map([[`${origin.x},${origin.y}`, 0]]);
-    const queue = [origin];
+    const visited = new Map([[surfaceCellKey(startSurf, origin.x, origin.y), 0]]);
+    const queue = [{ x: origin.x, y: origin.y, surfaceId: startSurf }];
 
     while (queue.length > 0) {
       const curr = queue.shift();
-      const dist = visited.get(`${curr.x},${curr.y}`);
+      const dist = visited.get(surfaceCellKey(curr.surfaceId, curr.x, curr.y));
       if (dist >= moveRange) continue;
 
       for (const dir of CARDINAL_DIRS) {
         const nx = curr.x + dir.x;
         const ny = curr.y + dir.y;
-        const k = `${nx},${ny}`;
-        if (!this.inBounds(nx, ny) || visited.has(k) || this.isSolid(nx, ny)) continue;
-        if (!this.canStep(curr.x, curr.y, nx, ny)) continue;
+        const k = surfaceCellKey(curr.surfaceId, nx, ny);
+        if (visited.has(k) || this.isSolid(nx, ny, curr.surfaceId)) continue;
+        if (curr.surfaceId === 'surface_0' && !this.canStep(curr.x, curr.y, nx, ny)) continue;
         visited.set(k, dist + 1);
-        reachable.push({ x: nx, y: ny, dist: dist + 1 });
-        queue.push({ x: nx, y: ny });
+        reachable.push({ x: nx, y: ny, surfaceId: curr.surfaceId, dist: dist + 1 });
+        queue.push({ x: nx, y: ny, surfaceId: curr.surfaceId });
+      }
+
+      const conns = this.surfaceRegistry.getConnectorsFrom(curr.x, curr.y, curr.surfaceId);
+      for (const c of conns) {
+        const k = surfaceCellKey(c.toSurfaceId, c.toCell.x, c.toCell.y);
+        const nextDist = dist + (c.cost ?? 1);
+        if (nextDist > moveRange || visited.has(k) || this.isSolid(c.toCell.x, c.toCell.y, c.toSurfaceId)) continue;
+        visited.set(k, nextDist);
+        reachable.push({ x: c.toCell.x, y: c.toCell.y, surfaceId: c.toSurfaceId, dist: nextDist });
+        queue.push({ x: c.toCell.x, y: c.toCell.y, surfaceId: c.toSurfaceId });
       }
     }
     return reachable;
+  }
+
+  updateSurfaceFade(viewerWorldPos, viewerElevation, mode = 'auto') {
+    if (!viewerWorldPos) return;
+    const gx = Math.floor(viewerWorldPos.x / this.tileSize);
+    const gy = Math.floor(viewerWorldPos.z / this.tileSize);
+
+    for (const surface of this.surfaceRegistry.surfaces.values()) {
+      if (!surface.material) continue;
+      if (mode === 'auto' && surface.elevation > viewerElevation) {
+        const b = surface.bounds;
+        const under = gx >= b.x - 1 && gx <= b.x + b.w && gy >= b.y - 1 && gy <= b.y + b.h;
+        surface.material.transparent = under;
+        surface.material.opacity = under ? 0.22 : 1.0;
+      } else {
+        surface.material.transparent = false;
+        surface.material.opacity = 1.0;
+      }
+    }
   }
 
   findBestMeleeApproach(origin, targetPos, moveRange) {

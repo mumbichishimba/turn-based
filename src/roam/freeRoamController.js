@@ -83,7 +83,7 @@ export class FreeRoamController {
     this.targetReticle.visible = false;
     this.visualGroup.visible = true;
     if (this.leader) {
-      this.breadcrumbs = [this.leader.mesh.position.clone()];
+      this.breadcrumbs = [{ pos: this.leader.mesh.position.clone(), surfaceId: this.leader.surfaceId || 'surface_0' }];
     }
     this._syncLeaderHighlight();
   }
@@ -105,20 +105,26 @@ export class FreeRoamController {
     this.clickWaypoints = [];
     this.destMarker.visible = false;
     if (this.leader) {
-      this.breadcrumbs = [this.leader.mesh.position.clone()];
+      this.breadcrumbs = [{ pos: this.leader.mesh.position.clone(), surfaceId: this.leader.surfaceId || 'surface_0' }];
     }
     this._syncLeaderHighlight();
   }
 
   setClickDestination(targetCell) {
     if (!this.active || !this.leader) return;
-    const startCell = this.grid.worldToGrid(this.leader.mesh.position);
+    const startCell = {
+      ...this.grid.worldToGrid(this.leader.mesh.position),
+      surfaceId: this.leader.surfaceId || 'surface_0'
+    };
     const path = this.grid.getMovePath(startCell, targetCell);
     if (path.length > 1) {
-      this.clickWaypoints = path.slice(1).map((c) => this.grid.gridToWorld(c.x, c.y, 0.9));
+      this.clickWaypoints = path.slice(1).map((c) => ({
+        pos: this.grid.gridToWorld(c.x, c.y, 0.9, c.surfaceId),
+        surfaceId: c.surfaceId
+      }));
       const dest = this.clickWaypoints[this.clickWaypoints.length - 1];
-      const elevY = this.grid.getElevationY(targetCell.x, targetCell.y);
-      this.destMarker.position.set(dest.x, elevY + 0.06, dest.z);
+      const elevY = this.grid.getElevationY(targetCell.x, targetCell.y, dest.surfaceId);
+      this.destMarker.position.set(dest.pos.x, elevY + 0.06, dest.pos.z);
       this.destMarker.visible = true;
     }
   }
@@ -278,11 +284,14 @@ export class FreeRoamController {
   }
 
   _followClickWaypoints(dt, speedMult = 1.0) {
-    const target = this.clickWaypoints[0];
+    const wp = this.clickWaypoints[0];
+    const target = wp.pos ?? wp;
     const pos = this.leader.mesh.position;
     const delta = new THREE.Vector3(target.x - pos.x, 0, target.z - pos.z);
     const dist = delta.length();
     const step = this.moveSpeed * speedMult * dt;
+
+    if (wp.surfaceId) this.leader.surfaceId = wp.surfaceId;
 
     if (dist <= step) {
       pos.x = target.x;
@@ -305,29 +314,44 @@ export class FreeRoamController {
   _isWalkableWorldPos(fromPos, toPos) {
     const fromCell = this.grid.worldToGrid(fromPos);
     const toCell = this.grid.worldToGrid(toPos);
-    if (!this.grid.inBounds(toCell.x, toCell.y)) return false;
-    const targetCell = this.grid.cells[toCell.x][toCell.y];
-    if (targetCell.isVoid || targetCell.cover !== 0) return false;
+    if (fromCell.x === toCell.x && fromCell.y === toCell.y) return true;
 
-    const fromElev = this.grid.getElevation(fromCell.x, fromCell.y);
-    const toElev = this.grid.getElevation(toCell.x, toCell.y);
-    if (fromElev !== toElev) {
-      return this.grid.canStep(fromCell.x, fromCell.y, toCell.x, toCell.y);
+    const curSurf = this.leader.surfaceId || 'surface_0';
+    const targetCell = this.grid.getCell(toCell.x, toCell.y, curSurf);
+    if (targetCell && !targetCell.isVoid && targetCell.cover === 0) {
+      if (curSurf === 'surface_0') {
+        const fromElev = this.grid.getElevation(fromCell.x, fromCell.y);
+        const toElev = this.grid.getElevation(toCell.x, toCell.y);
+        if (fromElev !== toElev) {
+          return this.grid.canStep(fromCell.x, fromCell.y, toCell.x, toCell.y);
+        }
+      }
+      return true;
     }
-    return true;
+
+    const conns = this.grid.surfaceRegistry.getConnectorsFrom(fromCell.x, fromCell.y, curSurf);
+    for (const c of conns) {
+      if (c.toCell.x === toCell.x && c.toCell.y === toCell.y && !this.grid.isSolid(toCell.x, toCell.y, c.toSurfaceId)) {
+        this.leader.surfaceId = c.toSurfaceId;
+        return true;
+      }
+    }
+    return false;
   }
 
   _syncElevationHeight(unit) {
     const c = this.grid.worldToGrid(unit.mesh.position);
-    if (!this.grid.inBounds(c.x, c.y)) return;
-    const targetY = this.grid.getElevationY(c.x, c.y) + 0.9;
+    const surfId = unit.surfaceId || 'surface_0';
+    const cell = this.grid.getCell(c.x, c.y, surfId);
+    if (!cell) return;
+    const targetY = this.grid.getElevationY(c.x, c.y, surfId) + 0.9;
     unit.mesh.position.y += (targetY - unit.mesh.position.y) * 0.25;
   }
 
   _recordBreadcrumb(pos) {
     const last = this.breadcrumbs[0];
-    if (!last || last.distanceTo(pos) >= 0.4) {
-      this.breadcrumbs.unshift(pos.clone());
+    if (!last || last.pos.distanceTo(pos) >= 0.4) {
+      this.breadcrumbs.unshift({ pos: pos.clone(), surfaceId: this.leader.surfaceId || 'surface_0' });
       if (this.breadcrumbs.length > 40) this.breadcrumbs.pop();
     }
   }
@@ -341,7 +365,7 @@ export class FreeRoamController {
       const crumbIdx = Math.min(this.breadcrumbs.length - 1, slot * 4);
       followers.push({
         mesh: this.units[i].mesh,
-        breadcrumbPos: this.breadcrumbs[crumbIdx] ?? null,
+        breadcrumb: this.breadcrumbs[crumbIdx] ?? null,
         speed: this.moveSpeed * speedMult * 1.05
       });
       slot++;
@@ -353,7 +377,8 @@ export class FreeRoamController {
       followers,
       this.formation,
       this.grid,
-      dt
+      dt,
+      this.leader.surfaceId || 'surface_0'
     );
   }
 }

@@ -6,6 +6,7 @@ import { StatusType } from '../data/statuses.js';
 import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
 import { generateDungeonFloor } from './dungeonGenerator.js';
+import { buildAncientFortress } from '../dungeon/ancientFortress.js';
 import { UnitController } from './unitController.js';
 import { resolveAttack } from './damageCalculator.js';
 import { TimeScale } from '../utils/rng.js';
@@ -77,7 +78,45 @@ export class CombatManager {
     const playerRoster = ['knight', 'ranger', 'stormcaller', 'lithomancer'];
     const playerUnits = [];
 
-    if (!this.missionOptions.singleArena) {
+    if (roomType === 'ancient_fortress') {
+      const fortress = buildAncientFortress(this.grid);
+      playerRoster.forEach((key, idx) => {
+        const sp = fortress.playerSpawns[idx];
+        const u = new UnitController(`p_${idx}`, UNIT_BLUEPRINTS[key], sp, this.grid, this.scene);
+        if (this.missionOptions.acceleratedAT) {
+          u.spd = Math.round(u.spd * 1.2);
+          u.at = Math.round(1000 / u.spd);
+        }
+        playerUnits.push(u);
+        this.units.push(u);
+      });
+
+      let enemyIdx = 0;
+      fortress.pods.forEach((podSpec) => {
+        const groupKeys =
+          podSpec.role === 'ANTECHAMBER'
+            ? ['striker_shell', 'aether_fusilier']
+            : ['striker_shell', 'aether_fusilier', 'archon_vessel'];
+        const podUnits = [];
+        groupKeys.forEach((key, kIdx) => {
+          const sp = podSpec.spawns[kIdx % podSpec.spawns.length];
+          const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], sp, this.grid, this.scene);
+          if (this.missionOptions.fortifiedEnemies) u.addShield(2);
+          this.units.push(u);
+          podUnits.push(u);
+          enemyIdx += 1;
+        });
+        this.pods.push({
+          id: podSpec.id,
+          roomId: podSpec.roomId,
+          role: podSpec.role,
+          waypoints: podSpec.waypoints,
+          enemies: podUnits,
+          activated: false,
+          shattered: false
+        });
+      });
+    } else if (!this.missionOptions.singleArena) {
       const floorTheme = roomType === 'dungeon_floor' ? 'mixed' : roomType;
       const floor = generateDungeonFloor(this.rng, 7, floorTheme);
       this.dungeonFloor = floor;
@@ -346,26 +385,28 @@ export class CombatManager {
   }
 
   async _snapUnitsToNearestFreeCells(unitList) {
-    for (let x = 0; x < this.grid.width; x++) {
-      for (let y = 0; y < this.grid.height; y++) {
-        this.grid.setOccupant(x, y, null);
+    for (const surf of this.grid.surfaceRegistry.surfaces.values()) {
+      for (const cell of surf.cells.values()) {
+        cell.occupant = null;
       }
     }
 
     const tweens = [];
     for (const u of unitList) {
       if (u.isDead()) continue;
+      const surfId = u.surfaceId || 'surface_0';
       const start = this.grid.worldToGrid(u.mesh.position);
-      const targetElev = this.grid.getElevation(start.x, start.y);
-      const cell = this._bfsNearestFreeCell(start, targetElev);
-      u.gridPos = { ...cell };
-      this.grid.setOccupant(cell.x, cell.y, u);
-      tweens.push(u.tweenToCell(cell, 200));
+      const targetElev = this.grid.getElevation(start.x, start.y, surfId);
+      const cell = this._bfsNearestFreeCell(start, targetElev, surfId);
+      u.gridPos = { x: cell.x, y: cell.y };
+      u.surfaceId = surfId;
+      this.grid.setOccupant(cell.x, cell.y, u, surfId);
+      tweens.push(u.tweenToCell({ x: cell.x, y: cell.y, surfaceId: surfId }, 200));
     }
     await Promise.all(tweens);
   }
 
-  _bfsNearestFreeCell(origin, targetElev) {
+  _bfsNearestFreeCell(origin, targetElev, surfaceId = 'surface_0') {
     const queue = [origin];
     const visited = new Set([`${origin.x},${origin.y}`]);
     const dirs = [
@@ -374,9 +415,8 @@ export class CombatManager {
     while (queue.length > 0) {
       const c = queue.shift();
       if (
-        this.grid.inBounds(c.x, c.y) &&
-        !this.grid.isSolid(c.x, c.y) &&
-        this.grid.getElevation(c.x, c.y) === targetElev
+        !this.grid.isSolid(c.x, c.y, surfaceId) &&
+        this.grid.getElevation(c.x, c.y, surfaceId) === targetElev
       ) {
         return c;
       }
@@ -384,7 +424,7 @@ export class CombatManager {
         const nx = c.x + d.x;
         const ny = c.y + d.y;
         const k = `${nx},${ny}`;
-        if (!this.grid.inBounds(nx, ny) || visited.has(k)) continue;
+        if (!this.grid.getCell(nx, ny, surfaceId) || visited.has(k)) continue;
         visited.add(k);
         queue.push({ x: nx, y: ny });
       }

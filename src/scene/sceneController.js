@@ -239,10 +239,11 @@ export class SceneController {
     const hits = this.raycaster.intersectObjects(this.grid.walkableMeshes, false);
     if (hits.length === 0) return null;
     const hit = hits[0];
+    const surfaceId = hit.object.userData?.surfaceId || 'surface_0';
     const cell = hit.object.userData?.gridCell ?? this.grid.worldToGrid(hit.point);
-    if (!this.grid.inBounds(cell.x, cell.y)) return null;
-    if (this.grid.cells[cell.x][cell.y].isVoid) return null;
-    return cell;
+    const navCell = this.grid.getCell(cell.x, cell.y, surfaceId);
+    if (!navCell || navCell.isVoid) return null;
+    return { x: cell.x, y: cell.y, surfaceId };
   }
 
   snapRotate(dir) {
@@ -326,7 +327,7 @@ export class SceneController {
     if (inputMode === 'move' && unit.ap >= 1) {
       const moveRange = unit.getEffectiveMoveRange();
       const maxRange = unit.ap >= 2 ? moveRange * 2 : moveRange;
-      const cells = this.grid.getReachableCells(unit.gridPos, maxRange);
+      const cells = this.grid.getReachableCells({ ...unit.gridPos, surfaceId: unit.surfaceId }, maxRange);
       for (const c of cells) {
         const isSprint = c.dist > moveRange;
         const apCost = isSprint ? 2 : 1;
@@ -337,7 +338,8 @@ export class SceneController {
           c.y,
           isSprint ? this.mats.sprintTile : this.mats.moveTile,
           isSprint ? this.mats.sprintEdge : this.mats.moveEdge,
-          0.03
+          0.03,
+          c.surfaceId
         );
         const cov = this.grid.getBestAdjacentCover(c.x, c.y);
         if (cov !== CoverType.NONE) this._addShieldSprite(this.overlayGroup, c.x, c.y, cov);
@@ -529,11 +531,11 @@ export class SceneController {
     this.camera.lookAt(tx, ty, tz);
   }
 
-  _addTileOverlay(group, x, y, fillMat, edgeMat = null, yOffset = 0.03) {
-    const cell = this.grid.cells[x]?.[y];
+  _addTileOverlay(group, x, y, fillMat, edgeMat = null, yOffset = 0.03, surfaceId = null) {
+    const cell = this.grid.getCell(x, y, surfaceId);
     const tile = new THREE.Mesh(this.tilePlaneGeo, fillMat);
     tile.rotation.x = -Math.PI / 2;
-    tile.position.copy(this.grid.gridToWorld(x, y, yOffset));
+    tile.position.copy(this.grid.gridToWorld(x, y, yOffset, surfaceId));
 
     if (cell?.isStair && cell.stairDir) {
       const slope = Math.atan2(2.2, this.grid.tileSize);

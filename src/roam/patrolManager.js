@@ -28,8 +28,8 @@ function isOnLedgeEdge(cell, grid) {
 export function canEnemySeePlayer(enemy, player, grid, patrolFacing) {
   const eCell = grid.worldToGrid(enemy.mesh.position);
   const pCell = grid.worldToGrid(player.mesh.position);
-  const eElev = grid.getElevation(eCell.x, eCell.y);
-  const pElev = grid.getElevation(pCell.x, pCell.y);
+  const eElev = grid.getElevation(eCell.x, eCell.y, enemy.surfaceId);
+  const pElev = grid.getElevation(pCell.x, pCell.y, player.surfaceId);
 
   const dx = pCell.x - eCell.x;
   const dy = pCell.y - eCell.y;
@@ -219,7 +219,8 @@ export class PatrolManager {
           podFollowers,
           getPodFormation(podFollowers.length + 1),
           this.grid,
-          dt
+          dt,
+          lead.surfaceId || 'surface_0'
         );
       }
 
@@ -251,7 +252,7 @@ export class PatrolManager {
     }
 
     const wp = pod.waypoints[pod.wpIndex];
-    const targetWorld = this.grid.gridToWorld(wp.x, wp.y, 0.9);
+    const targetWorld = this.grid.gridToWorld(wp.x, wp.y, 0.9, wp.surfaceId || lead.surfaceId);
     const delta = new THREE.Vector3(targetWorld.x - lead.mesh.position.x, 0, targetWorld.z - lead.mesh.position.z);
     const dist = delta.length();
     const speed = 1.2 * this.grid.tileSize;

@@ -375,6 +375,15 @@ function handleTileHover(cell, pointerPos) {
   }
 }
 
+const btnLayerView = document.getElementById('btn-layer-view');
+function toggleLayerView() {
+  sceneCtrl.layerViewMode = sceneCtrl.layerViewMode === 'auto' ? 'all' : 'auto';
+  if (btnLayerView) {
+    btnLayerView.textContent = sceneCtrl.layerViewMode === 'auto' ? 'Layer: Auto' : 'Layer: All';
+  }
+}
+btnLayerView?.addEventListener('click', toggleLayerView);
+
 window.addEventListener('keydown', (e) => {
   if (hud.isModalOpen()) {
     if (e.key === 'Escape') hud.closeModals();
@@ -390,6 +399,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (k === 'q') { sceneCtrl.snapRotate(-1); return; }
   if (k === 'e') { sceneCtrl.snapRotate(1); return; }
+  if (k === 'l') { toggleLayerView(); return; }
 
   if (gameMode === 'FREE_ROAM') {
     if (e.key >= '1' && e.key <= '4') {
@@ -476,6 +486,13 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
         combatManager.completeDungeonFloor();
       }
     }
+  }
+
+  const focusUnit = gameMode === 'FREE_ROAM' ? freeRoam.leader : combatManager.activeUnit;
+  if (focusUnit) {
+    const fc = sceneCtrl.grid.worldToGrid(focusUnit.mesh.position);
+    const fElev = sceneCtrl.grid.getElevation(fc.x, fc.y, focusUnit.surfaceId);
+    sceneCtrl.grid.updateSurfaceFade(focusUnit.mesh.position, fElev, sceneCtrl.layerViewMode || 'auto');
   }
 
   sceneCtrl.update(delta, elapsed);

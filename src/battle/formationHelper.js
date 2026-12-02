@@ -62,10 +62,18 @@ export function updateSmoothHeading(smoothForward, targetDir, dt, turnRate = 4.0
  * @param {object} grid - GridManager
  * @param {number} dt
  */
-export function updateFormationFollowers(leaderPos, smoothForward, followers, slots, grid, dt) {
+export function updateFormationFollowers(
+  leaderPos,
+  smoothForward,
+  followers,
+  slots,
+  grid,
+  dt,
+  leaderSurfaceId = 'surface_0'
+) {
   const tileSize = grid.tileSize ?? 2;
   const leaderCell = grid.worldToGrid(leaderPos);
-  const leaderElev = grid.getTile(leaderCell.x, leaderCell.y)?.elevation ?? 0;
+  const leaderElev = grid.getCell(leaderCell.x, leaderCell.y, leaderSurfaceId)?.elevation ?? 0;
 
   // Perpendicular right vector on XZ plane
   _right.set(-smoothForward.z, 0, smoothForward.x);
@@ -80,23 +88,29 @@ export function updateFormationFollowers(leaderPos, smoothForward, followers, sl
       .addScaledVector(_right, slot.r * tileSize)
       .addScaledVector(smoothForward, slot.f * tileSize);
 
-    // 2. Validate against GridManager (walkable + not void + same elevation as leader)
+    // 2. Validate against GridManager on leader's surface (walkable + not void + same elevation)
     const cell = grid.worldToGrid(_desired);
-    const tile = grid.getTile(cell.x, cell.y);
+    const tile = grid.getCell(cell.x, cell.y, leaderSurfaceId);
     const slotValid =
       tile &&
       !tile.isVoid &&
       tile.cover === CoverType.NONE &&
       tile.elevation === leaderElev;
 
-    // 3. Fallback to breadcrumb trail when squeezing past pillars or climbing stairs
-    if (!slotValid && unit.breadcrumbPos) {
-      _desired.copy(unit.breadcrumbPos);
+    // 3. Fallback to breadcrumb trail when squeezing past pillars, climbing stairs, or crossing bridges
+    let targetSurf = leaderSurfaceId;
+    if (!slotValid) {
+      const bPos = unit.breadcrumb?.pos ?? unit.breadcrumbPos;
+      const bSurf = unit.breadcrumb?.surfaceId ?? leaderSurfaceId;
+      if (bPos) {
+        _desired.copy(bPos);
+        targetSurf = bSurf;
+      }
     }
 
     // Match target ground height (unit meshes sit at +0.9 yOffset)
     const targetCell = grid.worldToGrid(_desired);
-    _desired.y = grid.gridToWorld(targetCell.x, targetCell.y, 0.9).y;
+    _desired.y = grid.gridToWorld(targetCell.x, targetCell.y, 0.9, targetSurf).y;
 
     // 4. Smoothly steer follower toward target (deadzone avoids micro-jitter)
     _delta.subVectors(_desired, unit.mesh.position);
