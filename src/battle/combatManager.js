@@ -376,11 +376,22 @@ export class CombatManager {
     const hasteOffset = this.dungeonState?.hasteNextCombat ? -15 : 0;
     if (this.dungeonState) this.dungeonState.hasteNextCombat = false;
 
-    players.forEach((u, idx) => {
-      const baseAT = Math.round(1000 / u.spd) + idx + hasteOffset;
-      const at = Math.max(0, opening === 'AMBUSH' ? baseAT + 15 : baseAT);
-      this.timeline.push({ kind: 'unit', at, ref: u });
-    });
+    if (opening === 'PREEMPTIVE') {
+      // Lead character goes very first, followed by the rest of the Radiant squad
+      const orderedPlayers = [
+        ...(striker && !striker.isDead() ? [striker] : []),
+        ...players.filter((u) => u !== striker)
+      ];
+      orderedPlayers.forEach((u, idx) => {
+        this.timeline.push({ kind: 'unit', at: idx, ref: u });
+      });
+    } else {
+      players.forEach((u, idx) => {
+        const baseAT = Math.round(1000 / u.spd) + idx + hasteOffset;
+        const at = Math.max(0, opening === 'AMBUSH' ? baseAT + 15 : baseAT);
+        this.timeline.push({ kind: 'unit', at, ref: u });
+      });
+    }
 
     if (opening === 'PREEMPTIVE' && struckEnemy && !struckEnemy.isDead()) {
       const dealt = struckEnemy.takeDamage(2, true);
@@ -398,19 +409,61 @@ export class CombatManager {
       const baseAT = Math.round(1000 / e.spd) + idx + shatterPenalty;
       const at =
         opening === 'PREEMPTIVE'
-          ? baseAT + 30
+          ? baseAT + 35
           : opening === 'AMBUSH'
           ? Math.max(0, baseAT - 15)
           : baseAT;
       this.timeline.push({ kind: 'unit', at, ref: e });
     });
 
-    if (opening === 'STANDARD') {
+    if (opening === 'PREEMPTIVE') {
+      await this._scatterSquadForCover(players, striker, podEnemies);
+    } else if (opening === 'STANDARD') {
       await this._triggerPodScampers([{ id: pod.id, enemies: podEnemies }]);
     }
 
     this._refreshVisibility();
     this.advanceATBar();
+  }
+
+  async _scatterSquadForCover(players, striker, enemies) {
+    const enemyAnchor = enemies[0]?.gridPos;
+    if (!enemyAnchor) return;
+
+    const tweens = [];
+    for (const u of players) {
+      if (u.isDead() || u === striker) continue;
+      const reachable = this.grid.getReachableCells({ ...u.gridPos, surfaceId: u.surfaceId }, u.getEffectiveMoveRange());
+      let bestCell = null;
+      let bestScore = 0;
+
+      for (const c of reachable) {
+        if (this.grid.isSolid(c.x, c.y, c.surfaceId)) continue;
+        const directional = this.grid.getCoverAgainst(c, enemyAnchor);
+        const adjacent = this.grid.getBestAdjacentCover(c.x, c.y);
+        const coverScore = directional * 10 + adjacent * 3;
+        if (coverScore <= 0) continue;
+        const score = coverScore - c.dist * 0.4;
+        if (score > bestScore) {
+          bestScore = score;
+          bestCell = c;
+        }
+      }
+
+      if (bestCell) {
+        this.grid.setOccupant(u.gridPos.x, u.gridPos.y, null, u.surfaceId);
+        u.gridPos = { x: bestCell.x, y: bestCell.y };
+        u.surfaceId = bestCell.surfaceId || u.surfaceId;
+        this.grid.setOccupant(bestCell.x, bestCell.y, u, u.surfaceId);
+        this._emitFloat(u.mesh.position.clone(), 'COVER!', 'shield');
+        tweens.push(u.tweenToCell(bestCell, 260));
+      }
+    }
+
+    if (tweens.length > 0) {
+      this._log('Preemptive advantage! Squad scatters for cover.', 'player');
+      await Promise.all(tweens);
+    }
   }
 
   async _snapUnitsToNearestFreeCells(unitList) {
