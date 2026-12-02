@@ -22,7 +22,8 @@ const COMBAT_ARCHETYPES_LOW = [
   'open_atrium',
   'partial_walkway',
   'multi_tier_cliff',
-  'mechanism_bridge'
+  'mechanism_bridge',
+  'sanctum_gatehouse'
 ];
 
 const COMBAT_ARCHETYPES_HIGH = [
@@ -30,15 +31,16 @@ const COMBAT_ARCHETYPES_HIGH = [
   'chasm_causeway',
   'conduit_vault',
   'barricade_crossroad',
-  'sunken_orrery'
+  'sunken_orrery',
+  'sanctum_gatehouse'
 ];
 
 const THEME_WEIGHTS = {
   mixed: null,
-  bsp_arena: ['pillared_hall', 'barricade_crossroad', 'overwatch_gallery', 'open_atrium'],
+  bsp_arena: ['pillared_hall', 'barricade_crossroad', 'overwatch_gallery', 'open_atrium', 'sanctum_gatehouse'],
   cliffside_bridge: ['cliffside_bridge', 'chasm_causeway', 'multi_tier_cliff', 'partial_walkway'],
   sunken_orrery: ['sunken_orrery', 'conduit_vault', 'chasm_causeway', 'open_atrium'],
-  relic_sanctum: ['pillared_hall', 'conduit_vault', 'open_atrium', 'mechanism_bridge']
+  relic_sanctum: ['pillared_hall', 'conduit_vault', 'open_atrium', 'mechanism_bridge', 'sanctum_gatehouse']
 };
 
 const BONUS_TYPES = ['aether_reliquary', 'chrono_spire', 'forge_cache'];
@@ -152,8 +154,9 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
         slot.prop = 'orrery';
       } else if (arch === 'cliffside_bridge' || arch === 'chasm_causeway') {
         slot.biome = 'cliffside';
-      } else if (arch === 'conduit_vault') {
+      } else if (arch === 'conduit_vault' || arch === 'sanctum_gatehouse') {
         slot.biome = 'sanctum';
+        if (arch === 'sanctum_gatehouse') slot.prop = 'gatehouse';
       }
       stampCombatArchetype(tiles, slot, arch, rng);
     }
@@ -554,6 +557,20 @@ function stampCombatArchetype(tiles, slot, arch, rng) {
     };
     setCoverSafe(tiles, slot, cx + 2, cy - 1, CoverType.HALF);
     setCoverSafe(tiles, slot, cx + 2, cy + 1, CoverType.HALF);
+  } else if (arch === 'sanctum_gatehouse') {
+    const braziers = [
+      [x + 2, y + 2],
+      [x + w - 3, y + 2],
+      [x + 2, y + h - 3],
+      [x + w - 3, y + h - 3]
+    ];
+    for (const [bx, by] of braziers) {
+      if (setCoverSafe(tiles, slot, bx, by, CoverType.HALF)) {
+        tiles[by][bx].isBrazier = true;
+      }
+    }
+    setCoverSafe(tiles, slot, cx - 2, y + 2, CoverType.FULL);
+    setCoverSafe(tiles, slot, cx + 2, y + 2, CoverType.FULL);
   } else {
     // barricade_crossroad
     setCoverSafe(tiles, slot, cx, cy, CoverType.FULL);

@@ -147,7 +147,7 @@ export class CombatManager {
       const roomBiomes = new Map(floor.rooms.map((r) => [r.id, r.biome]));
       this.grid.buildThemedFloor(gridTheme, roomBiomes);
 
-      // Signature 3D room props (Orrery Astrolabe & Relic Altar Crystals)
+      // Signature 3D room props (Orrery Astrolabe, Relic Altar Crystals, & Gatehouse Arch)
       for (const room of floor.rooms) {
         if (room.prop === 'orrery') {
           const wp = this.grid.gridToWorld(room.center.x, room.center.y, 0);
@@ -157,20 +157,34 @@ export class CombatManager {
           const ay = room.center.y - 2;
           const wp = this.grid.gridToWorld(ax, ay, 0);
           this.grid.spawnRelicAltarProp(wp.x, wp.z, wp.y);
+        } else if (room.prop === 'gatehouse') {
+          const wp = this.grid.gridToWorld(room.center.x, room.rect.y + 1, 1.3);
+          const arch = new THREE.Mesh(
+            new THREE.PlaneGeometry(3.2, 2.4),
+            new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45, side: THREE.DoubleSide })
+          );
+          arch.position.copy(wp);
+          this.grid.geometryGroup.add(arch);
         }
       }
 
-      // Volatile Aether Conduit crystals
+      // Volatile Aether Conduit crystals & Gatehouse Braziers
       const conduitGeo = new THREE.CylinderGeometry(0.22, 0.32, 1.35, 8);
       const conduitMat = new THREE.MeshStandardMaterial({
         color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.2, roughness: 0.3
       });
+      const flameGeo = new THREE.OctahedronGeometry(0.26, 0);
+      const flameMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
       for (let y = 0; y < floor.height; y++) {
         for (let x = 0; x < floor.width; x++) {
           if (floor.tiles[y][x].isConduit) {
             const cMesh = new THREE.Mesh(conduitGeo, conduitMat);
             cMesh.position.copy(this.grid.gridToWorld(x, y, 0.72));
             this.grid.geometryGroup.add(cMesh);
+          } else if (floor.tiles[y][x].isBrazier) {
+            const fMesh = new THREE.Mesh(flameGeo, flameMat);
+            fMesh.position.copy(this.grid.gridToWorld(x, y, 1.05));
+            this.grid.geometryGroup.add(fMesh);
           }
         }
       }
