@@ -167,6 +167,51 @@ export class VfxManager {
     });
   }
 
+  /**
+   * Animated 3D energy projectile that travels from startPos to endPos and resolves on impact.
+   */
+  spawnProjectile(startPos, endPos, colorHex = 0x38bdf8, speed = 46) {
+    const dist = startPos.distanceTo(endPos);
+    const duration = Math.max(0.12, Math.min(0.45, dist / speed));
+
+    const geo = new THREE.CylinderGeometry(0.07, 0.07, 0.85, 8);
+    geo.rotateX(Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+    const bolt = new THREE.Mesh(geo, mat);
+
+    const haloGeo = new THREE.SphereGeometry(0.16, 8, 8);
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85
+    });
+    const halo = new THREE.Mesh(haloGeo, haloMat);
+    bolt.add(halo);
+
+    bolt.position.copy(startPos);
+    bolt.lookAt(endPos);
+    this.group.add(bolt);
+
+    return new Promise((resolve) => {
+      this.effects.push({
+        age: 0,
+        duration,
+        update: (t) => {
+          bolt.position.lerpVectors(startPos, endPos, t);
+        },
+        cleanup: () => {
+          this.group.remove(bolt);
+          geo.dispose();
+          mat.dispose();
+          haloGeo.dispose();
+          haloMat.dispose();
+          this.spawnShockwave(new THREE.Vector3(endPos.x, 0, endPos.z), colorHex, 0.85, 0.24);
+          resolve();
+        }
+      });
+    });
+  }
+
   update(delta) {
     for (let i = this.effects.length - 1; i >= 0; i--) {
       const fx = this.effects[i];

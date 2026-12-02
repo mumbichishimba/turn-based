@@ -174,7 +174,7 @@ export class CombatManager {
       await this._executeMove(unit, action.path, false, false);
     } else if (action.type === 'basic_attack') {
       unit.spendAp(1, 8);
-      this._resolveAttack(unit, action.targetUnit, { damageMult: 1.0 });
+      await this._resolveAttack(unit, action.targetUnit, { damageMult: 1.0 });
     } else if (action.type === 'overwatch') {
       if (!unit.hasStatus(StatusType.PINNED)) {
         unit.isOverwatching = true;
@@ -214,7 +214,7 @@ export class CombatManager {
         if (watcher) {
           watcher.isOverwatching = false;
           this._log(`${watcher.data.name} triggers reaction shot on ${unit.data.name}!`, 'system');
-          this._resolveAttack(watcher, unit, { damageMult: 1.0, aimPenalty: 10 });
+          await this._resolveAttack(watcher, unit, { damageMult: 1.0, aimPenalty: 10 });
           if (unit.isDead()) return;
         }
       }
@@ -236,7 +236,7 @@ export class CombatManager {
           if (path.length > 1) await this._executeMove(unit, path, true, true);
         }
         if (targetUnit && !unit.isDead()) {
-          this._resolveAttack(unit, targetUnit, skill);
+          await this._resolveAttack(unit, targetUnit, skill);
         }
         break;
 
@@ -250,7 +250,7 @@ export class CombatManager {
             for (let dy = -skill.aoeRadius; dy <= skill.aoeRadius; dy++) {
               const victim = this.grid.getOccupant(targetCell.x + dx, targetCell.y + dy);
               if (victim && victim.data.faction !== unit.data.faction) {
-                this._resolveAttack(unit, victim, skill);
+                await this._resolveAttack(unit, victim, { ...skill, skipProjectile: true });
                 if (!victim.isDead()) {
                   const kb = this.grid.resolveKnockback(victim.gridPos, { x: dx || 1, y: dy });
                   if (kb.moved) { victim.gridPos = kb.newCell; await victim.tweenToCell(kb.newCell, 120); }
@@ -260,7 +260,7 @@ export class CombatManager {
           }
         } else if (targetUnit) {
           // Shield Bash
-          this._resolveAttack(unit, targetUnit, skill);
+          await this._resolveAttack(unit, targetUnit, skill);
           if (!targetUnit.isDead()) {
             const dir = { x: targetUnit.gridPos.x - unit.gridPos.x, y: targetUnit.gridPos.y - unit.gridPos.y };
             const kb = this.grid.resolveKnockback(targetUnit.gridPos, dir);
@@ -280,7 +280,7 @@ export class CombatManager {
           if (this.vfx) {
             this.vfx.spawnBolt(unit.mesh.position.clone(), targetUnit.mesh.position.clone(), 0x38bdf8, true, 0.35);
           }
-          this._resolveAttack(unit, targetUnit, skill);
+          await this._resolveAttack(unit, targetUnit, { ...skill, skipProjectile: true });
           const secondary = this.units.find(
             (u) => !u.isDead() && u !== targetUnit && u.data.faction !== unit.data.faction &&
             Math.abs(u.gridPos.x - targetUnit.gridPos.x) + Math.abs(u.gridPos.y - targetUnit.gridPos.y) <= skill.chainRadius
@@ -290,7 +290,7 @@ export class CombatManager {
               this.vfx.spawnBolt(targetUnit.mesh.position.clone(), secondary.mesh.position.clone(), 0x7dd3fc, true, 0.35);
             }
             this._log(`Arc Bolt chains to ${secondary.data.name}!`, 'player');
-            this._resolveAttack(unit, secondary, skill);
+            await this._resolveAttack(unit, secondary, { ...skill, skipProjectile: true });
           }
         }
         break;
@@ -306,6 +306,9 @@ export class CombatManager {
         if (targetUnit) {
           targetUnit.heal(skill.flatAmount);
           targetUnit.addStatus(skill.applyStatus, skill.statusDuration, skill.statusMagnitude, unit);
+          if (this.vfx) {
+            this.vfx.spawnShockwave(this.grid.gridToWorld(targetUnit.gridPos.x, targetUnit.gridPos.y, 0), 0x10b981, 1.4, 0.4);
+          }
           this._log(`${targetUnit.data.name} heals +${skill.flatAmount} HP & gains +2 Armor.`, 'player');
         }
         break;
@@ -313,6 +316,9 @@ export class CombatManager {
       case EffectType.SHIELD:
         if (targetUnit) {
           targetUnit.addShield(skill.flatAmount);
+          if (this.vfx) {
+            this.vfx.spawnShockwave(this.grid.gridToWorld(targetUnit.gridPos.x, targetUnit.gridPos.y, 0), 0xd946ef, 1.4, 0.4);
+          }
           this._log(`${targetUnit.data.name} gains +${skill.flatAmount} Shield.`, 'enemy');
         }
         break;
@@ -323,17 +329,28 @@ export class CombatManager {
 
       case EffectType.SUPPRESS:
         if (targetUnit) {
+          if (this.vfx) {
+            await this.vfx.spawnProjectile(unit.mesh.position.clone(), targetUnit.mesh.position.clone(), 0xe879f9, 44);
+          }
           unit.suppressingTarget = targetUnit;
           targetUnit.addStatus(StatusType.SUPPRESSED, skill.statusDuration, 0, unit);
         }
         break;
 
       case EffectType.DEBUFF_ONLY:
-        if (targetUnit) targetUnit.addStatus(skill.applyStatus, skill.statusDuration, 0, unit);
+        if (targetUnit) {
+          if (this.vfx) {
+            await this.vfx.spawnProjectile(unit.mesh.position.clone(), targetUnit.mesh.position.clone(), 0xd946ef, 48);
+          }
+          targetUnit.addStatus(skill.applyStatus, skill.statusDuration, 0, unit);
+        }
         break;
 
       case EffectType.TELEGRAPH_RIFT: {
         const riftId = `rift_${++this._riftCounter}`;
+        if (this.vfx) {
+          await this.vfx.spawnProjectile(unit.mesh.position.clone(), this.grid.gridToWorld(targetCell.x, targetCell.y, 0.4), 0xd946ef, 44);
+        }
         this.grid.createTelegraphedRift(riftId, targetCell, skill.aoeRadius, skill.flatAmount, unit);
         this.timeline.push({ kind: 'rift', at: skill.riftDelayAT || 40, ref: riftId });
         this._log(`3×3 Telegraphed Rift placed! Detonates at AT +${skill.riftDelayAT || 40}.`, 'rift');
@@ -342,10 +359,15 @@ export class CombatManager {
     }
   }
 
-  _resolveAttack(attacker, defender, mod = {}) {
-    if (this.vfx && attacker !== defender) {
+  async _resolveAttack(attacker, defender, mod = {}) {
+    if (this.vfx && attacker !== defender && !mod.skipProjectile) {
       const boltColor = attacker.data.faction === Faction.RADIANT ? 0x38bdf8 : 0xe879f9;
-      this.vfx.spawnBolt(attacker.mesh.position.clone(), defender.mesh.position.clone(), boltColor, false, 0.22);
+      const dist = Math.abs(attacker.gridPos.x - defender.gridPos.x) + Math.abs(attacker.gridPos.y - defender.gridPos.y);
+      if (dist > 1) {
+        await this.vfx.spawnProjectile(attacker.mesh.position.clone(), defender.mesh.position.clone(), boltColor, 46);
+      } else {
+        this.vfx.spawnShockwave(this.grid.gridToWorld(defender.gridPos.x, defender.gridPos.y, 0), boltColor, 1.0, 0.25);
+      }
     }
     let cover = this.grid.getCoverAgainst(attacker.gridPos, defender.gridPos);
     if (mod.ignoresHalfCover && cover === CoverType.HALF) cover = CoverType.NONE;
