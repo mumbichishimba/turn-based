@@ -52,8 +52,8 @@ export function canEnemySeePlayer(enemy, player, grid, patrolFacing) {
     }
   }
 
-  if (distTiles > maxRange) return { visible: false, fillSeconds };
-  if (distTiles < 0.5) return { visible: true, fillSeconds };
+  if (dx * dx + dy * dy > maxRange * maxRange) return { visible: false, fillSeconds };
+  if (dx * dx + dy * dy < 0.25) return { visible: true, fillSeconds };
 
   const toPlayer = new THREE.Vector2(dx, dy).normalize();
   const facing = new THREE.Vector2(patrolFacing.x, patrolFacing.z);
@@ -72,6 +72,7 @@ export class PatrolManager {
     this.grid = grid;
     this.scene = scene;
     this.pods = [];
+    this._visionAccum = 0;
     this.visualGroup = new THREE.Group();
     this.scene.add(this.visualGroup);
   }
@@ -129,6 +130,11 @@ export class PatrolManager {
   update(dt, leader, leaderFacing, onEncounter) {
     if (!leader || leader.isDead()) return;
 
+    this._visionAccum += dt;
+    const runVisionTick = this._visionAccum >= 0.1;
+    const visionDt = runVisionTick ? this._visionAccum : 0;
+    if (runVisionTick) this._visionAccum = 0;
+
     for (const pod of this.pods) {
       const lead = pod.units.find((u) => !u.isDead());
       if (!lead) {
@@ -143,39 +149,35 @@ export class PatrolManager {
         continue;
       }
 
-      // Ensure pod units are visible during free roam
       for (const u of pod.units) {
         if (!u.isDead()) u.setVisibleInFoW(true);
       }
 
-      const vision = canEnemySeePlayer(lead, leader, this.grid, pod.patrolFacing);
-      if (vision.visible) {
-        pod.lastSeenPos = leader.mesh.position.clone();
-        pod.alertMeter = Math.min(1, pod.alertMeter + dt / vision.fillSeconds);
-        pod.state = pod.alertMeter >= 1 ? 'ALERT' : 'SUSPICIOUS';
-        // Turn toward player
-        const dir = new THREE.Vector3(
-          leader.mesh.position.x - lead.mesh.position.x,
-          0,
-          leader.mesh.position.z - lead.mesh.position.z
-        );
-        if (dir.lengthSq() > 0.01) pod.patrolFacing.copy(dir.normalize());
-      } else {
-        pod.alertMeter = Math.max(0, pod.alertMeter - dt * 0.5);
-        if (pod.alertMeter <= 0) pod.state = 'PATROL';
-        else if (pod.state === 'ALERT' && pod.lastSeenPos) {
-          // Keep chasing last seen pos until reached or decayed
+      if (runVisionTick) {
+        const vision = canEnemySeePlayer(lead, leader, this.grid, pod.patrolFacing);
+        pod._lastVisible = vision.visible;
+        if (vision.visible) {
+          pod.lastSeenPos = leader.mesh.position.clone();
+          pod.alertMeter = Math.min(1, pod.alertMeter + visionDt / vision.fillSeconds);
+          pod.state = pod.alertMeter >= 1 ? 'ALERT' : 'SUSPICIOUS';
+          const dir = new THREE.Vector3(
+            leader.mesh.position.x - lead.mesh.position.x,
+            0,
+            leader.mesh.position.z - lead.mesh.position.z
+          );
+          if (dir.lengthSq() > 0.01) pod.patrolFacing.copy(dir.normalize());
+        } else {
+          pod.alertMeter = Math.max(0, pod.alertMeter - visionDt * 0.5);
+          if (pod.alertMeter <= 0) pod.state = 'PATROL';
         }
       }
 
-      // Movement by state
       if (pod.state === 'PATROL') {
         this._stepPatrol(pod, lead, dt);
       } else if (pod.state === 'ALERT' && pod.lastSeenPos) {
         this._stepChase(pod, lead, dt);
       }
 
-      // Followers in pod trail behind lead
       for (let i = 1; i < pod.units.length; i++) {
         const u = pod.units[i];
         if (u.isDead()) continue;
@@ -189,17 +191,11 @@ export class PatrolManager {
 
       this._updateConeVisual(pod, lead);
 
-      // Check contact trigger (within 1.4 tiles)
-      const distToLeader = Math.hypot(
-        lead.mesh.position.x - leader.mesh.position.x,
-        lead.mesh.position.z - leader.mesh.position.z
-      );
-      if (distToLeader <= 1.4 * this.grid.tileSize && (pod.state === 'ALERT' || vision.visible)) {
-        const toLead = new THREE.Vector3(
-          lead.mesh.position.x - leader.mesh.position.x,
-          0,
-          lead.mesh.position.z - leader.mesh.position.z
-        ).normalize();
+      const dx = lead.mesh.position.x - leader.mesh.position.x;
+      const dz = lead.mesh.position.z - leader.mesh.position.z;
+      const triggerR = 1.4 * this.grid.tileSize;
+      if (dx * dx + dz * dz <= triggerR * triggerR && (pod.state === 'ALERT' || pod._lastVisible)) {
+        const toLead = new THREE.Vector3(dx, 0, dz).normalize();
         const isBehindLeader = toLead.dot(leaderFacing) < -0.2;
         onEncounter({
           pod,

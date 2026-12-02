@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { disposeGroup, sharedAssets } from '../scene/assetCache.js';
 
 export const CoverType = Object.freeze({
   NONE: 0,
@@ -24,6 +25,8 @@ export const VisibilityState = Object.freeze({
   VISIBLE: 2
 });
 
+const _dummy = new THREE.Object3D();
+
 export class GridManager {
   constructor(scene, width = 24, height = 24, tileSize = 2.0) {
     this.scene = scene;
@@ -44,6 +47,8 @@ export class GridManager {
     this.walkableMeshes = [];
     this.floorInstanced = null;
     this.fogInstanced = null;
+    this.platformInstanced = null;
+    this.coverInstanced = { half: null, full: null, wall: null };
     this.abyssPlane = null;
     this.animatedProps = [];
 
@@ -58,6 +63,8 @@ export class GridManager {
     this.walkableMeshes = [];
     this.floorInstanced = null;
     this.fogInstanced = null;
+    this.platformInstanced = null;
+    this.coverInstanced = { half: null, full: null, wall: null };
     this.abyssPlane = null;
     this.animatedProps = [];
     this._clearGroup(this.geometryGroup);
@@ -128,8 +135,8 @@ export class GridManager {
       cell.visual = null;
     }
     cell.cover = coverType;
-    if (spawnMesh && coverType !== CoverType.NONE) {
-      cell.visual = this._spawnCoverMesh(x, y, coverType);
+    if (spawnMesh && this.coverInstanced.half) {
+      this._rebuildCoverInstances();
     }
   }
 
@@ -148,8 +155,8 @@ export class GridManager {
     cell.elevation = elevation;
     cell.isStair = false;
     cell.stairDir = null;
-    if (spawnMesh && elevation > 0) {
-      this._spawnPlatformMesh(x, y, elevation);
+    if (spawnMesh && this.platformInstanced) {
+      this._rebuildPlatformInstances();
     }
   }
 
@@ -655,6 +662,106 @@ export class GridManager {
     this.fogInstanced = fogInst;
     this.geometryGroup.add(fogInst);
     this._updateFogOverlay();
+
+    // Instanced Platform & Cover Buckets (cuts 100+ draw calls down to 4!)
+    this._initInstancedBuckets();
+  }
+
+  _initInstancedBuckets() {
+    const maxCells = this.width * this.height;
+
+    const platGeo = new THREE.BoxGeometry(this.tileSize * 0.99, ELEVATION_HEIGHT, this.tileSize * 0.99);
+    const platMat = new THREE.MeshStandardMaterial({ color: 0x2d3342, roughness: 0.8, metalness: 0.18 });
+    const platInst = new THREE.InstancedMesh(platGeo, platMat, maxCells);
+    platInst.castShadow = true;
+    platInst.receiveShadow = true;
+    platInst.count = 0;
+    this.platformInstanced = platInst;
+    this.walkableMeshes.push(platInst);
+    this.geometryGroup.add(platInst);
+
+    const halfGeo = new THREE.BoxGeometry(this.tileSize * 0.88, 0.88, this.tileSize * 0.62);
+    const halfMat = new THREE.MeshStandardMaterial({ color: 0x8c8573, roughness: 0.78, metalness: 0.08 });
+    const halfInst = new THREE.InstancedMesh(halfGeo, halfMat, maxCells);
+    halfInst.castShadow = true;
+    halfInst.receiveShadow = true;
+    halfInst.count = 0;
+
+    const fullGeo = new THREE.BoxGeometry(this.tileSize * 0.76, 2.05, this.tileSize * 0.76);
+    const fullMat = new THREE.MeshStandardMaterial({ color: 0x5c5852, roughness: 0.72, metalness: 0.12 });
+    const fullInst = new THREE.InstancedMesh(fullGeo, fullMat, maxCells);
+    fullInst.castShadow = true;
+    fullInst.receiveShadow = true;
+    fullInst.count = 0;
+
+    const wallGeo = new THREE.BoxGeometry(this.tileSize * 0.96, 2.6, this.tileSize * 0.96);
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x333742, roughness: 0.82, metalness: 0.15 });
+    const wallInst = new THREE.InstancedMesh(wallGeo, wallMat, maxCells);
+    wallInst.castShadow = true;
+    wallInst.receiveShadow = true;
+    wallInst.count = 0;
+
+    this.coverInstanced = { half: halfInst, full: fullInst, wall: wallInst };
+    this.geometryGroup.add(halfInst, fullInst, wallInst);
+
+    this._rebuildPlatformInstances();
+    this._rebuildCoverInstances();
+  }
+
+  _rebuildPlatformInstances() {
+    if (!this.platformInstanced) return;
+    let count = 0;
+    for (let x = 0; x < this.width; x++) {
+      for (let y = 0; y < this.height; y++) {
+        if (this.cells[x][y].elevation > 0) {
+          _dummy.position.set((x + 0.5) * this.tileSize, ELEVATION_HEIGHT * 0.5, (y + 0.5) * this.tileSize);
+          _dummy.rotation.set(0, 0, 0);
+          _dummy.scale.set(1, 1, 1);
+          _dummy.updateMatrix();
+          this.platformInstanced.setMatrixAt(count++, _dummy.matrix);
+        }
+      }
+    }
+    this.platformInstanced.count = count;
+    this.platformInstanced.instanceMatrix.needsUpdate = true;
+    this.platformInstanced.computeBoundingSphere();
+  }
+
+  _rebuildCoverInstances() {
+    const { half, full, wall } = this.coverInstanced;
+    if (!half || !full || !wall) return;
+    let cHalf = 0, cFull = 0, cWall = 0;
+
+    for (let x = 0; x < this.width; x++) {
+      for (let y = 0; y < this.height; y++) {
+        const cell = this.cells[x][y];
+        if (cell.cover === CoverType.NONE || cell.visual) continue;
+        const elevY = this.getElevationY(x, y);
+        _dummy.rotation.set(0, 0, 0);
+        _dummy.scale.set(1, 1, 1);
+
+        if (cell.cover === CoverType.HALF) {
+          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.44, (y + 0.5) * this.tileSize);
+          _dummy.updateMatrix();
+          half.setMatrixAt(cHalf++, _dummy.matrix);
+        } else if (cell.cover === CoverType.FULL) {
+          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 1.025, (y + 0.5) * this.tileSize);
+          _dummy.updateMatrix();
+          full.setMatrixAt(cFull++, _dummy.matrix);
+        } else if (cell.cover === CoverType.WALL) {
+          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 1.3, (y + 0.5) * this.tileSize);
+          _dummy.updateMatrix();
+          wall.setMatrixAt(cWall++, _dummy.matrix);
+        }
+      }
+    }
+
+    half.count = cHalf;
+    full.count = cFull;
+    wall.count = cWall;
+    half.instanceMatrix.needsUpdate = true;
+    full.instanceMatrix.needsUpdate = true;
+    wall.instanceMatrix.needsUpdate = true;
   }
 
   _updateFogOverlay() {
@@ -938,6 +1045,6 @@ export class GridManager {
   }
 
   _clearGroup(group) {
-    while (group.children.length > 0) group.remove(group.children[0]);
+    disposeGroup(group, sharedAssets);
   }
 }

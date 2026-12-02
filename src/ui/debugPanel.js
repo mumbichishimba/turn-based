@@ -1,11 +1,13 @@
 import { Faction } from '../data/units.js';
+import { getPerfSnapshot } from '../scene/assetCache.js';
 
 export class DebugPanel {
-  constructor(combatManager, getRoomAndOptions, onRefresh, onJumpWave = null) {
+  constructor(combatManager, getRoomAndOptions, onRefresh, onJumpWave = null, renderer = null) {
     this.combatManager = combatManager;
     this.getRoomAndOptions = getRoomAndOptions;
     this.onRefresh = onRefresh;
     this.onJumpWave = onJumpWave;
+    this.renderer = renderer;
     this.el = document.getElementById('hud-debug-panel');
 
     this._render();
@@ -14,16 +16,30 @@ export class DebugPanel {
   toggle() {
     if (!this.el) return;
     this.el.hidden = !this.el.hidden;
+    if (!this.el.hidden) this.updatePerf();
   }
 
   show() {
-    if (this.el) this.el.hidden = false;
+    if (this.el) {
+      this.el.hidden = false;
+      this.updatePerf();
+    }
+  }
+
+  updatePerf() {
+    if (!this.renderer || !this.el || this.el.hidden) return;
+    const snap = getPerfSnapshot(this.renderer);
+    const perfEl = document.getElementById('dbg-perf');
+    if (perfEl) {
+      perfEl.textContent = `Calls: ${snap.drawCalls} · Geos: ${snap.geometries} · Tex: ${snap.textures}`;
+    }
   }
 
   _render() {
     if (!this.el) return;
     this.el.innerHTML = `
       <div class="debug-title">DEBUG [F9]</div>
+      <div id="dbg-perf" class="seed-badge">Calls: - · Geos: -</div>
       <button id="dbg-fow" class="top-btn" type="button">Toggle FoW</button>
       <div class="debug-row">
         <button data-wave="1" class="top-btn dbg-wave" type="button">W1</button>

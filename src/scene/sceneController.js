@@ -60,7 +60,7 @@ export class SceneController {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     // Isometric Perspective Camera (45° Y / -35.264° X default)
     this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 220);
@@ -84,7 +84,7 @@ export class SceneController {
     this.grid = new GridManager(this.scene, 24, 24, 2.0);
     this.vfx = new VfxManager(this.scene);
 
-    // Spatial overlays
+    // Spatial overlays (collapsed into 2 InstancedMeshes for < 50 draw calls)
     this.overlayGroup = new THREE.Group();
     this.hoverGroup = new THREE.Group();
     this.lockedGroup = new THREE.Group();
@@ -98,6 +98,8 @@ export class SceneController {
     this.raycaster = new THREE.Raycaster();
     this.pointerNDC = new THREE.Vector2();
     this.lastPointerClient = { x: 0, y: 0 };
+    this.pointerDirty = false;
+    this.raycastLocked = false;
     this.hoveredCell = null;
     this.keysPressed = new Set();
     this.panKeysEnabled = true;
@@ -121,10 +123,10 @@ export class SceneController {
     const dirLight = new THREE.DirectionalLight(0xfff7ed, 1.85);
     dirLight.position.set(42, 54, 30);
     dirLight.castShadow = true;
-    dirLight.shadow.mapSize.set(2048, 2048);
-    dirLight.shadow.camera.near = 5;
-    dirLight.shadow.camera.far = 140;
-    const dShadow = 34;
+    dirLight.shadow.mapSize.set(1024, 1024);
+    dirLight.shadow.camera.near = 1;
+    dirLight.shadow.camera.far = 85;
+    const dShadow = 30;
     dirLight.shadow.camera.left = -dShadow;
     dirLight.shadow.camera.right = dShadow;
     dirLight.shadow.camera.top = dShadow;
@@ -188,16 +190,7 @@ export class SceneController {
       }
 
       this._updatePointerNDC(e);
-      const cell = this.raycastFloor();
-      if (!cell && this.hoveredCell) {
-        this.hoveredCell = null;
-        if (this.onTileHover) this.onTileHover(null, this.lastPointerClient);
-      } else if (cell && (!this.hoveredCell || cell.x !== this.hoveredCell.x || cell.y !== this.hoveredCell.y)) {
-        this.hoveredCell = cell;
-        if (this.onTileHover) this.onTileHover(cell, this.lastPointerClient);
-      } else if (cell && this.onTileHover) {
-        this.onTileHover(cell, this.lastPointerClient);
-      }
+      this.pointerDirty = true;
     });
 
     this.canvas.addEventListener('pointerup', (e) => {
@@ -475,6 +468,18 @@ export class SceneController {
   }
 
   update(delta, elapsed) {
+    if (this.pointerDirty && !this.raycastLocked) {
+      this.pointerDirty = false;
+      const cell = this.raycastFloor();
+      if (!cell && this.hoveredCell) {
+        this.hoveredCell = null;
+        if (this.onTileHover) this.onTileHover(null, this.lastPointerClient);
+      } else if (cell && (!this.hoveredCell || cell.x !== this.hoveredCell.x || cell.y !== this.hoveredCell.y)) {
+        this.hoveredCell = cell;
+        if (this.onTileHover) this.onTileHover(cell, this.lastPointerClient);
+      }
+    }
+
     if (this.panKeysEnabled) {
       const panSpeed = 18 * delta;
       const right = new THREE.Vector3(Math.cos(this.cameraYaw), 0, -Math.sin(this.cameraYaw));

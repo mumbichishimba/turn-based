@@ -86,7 +86,8 @@ const debugPanel = new DebugPanel(
       );
     }
   },
-  (wave) => restartBattle(hud.selectedRoom, hud.getMissionOptions(), wave)
+  (wave) => restartBattle(hud.selectedRoom, hud.getMissionOptions(), wave),
+  sceneCtrl.renderer
 );
 if (session.debug) debugPanel.show();
 
@@ -120,6 +121,7 @@ function restartBattle(room, opts, wave = 1) {
   stagedAction = null;
   hud.setStagedAction(null);
   sceneCtrl.clearOverlays();
+  sceneCtrl.vfx.reset();
   const { playerUnits, pods } = combatManager.setupRoamArena(room, opts, wave);
   freeRoam.setUnits(playerUnits);
   patrolMgr.initPods(pods);
@@ -417,8 +419,11 @@ restartBattle(hud.selectedRoom, hud.getMissionOptions(), 1);
 
 sceneCtrl.renderer.setAnimationLoop((timestamp) => {
   timer.update(timestamp);
+  if (document.hidden) return;
   const delta = Math.min(timer.getDelta(), 0.1);
   const elapsed = timer.getElapsed();
+
+  sceneCtrl.raycastLocked = combatManager.isBusy;
 
   if (gameMode === 'FREE_ROAM') {
     freeRoam.update(delta, sceneCtrl.keysPressed);
@@ -432,4 +437,5 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
     (p) => sceneCtrl.projectToScreen(p),
     gameMode === 'FREE_ROAM' ? patrolMgr.pods : null
   );
+  debugPanel.updatePerf();
 });

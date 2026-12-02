@@ -3,6 +3,7 @@ import { StatusEffect, StatusType } from '../data/statuses.js';
 import { SKILLS } from '../data/skills.js';
 import { Faction } from '../data/units.js';
 import { tweenPromise } from '../utils/rng.js';
+import { SHARED_GEOS, SHARED_MATS } from '../scene/assetCache.js';
 
 export class UnitController {
   constructor(id, blueprint, startCell, grid, scene) {
@@ -226,14 +227,16 @@ export class UnitController {
 
   dispose() {
     this.scene.remove(this.mesh);
+    if (this._bodyMat) this._bodyMat.dispose();
   }
 
   _createCapsuleMesh(colorHex, faction) {
     const group = new THREE.Group();
-    const bodyHeight = this.data.archetype === 'archon_vessel' ? 1.15 : 0.9;
-    const radius = this.data.archetype === 'archon_vessel' ? 0.52 : 0.44;
+    const geo =
+      this.data.archetype === 'archon_vessel'
+        ? SHARED_GEOS.unitCapsuleArchon
+        : SHARED_GEOS.unitCapsuleStandard;
 
-    const geo = new THREE.CapsuleGeometry(radius, bodyHeight, 6, 12);
     const mat = new THREE.MeshStandardMaterial({
       color: colorHex,
       roughness: 0.42,
@@ -246,29 +249,13 @@ export class UnitController {
     this._bodyMat = mat;
     group.add(body);
 
-    // Faction ring at feet
-    const ringGeo = new THREE.RingGeometry(0.58, 0.72, 24);
-    const ringColor = faction === Faction.RADIANT ? 0x38bdf8 : 0xe879f9;
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: ringColor,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.78
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
+    const ringMat = faction === Faction.RADIANT ? SHARED_MATS.radiantRing : SHARED_MATS.enemyRing;
+    const ring = new THREE.Mesh(SHARED_GEOS.unitBaseRing, ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = -0.84;
     group.add(ring);
 
-    // Active turn halo ring
-    const activeGeo = new THREE.RingGeometry(0.76, 0.88, 32);
-    const activeMat = new THREE.MeshBasicMaterial({
-      color: 0xfacc15,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.95
-    });
-    const activeRing = new THREE.Mesh(activeGeo, activeMat);
+    const activeRing = new THREE.Mesh(SHARED_GEOS.unitActiveRing, SHARED_MATS.activeRing);
     activeRing.rotation.x = -Math.PI / 2;
     activeRing.position.y = -0.83;
     activeRing.visible = false;
