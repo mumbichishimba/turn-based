@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { FORMATIONS, updateSmoothHeading, updateFormationFollowers } from '../battle/formationHelper.js';
 
 export class FreeRoamController {
   constructor(grid, units, sceneCtrl, vfxManager, onTriggerCombat) {
@@ -18,6 +19,8 @@ export class FreeRoamController {
     this.clickWaypoints = [];
     this.breadcrumbs = [];
     this.leaderFacing = new THREE.Vector3(0, 0, -1);
+    this.smoothForward = new THREE.Vector3(0, 0, -1);
+    this.formation = FORMATIONS.PLAYER_DIAMOND;
 
     this.visualGroup = new THREE.Group();
     this.visualGroup.visible = false;
@@ -152,6 +155,7 @@ export class FreeRoamController {
       this._dustTimer = 0.12;
     }
 
+    updateSmoothHeading(this.smoothForward, this.leaderFacing, dt, 4.0);
     this._updateFollowers(dt);
     this._updateVisualTelegraphs(pods);
     this.sceneCtrl.desiredTarget.x = this.leader.mesh.position.x;
@@ -329,19 +333,27 @@ export class FreeRoamController {
   }
 
   _updateFollowers(dt) {
+    const followers = [];
     let slot = 1;
+    const speedMult = this.isSprinting ? 1.5 : 1.0;
     for (let i = 0; i < this.units.length; i++) {
       if (i === this.leaderIndex || this.units[i].isDead()) continue;
       const crumbIdx = Math.min(this.breadcrumbs.length - 1, slot * 4);
-      const target = this.breadcrumbs[crumbIdx];
-      if (target) {
-        const tc = this.grid.worldToGrid(target);
-        if (this.grid.inBounds(tc.x, tc.y) && !this.grid.cells[tc.x][tc.y].isVoid) {
-          this.units[i].mesh.position.lerp(target, Math.min(1, dt * 6));
-          this._syncElevationHeight(this.units[i]);
-        }
-      }
+      followers.push({
+        mesh: this.units[i].mesh,
+        breadcrumbPos: this.breadcrumbs[crumbIdx] ?? null,
+        speed: this.moveSpeed * speedMult * 1.05
+      });
       slot++;
     }
+
+    updateFormationFollowers(
+      this.leader.mesh.position,
+      this.smoothForward,
+      followers,
+      this.formation,
+      this.grid,
+      dt
+    );
   }
 }

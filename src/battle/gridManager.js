@@ -102,6 +102,10 @@ export class GridManager {
     return x >= 0 && x < this.width && y >= 0 && y < this.height;
   }
 
+  getTile(x, y) {
+    return this.inBounds(x, y) ? this.cells[x][y] : null;
+  }
+
   getElevation(x, y) {
     return this.inBounds(x, y) ? this.cells[x][y].elevation : 0;
   }

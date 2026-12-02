@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { CARDINAL_DIRS, CoverType, ELEVATION_HEIGHT } from '../battle/gridManager.js';
+import { updateSmoothHeading, updateFormationFollowers, getPodFormation } from '../battle/formationHelper.js';
 
 const CONE_SLICES = 24;
 
@@ -91,6 +92,11 @@ export class PatrolManager {
       subCone.visible = false;
       this.visualGroup.add(subCone);
 
+      const initDir =
+        waypoints.length >= 2
+          ? new THREE.Vector3(waypoints[1].x - waypoints[0].x, 0, waypoints[1].y - waypoints[0].y).normalize()
+          : new THREE.Vector3(0, 0, 1);
+
       return {
         id: pod.id,
         roomId: pod.roomId ?? -1,
@@ -102,7 +108,9 @@ export class PatrolManager {
         waypoints,
         wpIndex: 0,
         pauseTimer: 0.6,
-        patrolFacing: new THREE.Vector3(0, 0, 1),
+        patrolFacing: initDir.clone(),
+        smoothForward: initDir.clone(),
+        breadcrumbs: [lead.mesh.position.clone()],
         lastSeenPos: null,
         coneMesh: cone,
         subConeMesh: subCone,
@@ -185,15 +193,34 @@ export class PatrolManager {
         this._stepChase(pod, lead, dt);
       }
 
-      for (let i = 1; i < pod.units.length; i++) {
-        const u = pod.units[i];
-        if (u.isDead()) continue;
-        const offset = pod.patrolFacing.clone().multiplyScalar(-1.4 * i);
-        const desired = new THREE.Vector3(lead.mesh.position.x + offset.x, lead.mesh.position.y, lead.mesh.position.z + offset.z);
-        const c = this.grid.worldToGrid(desired);
-        if (this.grid.inBounds(c.x, c.y) && !this.grid.cells[c.x][c.y].isVoid && this.grid.cells[c.x][c.y].cover === 0) {
-          u.mesh.position.lerp(desired, Math.min(1, dt * 4.5));
-        }
+      const lastCrumb = pod.breadcrumbs[0];
+      if (!lastCrumb || lastCrumb.distanceTo(lead.mesh.position) >= 0.4) {
+        pod.breadcrumbs.unshift(lead.mesh.position.clone());
+        if (pod.breadcrumbs.length > 24) pod.breadcrumbs.pop();
+      }
+
+      updateSmoothHeading(pod.smoothForward, pod.patrolFacing, dt, 4.0);
+      const podFollowers = [];
+      let pSlot = 1;
+      for (const u of pod.units) {
+        if (u === lead || u.isDead()) continue;
+        const crumbIdx = Math.min(pod.breadcrumbs.length - 1, pSlot * 4);
+        podFollowers.push({
+          mesh: u.mesh,
+          breadcrumbPos: pod.breadcrumbs[crumbIdx] ?? null,
+          speed: (pod.state === 'ALERT' ? 3.2 : 1.35) * this.grid.tileSize
+        });
+        pSlot++;
+      }
+      if (podFollowers.length > 0) {
+        updateFormationFollowers(
+          lead.mesh.position,
+          pod.smoothForward,
+          podFollowers,
+          getPodFormation(podFollowers.length + 1),
+          this.grid,
+          dt
+        );
       }
 
       this._updateConeVisual(pod, lead, runVisionTick || !pod._coneInitialized);
