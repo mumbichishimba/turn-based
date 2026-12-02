@@ -45,6 +45,7 @@
           <button id="btn-fow-toggle" class="top-btn" type="button" title="Toggle Fog of War [G]">FoW: On</button>
           <button id="btn-speed" class="top-btn" type="button">1× Speed</button>
           <button id="btn-mission-setup" class="top-btn" type="button">Mission Menu</button>
+          <button id="btn-room-viewer" class="top-btn" type="button">Rooms</button>
           <button id="btn-academy" class="top-btn" type="button">Academy</button>
           <button id="btn-new-map" class="top-btn" type="button">New Map</button>
         </div>
@@ -149,6 +150,41 @@
 
           <div class="mission-footer">
             <button id="btn-deploy-mission" class="action-btn is-primary" type="button">Deploy Mission</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Room Type Viewer Modal -->
+      <div id="hud-room-viewer-modal" class="modal-backdrop" hidden>
+        <div class="modal-panel room-viewer-panel" role="dialog" aria-modal="true" aria-labelledby="room-viewer-title">
+          <div class="modal-header">
+            <h2 id="room-viewer-title">Room Type Viewer (19 Archetypes)</h2>
+            <button id="btn-close-room-viewer" class="top-btn" type="button">Close</button>
+          </div>
+          <div class="academy-tabs">
+            <button class="academy-tab room-filter-btn is-active" data-filter="All" type="button">All</button>
+            <button class="academy-tab room-filter-btn" data-filter="Combat" type="button">Combat</button>
+            <button class="academy-tab room-filter-btn" data-filter="Key" type="button">Key</button>
+            <button class="academy-tab room-filter-btn" data-filter="Bonus" type="button">Bonus</button>
+            <button class="academy-tab room-filter-btn" data-filter="Boss" type="button">Antechamber</button>
+          </div>
+          <div class="room-viewer-body">
+            <div id="room-viewer-list" class="room-viewer-list"></div>
+            <div class="room-viewer-preview">
+              <canvas id="room-preview-canvas" width="240" height="240"></canvas>
+              <div class="room-preview-info">
+                <h3 id="room-preview-title">Pillared Hall</h3>
+                <div id="room-preview-meta" class="room-preview-meta"></div>
+                <p id="room-preview-desc" class="room-preview-desc"></p>
+                <div class="room-legend">
+                  <span>■ Gray: Floor</span>
+                  <span style="color:#38bdf8">■ Cyan: Stair/Conduit</span>
+                  <span style="color:#cbd5e1">■ White: Full Cover</span>
+                  <span style="color:#f97316">■ Orange: Brazier/Plate</span>
+                </div>
+                <button id="btn-spawn-preview-room" class="action-btn is-primary" type="button">Spawn Room in 3D</button>
+              </div>
+            </div>
           </div>
         </div>
       </div>

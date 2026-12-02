@@ -663,3 +663,90 @@ function buildSafePatrolWaypoints(tiles, slot) {
 
   return safe.length >= 2 ? safe : [slot.center];
 }
+
+export const ROOM_ARCHETYPES = Object.freeze([
+  { id: 'pillared_hall', name: 'Pillared Hall', role: 'Combat', biome: 'ruins', desc: 'Symmetrical 4-pillar grid flanked by Half Cover barricades.' },
+  { id: 'overwatch_gallery', name: 'Overwatch Gallery', role: 'Combat', biome: 'ruins', desc: 'Corner elevation:1 balcony with stair link & parapet.' },
+  { id: 'sunken_courtyard', name: 'Sunken Courtyard', role: 'Combat', biome: 'ruins', desc: 'Lower pit ringed by two elevated walkways for Ledge Drops.' },
+  { id: 'chasm_causeway', name: 'Chasm Causeway', role: 'Combat', biome: 'cliffside', desc: 'Central bridge flanked by impassable chasm pits.' },
+  { id: 'conduit_vault', name: 'Conduit Vault', role: 'Combat', biome: 'sanctum', desc: 'Volatile Aether Conduits placed beside central cover.' },
+  { id: 'barricade_crossroad', name: 'Barricade Crossroad', role: 'Combat', biome: 'ruins', desc: 'Central Full Cover monolith breaking long sightlines.' },
+  { id: 'sunken_orrery', name: 'Sunken Orrery', role: 'Combat', biome: 'orrery', desc: 'Moat ring with 4 cardinal bridges & brass Astrolabe.' },
+  { id: 'cliffside_bridge', name: 'Cliffside Bridge', role: 'Combat', biome: 'cliffside', desc: 'Elevated west cliff, stair link & chasm flank.' },
+  { id: 'open_atrium', name: 'Open Atrium', role: 'Combat', biome: 'ruins', desc: 'Central raised dais with 3 cardinal staircases.' },
+  { id: 'partial_walkway', name: 'Partial Walkway', role: 'Combat', biome: 'cliffside', desc: 'Perimeter raised walkways along two walls with stair.' },
+  { id: 'multi_tier_cliff', name: 'Multi-Tier Cliff', role: 'Combat', biome: 'cliffside', desc: 'Upper cliff terrace across a chasm bridge.' },
+  { id: 'mechanism_bridge', name: 'Mechanism Bridge', role: 'Combat', biome: 'sanctum', desc: 'Pressure plate extends a retractable bridge across the chasm.' },
+  { id: 'sanctum_gatehouse', name: 'Sanctum Gatehouse', role: 'Combat', biome: 'sanctum', desc: '4 corner braziers & cyan portal arch on the north wall.' },
+  { id: 'wardens_dais', name: "Warden's Dais", role: 'Key', biome: 'ruins', desc: 'Central raised dais with dual stairs holding a Key Pedestal.' },
+  { id: 'twin_pillar_vault', name: 'Twin-Pillar Vault', role: 'Key', biome: 'ruins', desc: 'Key Pedestal recessed behind twin Full Cover monoliths.' },
+  { id: 'aether_reliquary', name: 'Aether Reliquary', role: 'Bonus', biome: 'sanctum', desc: 'Compact shrine granting Full Squad Heal & Revive.' },
+  { id: 'chrono_spire', name: 'Chrono Spire', role: 'Bonus', biome: 'sanctum', desc: 'Compact chamber granting -15 AT Haste Blessing.' },
+  { id: 'forge_cache', name: 'Forge Cache', role: 'Bonus', biome: 'sanctum', desc: 'Compact armory granting +1 Armor to all Radiant units.' },
+  { id: 'fortified_sanctum', name: 'Fortified Sanctum', role: 'Boss', biome: 'sanctum', desc: 'Elevated Antechamber with breastworks & Relic Altar.' }
+]);
+
+export function generateSingleRoomPreview(archetypeId, rng = Math.random) {
+  const SIZE = 16;
+  const tiles = Array.from({ length: SIZE }, () =>
+    Array.from({ length: SIZE }, () => ({
+      cover: CoverType.WALL,
+      elevation: 0,
+      isStair: false,
+      stairDir: null,
+      isVoid: false,
+      isConduit: false,
+      isBrazier: false,
+      roomId: -1
+    }))
+  );
+
+  const w = 12;
+  const h = 12;
+  const ox = 2;
+  const oy = 2;
+  const meta = ROOM_ARCHETYPES.find((r) => r.id === archetypeId) || ROOM_ARCHETYPES[0];
+
+  const slot = {
+    id: 0,
+    gx: 0,
+    gy: 0,
+    role: meta.role.toUpperCase(),
+    archetype: meta.id,
+    biome: meta.biome,
+    elevation: 0,
+    rect: { x: ox, y: oy, w, h },
+    center: { x: ox + Math.floor(w / 2), y: oy + Math.floor(h / 2) },
+    doors: [{ x: ox + Math.floor(w / 2), y: oy + h - 1 }, { x: ox + Math.floor(w / 2), y: oy }],
+    terminal: null,
+    mechanism: null,
+    prop: meta.id === 'sunken_orrery' ? 'orrery' : meta.id === 'sanctum_gatehouse' ? 'gatehouse' : meta.id === 'fortified_sanctum' ? 'relic_altar' : null
+  };
+
+  for (let y = oy; y < oy + h; y++) {
+    for (let x = ox; x < ox + w; x++) {
+      tiles[y][x].cover = CoverType.NONE;
+      tiles[y][x].roomId = 0;
+    }
+  }
+
+  if (meta.id === 'wardens_dais') stampWardensDais(tiles, slot);
+  else if (meta.id === 'twin_pillar_vault') stampTwinPillarVault(tiles, slot);
+  else if (meta.role === 'Bonus') stampBonusRoom(tiles, slot, meta.id);
+  else if (meta.id === 'fortified_sanctum') stampFortifiedSanctum(tiles, slot);
+  else stampCombatArchetype(tiles, slot, meta.id, rng);
+
+  const waypoints = buildSafePatrolWaypoints(tiles, slot);
+
+  return {
+    width: SIZE,
+    height: SIZE,
+    tiles,
+    rooms: [slot],
+    edges: [],
+    pods: [{ roomId: 0, role: slot.role, archetype: meta.id, waypoints }],
+    sealCells: [],
+    playerSpawn: { x: slot.center.x, y: oy + h - 2 },
+    exitCell: { x: slot.center.x, y: oy + 1 }
+  };
+}

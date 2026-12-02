@@ -14,6 +14,7 @@ import { DebugPanel } from './ui/debugPanel.js';
 import { FreeRoamController } from './roam/freeRoamController.js';
 import { PatrolManager } from './roam/patrolManager.js';
 import { Minimap } from './ui/minimap.js';
+import { RoomViewer } from './ui/roomViewer.js';
 import { getSessionConfig } from './utils/rng.js';
 
 const session = getSessionConfig();
@@ -425,7 +426,13 @@ function toggleFogOfWar() {
 }
 btnFowToggle?.addEventListener('click', toggleFogOfWar);
 
+const roomViewer = new RoomViewer((previewRoom) => restartBattle(previewRoom, hud.getMissionOptions(), 1));
+
 window.addEventListener('keydown', (e) => {
+  if (roomViewer.isOpen()) {
+    if (e.key === 'Escape') roomViewer.close();
+    return;
+  }
   if (hud.isModalOpen()) {
     if (e.key === 'Escape') hud.closeModals();
     return;

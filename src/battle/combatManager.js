@@ -5,7 +5,7 @@ import { BASIC_ATTACKS } from '../data/basicAttacks.js';
 import { StatusType } from '../data/statuses.js';
 import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
-import { generateDungeonFloor } from './dungeonGenerator.js';
+import { generateDungeonFloor, generateSingleRoomPreview } from './dungeonGenerator.js';
 import { buildAncientFortress } from '../dungeon/ancientFortress.js';
 import { UnitController } from './unitController.js';
 import { resolveAttack } from './damageCalculator.js';
@@ -116,9 +116,12 @@ export class CombatManager {
           shattered: false
         });
       });
-    } else if (!this.missionOptions.singleArena) {
+    } else if (!this.missionOptions.singleArena || roomType.startsWith('preview:')) {
+      const isPreview = roomType.startsWith('preview:');
       const floorTheme = roomType === 'dungeon_floor' ? 'mixed' : roomType;
-      const floor = generateDungeonFloor(this.rng, 7, floorTheme);
+      const floor = isPreview
+        ? generateSingleRoomPreview(roomType.slice(8), this.rng)
+        : generateDungeonFloor(this.rng, 7, floorTheme);
       this.dungeonFloor = floor;
       this.grid.initialize(floor.width, floor.height);
 
