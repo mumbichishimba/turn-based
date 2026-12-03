@@ -134,6 +134,10 @@ async function triggerCombatFromRoam(encounter) {
   gameMode = 'TRANSITION_TO_COMBAT';
   freeRoam.exitFreeRoam();
   encounter.pod.inCombat = true;
+  const extraPods = patrolMgr.pods.filter(
+    (p) => p !== encounter.pod && !p.defeated && !p.inCombat && p.state === 'ALERT'
+  );
+  for (const ep of extraPods) ep.inCombat = true;
   patrolMgr.setVisible(false);
   sceneCtrl.panKeysEnabled = true;
 
@@ -141,7 +145,7 @@ async function triggerCombatFromRoam(encounter) {
   await new Promise((r) => setTimeout(r, 250));
 
   gameMode = 'TURN_BASED_COMBAT';
-  await combatManager.beginRoamEncounter(encounter);
+  await combatManager.beginRoamEncounter({ ...encounter, extraPods });
 }
 
 function restartBattle(room, opts, wave = 1) {

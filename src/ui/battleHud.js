@@ -358,7 +358,7 @@ export class BattleHUD {
   updateUnitPlates(units, grid, projectFn, patrolPods = null) {
     let html = '';
     for (const u of units) {
-      if (u.isDead()) continue;
+      if (u.isDead() || !u.mesh.visible) continue;
       if (u.data.faction === Faction.MAGITECH_AI) {
         const c = grid.worldToGrid(u.mesh.position);
         if (!grid.isCellVisible(c.x, c.y)) continue;

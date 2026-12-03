@@ -396,11 +396,25 @@ export class CombatManager {
     return { playerUnits, pods: this.pods, floor: this.dungeonFloor };
   }
 
-  async beginRoamEncounter({ pod, opening, struckEnemy, striker }) {
+  async beginRoamEncounter({ pod, opening, struckEnemy, striker, extraPods = [] }) {
+    for (const u of this.units) {
+      if (!u.isDead()) {
+        const c = this.grid.worldToGrid(u.mesh.position);
+        u.gridPos = { x: c.x, y: c.y };
+      }
+    }
+
     const players = this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead());
-    const podObj = this.pods.find((p) => p.id === pod.id);
-    if (podObj) podObj.activated = true;
-    const podEnemies = (podObj ? podObj.enemies : pod.units).filter((e) => !e.isDead());
+    const participatingPods = [pod, ...extraPods];
+    const podEnemies = [];
+    for (const p of participatingPods) {
+      const podObj = this.pods.find((po) => po.id === p.id);
+      if (podObj) podObj.activated = true;
+      const units = (podObj ? podObj.enemies : p.units).filter((e) => !e.isDead());
+      for (const e of units) {
+        if (!podEnemies.includes(e)) podEnemies.push(e);
+      }
+    }
 
     // Snap all participating units to nearest unoccupied same-elevation grid cells
     await this._snapUnitsToNearestFreeCells([...players, ...podEnemies]);
