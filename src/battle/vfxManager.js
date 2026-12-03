@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import gsap from 'gsap';
+import { gsapDuration } from '../utils/gsapAnimation.js';
 
 const _vStart = new THREE.Vector3();
 const _vEnd = new THREE.Vector3();
@@ -10,6 +12,8 @@ export class VfxManager {
 
     this._initPools();
     this.active = [];
+    this._transientObjects = new Set();
+    this._timelines = new Set();
   }
 
   _initPools() {
@@ -64,6 +68,27 @@ export class VfxManager {
   reset() {
     for (const fx of this.active) fx.cleanup(true);
     this.active.length = 0;
+    for (const timeline of this._timelines) timeline.kill();
+    this._timelines.clear();
+    for (const slot of [...this.shockwavePool, ...this.projectilePool, ...this.pillarPool]) {
+      gsap.killTweensOf(slot.holder || slot.mesh);
+      gsap.killTweensOf(slot.mesh?.position);
+      gsap.killTweensOf(slot.ringMat || slot.mat);
+      gsap.killTweensOf(slot.discMat || null);
+      if (slot.holder) slot.holder.visible = false;
+      if (slot.mesh) slot.mesh.visible = false;
+      slot.inUse = false;
+    }
+    for (const obj of this._transientObjects) {
+      gsap.killTweensOf(obj);
+      if (obj.material) {
+        gsap.killTweensOf(obj.material);
+        obj.material.dispose();
+      }
+      obj.geometry?.dispose();
+      this.group.remove(obj);
+    }
+    this._transientObjects.clear();
   }
 
   spawnShockwave(worldPos, colorHex = 0x38bdf8, maxRadius = 3.2, duration = 0.52) {
@@ -75,21 +100,29 @@ export class VfxManager {
     slot.holder.position.set(worldPos.x, 0.1, worldPos.z);
     slot.holder.visible = true;
 
-    this.active.push({
-      age: 0,
-      duration,
-      update: (t) => {
-        const eased = 1 - Math.pow(1 - t, 3);
-        slot.ring.scale.setScalar(0.5 + eased * maxRadius);
-        slot.ringMat.opacity = 0.9 * (1 - t);
-        slot.disc.scale.setScalar(0.6 + eased * maxRadius * 0.85);
-        slot.discMat.opacity = 0.32 * (1 - t);
-      },
-      cleanup: () => {
+    const state = { ringScale: 0.5, discScale: 0.6 };
+    const timeline = gsap.timeline({
+      onComplete: () => {
         slot.holder.visible = false;
         slot.inUse = false;
+        this._timelines.delete(timeline);
       }
     });
+    this._timelines.add(timeline);
+    timeline.to(state, {
+      ringScale: maxRadius,
+      discScale: maxRadius * 0.85,
+      duration: gsapDuration(duration * 1000),
+      ease: 'power3.out',
+      onUpdate: () => {
+        slot.ring.scale.setScalar(state.ringScale);
+        slot.disc.scale.setScalar(state.discScale);
+      }
+    }, 0).to([slot.ringMat, slot.discMat], {
+      opacity: 0,
+      duration: gsapDuration(duration * 1000),
+      ease: 'power1.out'
+    }, 0);
   }
 
   spawnRiftDetonation(worldPos) {
@@ -101,19 +134,32 @@ export class VfxManager {
     slot.mesh.scale.set(1, 1, 1);
     slot.mesh.visible = true;
 
-    this.active.push({
-      age: 0,
-      duration: 0.65,
-      update: (t) => {
-        const s = 1 + t * 0.8;
-        slot.mesh.scale.set(s, 1 + t * 0.4, s);
-        slot.mat.opacity = 0.65 * (1 - t);
-      },
-      cleanup: () => {
+    const state = { scale: 1, height: 1, opacity: 0.65 };
+    const timeline = gsap.timeline({
+      onComplete: () => {
         slot.mesh.visible = false;
         slot.inUse = false;
+        this._timelines.delete(timeline);
       }
     });
+    this._timelines.add(timeline);
+    timeline.to(state, {
+      scale: 1.8,
+      height: 1.4,
+      duration: gsapDuration(650),
+      ease: 'power3.out',
+      onUpdate: () => {
+        slot.mesh.scale.set(state.scale, state.height, state.scale);
+        slot.mat.opacity = state.opacity;
+      }
+    }).to(state, {
+      opacity: 0,
+      duration: gsapDuration(650),
+      ease: 'power1.out',
+      onUpdate: () => {
+        slot.mat.opacity = state.opacity;
+      }
+    }, 0);
   }
 
   spawnBolt(startPos, endPos, colorHex = 0x38bdf8, jagged = false, duration = 0.28) {
@@ -137,14 +183,13 @@ export class VfxManager {
     const lineMat = new THREE.LineBasicMaterial({ color: colorHex, transparent: true, opacity: 0.95 });
     const line = new THREE.Line(lineGeo, lineMat);
     this.group.add(line);
-
-    this.active.push({
-      age: 0,
-      duration,
-      update: (t) => {
-        lineMat.opacity = 0.95 * (1 - t);
-      },
-      cleanup: () => {
+    this._transientObjects.add(line);
+    gsap.to(lineMat, {
+      opacity: 0,
+      duration: gsapDuration(duration * 1000),
+      ease: 'power1.out',
+      onComplete: () => {
+        this._transientObjects.delete(line);
         this.group.remove(line);
         lineGeo.dispose();
         lineMat.dispose();
@@ -169,21 +214,23 @@ export class VfxManager {
     const ex = endPos.x, ey = endPos.y, ez = endPos.z;
 
     return new Promise((resolve) => {
-      this.active.push({
-        age: 0,
-        duration,
-        update: (t) => {
-          _vStart.set(sx, sy, sz);
-          _vEnd.set(ex, ey, ez);
-          slot.mesh.position.lerpVectors(_vStart, _vEnd, t);
-        },
-        cleanup: (aborted = false) => {
+      gsap.to(slot.mesh.position, {
+        x: ex,
+        y: ey,
+        z: ez,
+        duration: gsapDuration(duration * 1000),
+        ease: 'power1.in',
+        onUpdate: () => slot.mesh.lookAt(ex, ey, ez),
+        onComplete: () => {
           slot.mesh.visible = false;
           slot.inUse = false;
-          if (!aborted) {
-            _vEnd.set(ex, 0, ez);
-            this.spawnShockwave(_vEnd, colorHex, 0.85, 0.24);
-          }
+          _vEnd.set(ex, 0, ez);
+          this.spawnShockwave(_vEnd, colorHex, 0.85, 0.24);
+          resolve();
+        },
+        onInterrupt: () => {
+          slot.mesh.visible = false;
+          slot.inUse = false;
           resolve();
         }
       });

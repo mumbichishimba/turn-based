@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { StatusEffect, StatusType, NEGATIVE_STATUSES } from '../data/statuses.js';
 import { SKILLS } from '../data/skills.js';
 import { Faction } from '../data/units.js';
-import { tweenPromise } from '../utils/rng.js';
+import gsap from 'gsap';
+import { gsapDuration, gsapPromise } from '../utils/gsapAnimation.js';
 import { SHARED_GEOS, SHARED_MATS, SHARED_TEXTURES } from '../scene/assetCache.js';
 
 export class UnitController {
@@ -261,13 +262,15 @@ export class UnitController {
 
   // --- Async Three.js Movement Tween (Tab-Safe) ---
   tweenToCell(cell, durationMs = 150) {
-    const start = this.mesh.position.clone();
     const surfId = cell.surfaceId || this.surfaceId;
     this.surfaceId = surfId;
     const end = this.grid.gridToWorld(cell.x, cell.y, 0.9, surfId);
-    return tweenPromise(durationMs, (t) => {
-      this.mesh.position.lerpVectors(start, end, t);
-    });
+    return gsapPromise(this.mesh.position, {
+      x: end.x,
+      y: end.y,
+      z: end.z,
+      ease: 'power2.inOut'
+    }, durationMs);
   }
 
   playAttackLunge(targetWorldPos) {
@@ -279,25 +282,49 @@ export class UnitController {
       this.mesh.rotation.y = Math.atan2(dir.x, dir.z);
     }
     const peak = origin.clone().addScaledVector(dir, 0.42);
-    return tweenPromise(130, (t) => {
-      const k = Math.sin(t * Math.PI);
-      this.mesh.position.lerpVectors(origin, peak, k);
-    }).then(() => {
-      if (!this.isDead()) this.mesh.position.copy(origin);
+    return new Promise((resolve) => {
+      gsap.timeline({
+        onComplete: () => {
+          if (!this.isDead()) this.mesh.position.copy(origin);
+          resolve();
+        },
+        onInterrupt: resolve
+      }).to(this.mesh.position, {
+        x: peak.x,
+        y: peak.y,
+        z: peak.z,
+        duration: gsapDuration(130) * 0.5,
+        ease: 'power2.out'
+      }).to(this.mesh.position, {
+        x: origin.x,
+        y: origin.y,
+        z: origin.z,
+        duration: gsapDuration(130) * 0.5,
+        ease: 'power2.in'
+      });
     });
   }
 
   _playDeathAnimation() {
     if (!this.mesh) return;
     const startY = this.mesh.position.y;
-    tweenPromise(240, (t) => {
-      this.mesh.rotation.z = t * (Math.PI * 0.45);
-      this.mesh.position.y = startY - t * 0.45;
-      const s = Math.max(0.01, 1 - t * 0.85);
-      this.mesh.scale.setScalar(s);
-    }).then(() => {
-      this.scene.remove(this.mesh);
-    });
+    gsap.timeline({
+      onComplete: () => this.scene.remove(this.mesh)
+    }).to(this.mesh.rotation, {
+      z: Math.PI * 0.45,
+      duration: gsapDuration(240),
+      ease: 'power2.out'
+    }, 0).to(this.mesh.position, {
+      y: startY - 0.45,
+      duration: gsapDuration(240),
+      ease: 'power2.in'
+    }, 0).to(this.mesh.scale, {
+      x: 0.15,
+      y: 0.15,
+      z: 0.15,
+      duration: gsapDuration(240),
+      ease: 'power2.in'
+    }, 0);
   }
 
   dispose() {

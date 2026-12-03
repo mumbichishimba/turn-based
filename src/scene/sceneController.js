@@ -5,6 +5,8 @@ import { Faction } from '../data/units.js';
 import { SKILLS, TargetType } from '../data/skills.js';
 import { BASIC_ATTACKS } from '../data/basicAttacks.js';
 import { TimeScale } from '../utils/rng.js';
+import gsap from 'gsap';
+import { gsapDuration } from '../utils/gsapAnimation.js';
 
 function createShieldTexture(isFull) {
   const size = 64;
@@ -249,12 +251,24 @@ export class SceneController {
   }
 
   snapRotate(dir) {
-    this.desiredYaw += dir * (Math.PI / 2);
+    gsap.to(this, {
+      desiredYaw: this.desiredYaw + dir * (Math.PI / 2),
+      duration: gsapDuration(260),
+      ease: 'power2.out'
+    });
   }
 
   focusOnCell(cell) {
     if (!cell) return;
-    this.desiredTarget.copy(this.grid.gridToWorld(cell.x, cell.y, 0, cell.surfaceId || null));
+    const target = this.grid.gridToWorld(cell.x, cell.y, 0, cell.surfaceId || null);
+    gsap.killTweensOf(this.desiredTarget);
+    gsap.to(this.desiredTarget, {
+      x: target.x,
+      y: target.y,
+      z: target.z,
+      duration: gsapDuration(420),
+      ease: 'power2.out'
+    });
   }
 
   shake(intensity = 0.18, durationMs = 120) {

@@ -4,6 +4,8 @@ import { Faction, UNIT_BLUEPRINTS } from '../data/units.js';
 import { StatusType } from '../data/statuses.js';
 import { CombatState } from '../battle/combatManager.js';
 import { TimeScale } from '../utils/rng.js';
+import gsap from 'gsap';
+import { gsapDuration, gsapFadeIn, gsapFadeOut } from '../utils/gsapAnimation.js';
 
 export class BattleHUD {
   constructor(callbacks = {}) {
@@ -95,8 +97,35 @@ export class BattleHUD {
   }
 
   closeModals() {
-    this.academyModalEl.hidden = true;
-    this.missionModalEl.hidden = true;
+    this.animateModalClose(this.academyModalEl);
+    this.animateModalClose(this.missionModalEl);
+  }
+
+  animateModalOpen(modal) {
+    if (!modal) return;
+    modal.hidden = false;
+    gsapFadeIn(modal, { durationMs: 180, fromOpacity: 0 });
+    gsapFadeIn(modal.querySelector('.modal-panel, .end-panel, .relic-modal-panel'), {
+      durationMs: 260,
+      fromY: 14,
+      fromScale: 0.97
+    });
+  }
+
+  animateModalClose(modal) {
+    if (!modal || modal.hidden) return;
+    const panel = modal.querySelector('.modal-panel, .end-panel, .relic-modal-panel');
+    gsapFadeOut(panel, { durationMs: 140, toY: 8, toScale: 0.98 }).then(() => {
+      gsap.killTweensOf(modal);
+      gsap.to(modal, {
+        opacity: 0,
+        duration: gsapDuration(80),
+        onComplete: () => {
+          modal.hidden = true;
+          gsap.set(modal, { opacity: 1 });
+        }
+      });
+    });
   }
 
   showHoverTip(text, pos) {
@@ -121,7 +150,24 @@ export class BattleHUD {
     el.style.left = `${screen.x.toFixed(1)}px`;
     el.style.top = `${screen.y.toFixed(1)}px`;
     this.floatingNumbersEl.appendChild(el);
-    setTimeout(() => el.remove(), 980 / TimeScale.speed);
+    gsap.timeline({
+      onComplete: () => el.remove()
+    }).fromTo(el, {
+      opacity: 0,
+      y: 8,
+      scale: 0.82
+    }, {
+      opacity: 1,
+      y: 0,
+      scale: tone === 'crit' ? 1.18 : 1,
+      duration: gsapDuration(180),
+      ease: 'back.out(1.8)'
+    }).to(el, {
+      y: -36,
+      opacity: 0,
+      duration: gsapDuration(800),
+      ease: 'power1.out'
+    }, gsapDuration(160));
   }
 
   renderFreeRoam(leader, wave = 1, maxWaves = 3, onFieldStrike = null, dungeonState = null) {
@@ -164,7 +210,25 @@ export class BattleHUD {
     banner.className = `encounter-banner ${cls}`;
     banner.textContent = label;
     document.getElementById('app')?.appendChild(banner);
-    setTimeout(() => banner.remove(), 900);
+    gsap.timeline({
+      onComplete: () => banner.remove()
+    }).fromTo(banner, {
+      opacity: 0,
+      scale: 0.82,
+      y: 12
+    }, {
+      opacity: 1,
+      scale: 1,
+      y: 0,
+      duration: gsapDuration(220),
+      ease: 'back.out(2)'
+    }).to(banner, {
+      opacity: 0,
+      scale: 1.08,
+      y: -18,
+      duration: gsapDuration(180),
+      ease: 'power2.in'
+    }, gsapDuration(720));
   }
 
   render(payload) {
@@ -194,9 +258,9 @@ export class BattleHUD {
         this.btnRedeploy.textContent = `Retry Wave ${wave}`;
         this.btnRedeploy.dataset.nextWave = String(wave);
       }
-      this.battleEndEl.hidden = false;
+      if (this.battleEndEl.hidden) this.animateModalOpen(this.battleEndEl);
     } else {
-      this.battleEndEl.hidden = true;
+      if (!this.battleEndEl.hidden) this.animateModalClose(this.battleEndEl);
     }
   }
 
@@ -231,6 +295,16 @@ export class BattleHUD {
       .join('');
 
     this.atBarEl.innerHTML = `<div class="at-header">AT Timeline · Wave ${wave}/${maxWaves}</div>${rows}`;
+    gsap.fromTo(this.atBarEl.querySelectorAll('.at-slot'), {
+      opacity: 0,
+      x: -8
+    }, {
+      opacity: 1,
+      x: 0,
+      duration: gsapDuration(180),
+      stagger: 0.025,
+      ease: 'power2.out'
+    });
   }
 
   renderActionBar(unit, state) {
@@ -324,6 +398,16 @@ export class BattleHUD {
     this.actionBarEl.querySelectorAll('.action-btn').forEach((btn) => {
       btn.addEventListener('click', () => this.onActionSelected?.(btn.dataset.act));
     });
+    gsap.fromTo(this.actionBarEl.querySelectorAll('.action-btn'), {
+      opacity: 0,
+      y: 6
+    }, {
+      opacity: 1,
+      y: 0,
+      duration: gsapDuration(160),
+      stagger: 0.018,
+      ease: 'power2.out'
+    });
   }
 
   renderUnitCard(unit) {
@@ -356,6 +440,14 @@ export class BattleHUD {
       </div>
       ${statusTags ? `<div class="unit-statuses">${statusTags}</div>` : ''}
     `;
+    gsap.fromTo(this.unitCardEl.querySelectorAll('.unit-stat'), {
+      opacity: 0.45
+    }, {
+      opacity: 1,
+      duration: gsapDuration(180),
+      stagger: 0.012,
+      ease: 'power1.out'
+    });
   }
 
   renderCombatLog(logs) {
@@ -461,10 +553,10 @@ export class BattleHUD {
       </button>`
       )
       .join('');
-    this.relicModalEl.hidden = false;
+    this.animateModalOpen(this.relicModalEl);
     this.relicDraftGridEl.querySelectorAll('.relic-card').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.relicModalEl.hidden = true;
+        this.animateModalClose(this.relicModalEl);
         onPick?.(btn.dataset.relic);
       });
     });
@@ -486,10 +578,10 @@ export class BattleHUD {
 
     this.btnAcademy?.addEventListener('click', () => {
       this._renderAcademyTab(this.activeAcademyTab);
-      this.academyModalEl.hidden = false;
+      this.animateModalOpen(this.academyModalEl);
     });
     this.btnCloseAcademy?.addEventListener('click', () => {
-      this.academyModalEl.hidden = true;
+      this.animateModalClose(this.academyModalEl);
     });
     this.academyModalEl?.querySelectorAll('.academy-tab').forEach((btn) => {
       btn.addEventListener('click', () => this._renderAcademyTab(btn.dataset.tab));
@@ -500,10 +592,10 @@ export class BattleHUD {
       this.missionModalEl.querySelectorAll('#mission-room-grid .mission-card').forEach((c) => {
         c.classList.toggle('is-selected', c.dataset.room === this.selectedRoom);
       });
-      this.missionModalEl.hidden = false;
+      this.animateModalOpen(this.missionModalEl);
     });
     this.btnCloseMission?.addEventListener('click', () => {
-      this.missionModalEl.hidden = true;
+      this.animateModalClose(this.missionModalEl);
     });
     this.missionModalEl?.querySelectorAll('#mission-room-grid .mission-card').forEach((card) => {
       card.addEventListener('click', () => {
@@ -521,7 +613,7 @@ export class BattleHUD {
     });
 
     this.btnDeployMission?.addEventListener('click', () => {
-      this.missionModalEl.hidden = true;
+      this.animateModalClose(this.missionModalEl);
       this.selectRoomType.value = this.selectedRoom;
       this.onMissionDeploy?.(this.selectedRoom, this.getMissionOptions());
     });
@@ -536,7 +628,7 @@ export class BattleHUD {
     });
 
     this.btnRedeploy?.addEventListener('click', () => {
-      this.battleEndEl.hidden = true;
+      this.animateModalClose(this.battleEndEl);
       const nextWave = Number(this.btnRedeploy.dataset.nextWave || 1);
       this.onRedeploy?.(this.selectRoomType.value, this.getMissionOptions(), nextWave);
     });
