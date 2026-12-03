@@ -135,7 +135,43 @@
           </div>
 
           <div class="mission-section">
-            <div class="mission-label">3. Tactical Modifiers</div>
+            <div class="mission-label">3. Dungeon &amp; Room Sizing</div>
+            <div class="mission-toggles" style="display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;">
+              <label class="mission-toggle">
+                <span><strong>Floor Size</strong></span>
+                <select id="opt-dungeon-size" class="top-select">
+                  <option value="3x3" selected>Compact (3×3 · 48×48)</option>
+                  <option value="4x4">Large (4×4 · 64×64)</option>
+                </select>
+              </label>
+              <label class="mission-toggle">
+                <span><strong>Room Size</strong></span>
+                <select id="opt-room-size" class="top-select">
+                  <option value="small">Small (8–10)</option>
+                  <option value="standard" selected>Standard (10–12)</option>
+                  <option value="large">Large (12–14)</option>
+                </select>
+              </label>
+              <label class="mission-toggle">
+                <span><strong>Verticality</strong></span>
+                <select id="opt-verticality" class="top-select">
+                  <option value="standard" selected>Stepped (0 | 1)</option>
+                  <option value="flat">Flat (0 only)</option>
+                </select>
+              </label>
+              <label class="mission-toggle">
+                <span><strong>Cover Density</strong></span>
+                <select id="opt-cover-density" class="top-select">
+                  <option value="sparse">Sparse</option>
+                  <option value="normal" selected>Normal</option>
+                  <option value="dense">Dense</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="mission-section">
+            <div class="mission-label">4. Tactical Modifiers</div>
             <div class="mission-toggles">
               <label class="mission-toggle">
                 <input type="checkbox" id="mod-fortified" />

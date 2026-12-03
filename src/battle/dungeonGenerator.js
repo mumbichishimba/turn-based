@@ -45,33 +45,40 @@ const THEME_WEIGHTS = {
 
 const BONUS_TYPES = ['aether_reliquary', 'chrono_spire', 'forge_cache'];
 
-export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme = 'mixed') {
-  const graph = buildValidatedGraph(rng, targetRooms);
+export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme = 'mixed', config = {}) {
+  const macroSize = config.dungeonSize === '4x4' ? 4 : 3;
+  const gridSize = SLOT_SIZE * macroSize;
+  const effectiveRooms = config.dungeonSize === '4x4' ? Math.max(9, targetRooms) : targetRooms;
+  const flatMode = config.verticality === 'flat';
+  const graph = buildValidatedGraph(rng, effectiveRooms, macroSize, flatMode);
 
-  const tiles = Array.from({ length: GRID_SIZE }, () =>
-    Array.from({ length: GRID_SIZE }, () => ({
+  const tiles = Array.from({ length: gridSize }, () =>
+    Array.from({ length: gridSize }, () => ({
       cover: CoverType.WALL,
       elevation: 0,
       isStair: false,
       stairDir: null,
       isVoid: false,
       isConduit: false,
+      isBrazier: false,
       roomId: -1
     }))
   );
 
   const { slots, edges } = graph;
 
-  // Carve room interiors (EXIT is 6x6, BONUS is 8x8, others are 10..12)
+  const sizeBase = config.roomSize === 'small' ? 8 : config.roomSize === 'large' ? 12 : 10;
+
+  // Carve room interiors (EXIT is 6x6, BONUS is 8x8, others use sizeBase..sizeBase+2)
   for (const slot of slots) {
-    let w = 10 + Math.floor(rng() * 3);
-    let h = 10 + Math.floor(rng() * 3);
+    let w = sizeBase + Math.floor(rng() * 3);
+    let h = sizeBase + Math.floor(rng() * 3);
     if (slot.role === 'EXIT') {
       w = 6;
       h = 6;
     } else if (slot.role === 'BONUS') {
-      w = 8;
-      h = 8;
+      w = Math.max(8, sizeBase - 2);
+      h = Math.max(8, sizeBase - 2);
     }
     const ox = slot.gx * SLOT_SIZE + Math.floor((SLOT_SIZE - w) / 2);
     const oy = slot.gy * SLOT_SIZE + Math.floor((SLOT_SIZE - h) / 2);
@@ -138,13 +145,13 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
         stampSunkenOrrery(tiles, slot);
         slot.terminal = { x: slot.center.x, y: slot.center.y - 2, kind: 'KEY', bonusType: 'key', unlocked: false, claimed: false };
       } else {
-        const arch = slot.elevation === 0 && rng() < 0.55 ? 'wardens_dais' : 'twin_pillar_vault';
+        const arch = !flatMode && slot.elevation === 0 && rng() < 0.55 ? 'wardens_dais' : 'twin_pillar_vault';
         slot.archetype = arch;
         if (arch === 'wardens_dais') stampWardensDais(tiles, slot);
         else stampTwinPillarVault(tiles, slot);
       }
     } else {
-      const basePool = slot.elevation === 0 ? COMBAT_ARCHETYPES_LOW : COMBAT_ARCHETYPES_HIGH;
+      const basePool = slot.elevation === 0 && !flatMode ? COMBAT_ARCHETYPES_LOW : COMBAT_ARCHETYPES_HIGH;
       const themed = THEME_WEIGHTS[theme]?.filter((a) => basePool.includes(a));
       const pool = themed && themed.length > 0 && rng() < 0.75 ? themed : basePool;
       const arch = pool[Math.floor(rng() * pool.length)];
@@ -158,7 +165,13 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
         slot.biome = 'sanctum';
         if (arch === 'sanctum_gatehouse') slot.prop = 'gatehouse';
       }
-      stampCombatArchetype(tiles, slot, arch, rng);
+      if (config.coverDensity !== 'sparse') {
+        stampCombatArchetype(tiles, slot, arch, rng);
+      }
+      if (config.coverDensity === 'dense') {
+        setCoverSafe(tiles, slot, slot.center.x - 3, slot.center.y - 2, CoverType.HALF);
+        setCoverSafe(tiles, slot, slot.center.x + 3, slot.center.y + 2, CoverType.HALF);
+      }
     }
 
     const waypoints = buildSafePatrolWaypoints(tiles, slot);
@@ -174,8 +187,8 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
   const exit = slots.find((s) => s.role === 'EXIT');
 
   return {
-    width: GRID_SIZE,
-    height: GRID_SIZE,
+    width: gridSize,
+    height: gridSize,
     tiles,
     rooms: slots,
     edges,
@@ -186,18 +199,22 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
   };
 }
 
-function buildValidatedGraph(rng, targetRooms) {
-  const count = Math.max(6, Math.min(7, targetRooms));
+function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false) {
+  const maxSlots = macroSize * macroSize;
+  const count = Math.max(6, Math.min(maxSlots - 2, targetRooms));
 
-  for (let attempt = 0; attempt < 60; attempt++) {
+  for (let attempt = 0; attempt < 80; attempt++) {
     const slots = [];
     const slotMap = new Map();
     const edges = [];
 
-    // Pick a random edge slot as START
     const edgeCoords = [
-      { gx: 0, gy: 2 }, { gx: 1, gy: 2 }, { gx: 2, gy: 2 },
-      { gx: 0, gy: 1 }, { gx: 2, gy: 1 }, { gx: 1, gy: 0 }
+      { gx: 0, gy: macroSize - 1 },
+      { gx: 1, gy: macroSize - 1 },
+      { gx: macroSize - 1, gy: macroSize - 1 },
+      { gx: 0, gy: 1 },
+      { gx: macroSize - 1, gy: 1 },
+      { gx: 1, gy: 0 }
     ];
     const startPos = edgeCoords[Math.floor(rng() * edgeCoords.length)];
 
@@ -217,7 +234,7 @@ function buildValidatedGraph(rng, targetRooms) {
     while (slots.length < count) {
       const candidates = DIRS
         .map((d) => ({ gx: current.gx + d.dx, gy: current.gy + d.dy }))
-        .filter((p) => p.gx >= 0 && p.gx < MACRO_SIZE && p.gy >= 0 && p.gy < MACRO_SIZE && !slotMap.has(`${p.gx},${p.gy}`));
+        .filter((p) => p.gx >= 0 && p.gx < macroSize && p.gy >= 0 && p.gy < macroSize && !slotMap.has(`${p.gx},${p.gy}`));
 
       if (candidates.length === 0) {
         current = slots[Math.floor(rng() * slots.length)];
@@ -309,17 +326,19 @@ function buildValidatedGraph(rng, targetRooms) {
     }
 
     // Pass 4: Stepped Elevation Assignment (0 | 1)
-    exitSlot.elevation = 1;
-    antechamberSlot.elevation = 1;
-    for (const e of edges) {
-      e.hasStair = slots[e.a].elevation !== slots[e.b].elevation;
+    if (!flatMode) {
+      exitSlot.elevation = 1;
+      antechamberSlot.elevation = 1;
+      for (const e of edges) {
+        e.hasStair = slots[e.a].elevation !== slots[e.b].elevation;
+      }
     }
 
     return { slots, edges };
   }
 
   // Deterministic fallback (should rarely/never trigger)
-  return buildValidatedGraph(() => 0.5, 6);
+  return buildValidatedGraph(() => 0.5, 6, 3, flatMode);
 }
 
 function carveSteppedCorridor(tiles, rA, rB, edge) {

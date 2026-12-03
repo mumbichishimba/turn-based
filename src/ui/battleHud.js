@@ -76,6 +76,10 @@ export class BattleHUD {
   getMissionOptions() {
     return {
       enemySquad: this.selectedSquad,
+      dungeonSize: document.getElementById('opt-dungeon-size')?.value || '3x3',
+      roomSize: document.getElementById('opt-room-size')?.value || 'standard',
+      verticality: document.getElementById('opt-verticality')?.value || 'standard',
+      coverDensity: document.getElementById('opt-cover-density')?.value || 'normal',
       fortifiedEnemies: Boolean(this.modFortifiedEl?.checked),
       acceleratedAT: Boolean(this.modAcceleratedEl?.checked)
     };
