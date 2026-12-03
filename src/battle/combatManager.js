@@ -14,6 +14,7 @@ import { TimeScale } from '../utils/rng.js';
 import { soundManager } from '../audio/soundManager.js';
 import { TACTICAL_RELICS, getRelicById } from '../data/relics.js';
 import { buildPortalFrames } from '../scene/roomBuilder3D.js';
+import { buildActionLogExport } from '../utils/actionLog.js';
 
 export const CombatState = Object.freeze({
   BATTLE_START: 'BATTLE_START',
@@ -60,6 +61,7 @@ export class CombatManager {
     this.maxWaves = 3;
     this.runRelics = [];
     this.persistedSquadState = null;
+    this.winner = null;
   }
 
   hasRelic(id) {
@@ -118,6 +120,7 @@ export class CombatManager {
     this._riftCounter = 0;
     this._turnCounter = 0;
     this.logs = [];
+    this.winner = null;
     this.pods = [];
     this.units = [];
     this.timeline = [];
@@ -679,6 +682,7 @@ export class CombatManager {
     this._riftCounter = 0;
     this._turnCounter = 0;
     this.logs = [];
+    this.winner = null;
     this.pods = [];
 
     const { playerSpawns, enemySpawns } = BSPGenerator.generateArena(this.grid, 24, 24, roomType, this.rng);
@@ -1548,6 +1552,7 @@ export class CombatManager {
     const playersAlive = this.units.some((u) => u.data.faction === Faction.RADIANT && !u.isDead());
     if (!playersAlive) {
       this.state = CombatState.BATTLE_END;
+      this.winner = Faction.MAGITECH_AI;
       for (const u of this.units) u.setActiveHighlight(false);
       this._notifyHud({
         winner: Faction.MAGITECH_AI,
@@ -1564,6 +1569,7 @@ export class CombatManager {
 
     if (!anyEnemiesAlive) {
       this.state = CombatState.BATTLE_END;
+      this.winner = Faction.RADIANT;
       for (const u of this.units) u.setActiveHighlight(false);
       this._notifyHud({
         winner: Faction.RADIANT,
@@ -1974,8 +1980,18 @@ export class CombatManager {
   }
 
   _log(text, tone = 'system') {
-    this.logs.unshift({ text, tone });
-    if (this.logs.length > 6) this.logs.pop();
+    this.logs.unshift({ text, tone, turn: this._turnCounter });
+    if (this.logs.length > 500) this.logs.pop();
+  }
+
+  getActionLogExport() {
+    return buildActionLogExport({
+      roomType: this.roomType,
+      wave: this.wave,
+      maxWaves: this.maxWaves,
+      winner: this.winner,
+      logs: this.logs
+    });
   }
 
   _notifyHud(extra = {}) {

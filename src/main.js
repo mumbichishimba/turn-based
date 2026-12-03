@@ -38,6 +38,7 @@ const hud = new BattleHUD({
   onActionSelected: handleActionButton,
   onConfirmAction: commitStagedAction,
   onCancelAction: cancelStagedAction,
+  onExportActionLog: () => combatManager.getActionLogExport(),
   onRoomChange: (room, opts) => restartBattle(room, opts, 1),
   onMissionDeploy: (room, opts) => restartBattle(room, opts, 1),
   onRedeploy: (room, opts, wave) => {

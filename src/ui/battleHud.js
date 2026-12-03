@@ -6,6 +6,7 @@ import { CombatState } from '../battle/combatManager.js';
 import { TimeScale } from '../utils/rng.js';
 import gsap from 'gsap';
 import { gsapDuration, gsapFadeIn, gsapFadeOut } from '../utils/gsapAnimation.js';
+import { downloadActionLog } from '../utils/actionLog.js';
 
 export class BattleHUD {
   constructor(callbacks = {}) {
@@ -14,6 +15,7 @@ export class BattleHUD {
     this.onCancelAction = callbacks.onCancelAction || null;
     this.onSpeedToggle = callbacks.onSpeedToggle || null;
     this.onRedeploy = callbacks.onRedeploy || null;
+    this.onExportActionLog = callbacks.onExportActionLog || null;
     this.onRoomChange = callbacks.onRoomChange || null;
     this.onMissionDeploy = callbacks.onMissionDeploy || null;
 
@@ -51,6 +53,7 @@ export class BattleHUD {
     this.battleEndTitleEl = document.getElementById('battle-end-title');
     this.battleEndSubtitleEl = document.getElementById('battle-end-subtitle');
     this.btnRedeploy = document.getElementById('btn-redeploy');
+    this.btnExportActions = document.getElementById('btn-export-actions');
 
     this.selectedRoom = this.selectRoomType?.value || 'bsp_arena';
     this.selectedSquad = 'standard';
@@ -631,6 +634,11 @@ export class BattleHUD {
       this.animateModalClose(this.battleEndEl);
       const nextWave = Number(this.btnRedeploy.dataset.nextWave || 1);
       this.onRedeploy?.(this.selectRoomType.value, this.getMissionOptions(), nextWave);
+    });
+
+    this.btnExportActions?.addEventListener('click', () => {
+      const payload = this.onExportActionLog?.();
+      if (payload) downloadActionLog(payload);
     });
   }
 
