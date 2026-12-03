@@ -1020,6 +1020,7 @@ export class GridManager {
     // Keep invisible raycast collider plane active for tile picking (visible=true required by Three.js Raycaster)
     if (this.floorMesh) {
       this.floorMesh.visible = true;
+      this.floorMesh.userData.isPickPlane = true;
       this.floorMesh.material.opacity = 0;
       this.floorMesh.material.transparent = true;
       this.floorMesh.material.depthWrite = false;

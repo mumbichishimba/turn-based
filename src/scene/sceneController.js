@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GridManager, CoverType } from '../battle/gridManager.js';
+import { GridManager, CoverType, ELEVATION_HEIGHT } from '../battle/gridManager.js';
 import { VfxManager } from '../battle/vfxManager.js';
 import { Faction } from '../data/units.js';
 import { SKILLS, TargetType } from '../data/skills.js';
@@ -238,6 +238,28 @@ export class SceneController {
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
     const hits = this.raycaster.intersectObjects(this.grid.walkableMeshes, false);
     for (const hit of hits) {
+      if (hit.object.userData?.isPickPlane) {
+        // Invisible tactical pick plane (Snap Dungeon): resolve the cell at the elevation actually under the cursor,
+        // nearest-to-camera tier first, so clicks on raised/lowered floors and doorways map to the right tile.
+        const ray = this.raycaster.ray;
+        if (Math.abs(ray.direction.y) > 1e-6) {
+          const tiers = [];
+          for (let e = 6; e >= -6; e--) tiers.push(e);
+          let best = null;
+          for (const e of tiers) {
+            const t = (e * ELEVATION_HEIGHT - ray.origin.y) / ray.direction.y;
+            if (t <= 0) continue;
+            const p = ray.at(t, new THREE.Vector3());
+            const cx = Math.floor(p.x / this.grid.tileSize);
+            const cy = Math.floor(p.z / this.grid.tileSize);
+            const nc = this.grid.getCell(cx, cy, 'surface_0');
+            if (!nc || nc.isVoid || nc.elevation !== e) continue;
+            if (!best || t < best.t) best = { t, x: cx, y: cy };
+          }
+          if (best) return { x: best.x, y: best.y, surfaceId: 'surface_0' };
+        }
+        continue;
+      }
       if (hit.object.material?.transparent && hit.object.material.opacity < 0.5) continue;
       const surfaceId = hit.object.userData?.surfaceId || 'surface_0';
       const cell = hit.object.userData?.gridCell ?? this.grid.worldToGrid(hit.point);

@@ -1,4 +1,4 @@
-import { CoverType } from '../../battle/gridManager.js';
+import { CoverType, ELEVATION_HEIGHT } from '../../battle/gridManager.js';
 import { isCellNonTraversableWaterOrHazard } from './roomCatalog.js';
 import { generateSnapDungeon } from './snapDungeonBuilder.js';
 
@@ -289,7 +289,7 @@ export function generateSnapCombatFloor(rng = Math.random, targetRooms = 7, them
     spacing: config.snapSpacing || 'mixed',
     canvasW: canvasDim,
     canvasH: canvasDim,
-    storyH: 1.6, // Matches GridManager ELEVATION_HEIGHT
+    storyH: ELEVATION_HEIGHT, // Matches GridManager ELEVATION_HEIGHT
     wallH: 4.6,
     faction
   });
