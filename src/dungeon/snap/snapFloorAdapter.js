@@ -126,6 +126,135 @@ function findWalkableInRoom(tiles, width, height, room, preferCenter = true) {
   return candidates;
 }
 
+const NEIGHBORS = [
+  [1, 0],
+  [-1, 0],
+  [0, 1],
+  [0, -1]
+];
+
+function isWalkableTile(t) {
+  return !t.isVoid && t.cover === CoverType.NONE;
+}
+
+// Mirrors GridManager.canStep (+ solid checks) so repair matches in-game movement rules.
+function tileCanStep(a, b) {
+  if (!isWalkableTile(a) || !isWalkableTile(b)) return false;
+  if (a.isStair || b.isStair) return Math.abs(a.elevation - b.elevation) <= 1;
+  return a.elevation === b.elevation;
+}
+
+function floodReach(tiles, width, height, start) {
+  const seen = new Set([start.y * width + start.x]);
+  const q = [start];
+  for (let i = 0; i < q.length; i++) {
+    const c = q[i];
+    for (const [dx, dy] of NEIGHBORS) {
+      const nx = c.x + dx;
+      const ny = c.y + dy;
+      if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+      const k = ny * width + nx;
+      if (seen.has(k) || !tileCanStep(tiles[c.y][c.x], tiles[ny][nx])) continue;
+      seen.add(k);
+      q.push({ x: nx, y: ny });
+    }
+  }
+  return seen;
+}
+
+/**
+ * Safety net: guarantees every walkable room/bridge tile is reachable from the start tile under
+ * GridManager movement rules by carving short stepped bridges to any stranded region.
+ */
+function repairConnectivity(tiles, width, height, start) {
+  for (let guard = 0; guard < 400; guard++) {
+    const seen = floodReach(tiles, width, height, start);
+    // Multi-source BFS from the reached set across ANY tile until an unreached walkable tile is hit.
+    const parent = new Map();
+    const q = [];
+    for (const k of seen) {
+      parent.set(k, -1);
+      q.push(k);
+    }
+    let target = -1;
+    for (let i = 0; i < q.length && target < 0; i++) {
+      const k = q[i];
+      const cx = k % width;
+      const cy = (k - cx) / width;
+      for (const [dx, dy] of NEIGHBORS) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+        const nk = ny * width + nx;
+        if (parent.has(nk)) continue;
+        parent.set(nk, k);
+        if (isWalkableTile(tiles[ny][nx])) {
+          target = nk;
+          break;
+        }
+        q.push(nk);
+      }
+    }
+    if (target < 0) return guard; // nothing stranded
+    const path = [];
+    for (let k = target; k !== -1; k = parent.get(k)) path.push(k);
+    path.reverse(); // path[0] reached tile ... path[n] stranded tile
+    const toT = (k) => tiles[Math.floor(k / width)][k % width];
+    const e0 = toT(path[0]).elevation;
+    const e1 = toT(path[path.length - 1]).elevation;
+    const n = path.length - 1;
+    if (Math.abs(e1 - e0) > Math.max(1, n)) {
+      // Elevation gap too steep to ramp over this distance: entomb the stranded pocket as solid.
+      const comp = new Set([path[n]]);
+      const cq = [path[n]];
+      for (let ci = 0; ci < cq.length; ci++) {
+        const ck = cq[ci];
+        const ccx = ck % width;
+        const ccy = (ck - ccx) / width;
+        for (const [dx, dy] of NEIGHBORS) {
+          const nx = ccx + dx;
+          const ny = ccy + dy;
+          if (nx < 0 || ny < 0 || nx >= width || ny >= height) continue;
+          const nk = ny * width + nx;
+          if (comp.has(nk) || seen.has(nk) || !tileCanStep(tiles[ccy][ccx], tiles[ny][nx])) continue;
+          comp.add(nk);
+          cq.push(nk);
+        }
+      }
+      for (const ck of comp) {
+        const t = tiles[Math.floor(ck / width)][ck % width];
+        t.cover = CoverType.FULL;
+        t.isStair = false;
+      }
+      continue;
+    }
+    for (let i = 1; i < n; i++) {
+      const t = toT(path[i]);
+      if (t.isVoid) t.isBridge = true;
+      t.isVoid = false;
+      t.cover = CoverType.NONE;
+      t.elevation = Math.round(e0 + ((e1 - e0) * i) / n);
+      if (t.roomId < 0) t.roomId = toT(path[n]).roomId;
+    }
+    for (let i = 0; i <= n; i++) {
+      const a = toT(path[i]);
+      const b = i < n ? toT(path[i + 1]) : null;
+      const prev = i > 0 ? toT(path[i - 1]) : null;
+      for (const o of [b, prev]) {
+        if (o && o.elevation !== a.elevation) {
+          a.isStair = true;
+          if (!a.stairDir) {
+            const ak = path[i];
+            const ok = o === b ? path[i + 1] : path[i - 1];
+            a.stairDir = { x: Math.sign((ok % width) - (ak % width)), y: Math.sign(Math.floor(ok / width) - Math.floor(ak / width)) };
+          }
+        }
+      }
+    }
+  }
+  return -1;
+}
+
 function pickEnemyKeys(role, rng) {
   if (role === 'EXIT' || role === 'ANTECHAMBER') {
     return ['archon_vessel', 'striker_shell', 'aether_fusilier'];
@@ -181,44 +310,43 @@ export function generateSnapCombatFloor(rng = Math.random, targetRooms = 7, them
     const w = comp.w;
     const h = comp.h;
 
+    // comp.z / comp.elev are flat row-major typed arrays (index = lz * w + lx).
+    // Codes: 0 = floor, 1 = wall/blocked, 2 = portal/path floor, 6 = outside footprint.
     for (let lz = 0; lz < h; lz++) {
       for (let lx = 0; lx < w; lx++) {
-        const cellCode = comp.z[lz]?.[lx];
-        if (!cellCode) continue;
+        const cellCode = comp.z[lz * w + lx];
+        if (cellCode === 1 || cellCode === 6) continue;
         const gx = r.gx + lx;
         const gz = r.gz + lz;
         if (gx < 0 || gz < 0 || gx >= width || gz >= height) continue;
 
         const t = tiles[gz][gx];
-        if (isCellNonTraversableWaterOrHazard(cellCode)) {
-          t.isVoid = true;
-          t.roomId = idx;
-          t.elevation = Math.round(r.baseY + (comp.elev?.[lz]?.[lx] ?? 0));
-          continue;
-        }
         t.isVoid = false;
         t.roomId = idx;
         t.cover = CoverType.NONE;
-        t.elevation = Math.round(r.baseY + (comp.elev?.[lz]?.[lx] ?? 0));
+        t.elevation = Math.round(r.baseY + (comp.elev?.[lz * w + lx] ?? 0));
       }
     }
 
-    // Stamp cover & internal stairs from comp.items
+    // Stamp cover, hazards & internal stairs from comp.items (items use x,y = local col,row; k = kind)
     for (const item of comp.items || []) {
-      const lx = Math.round(item.x ?? item.lx ?? -1);
-      const lz = Math.round(item.z ?? item.lz ?? -1);
+      const lx = Math.round(item.x ?? -1);
+      const lz = Math.round(item.y ?? -1);
       const gx = r.gx + lx;
       const gz = r.gz + lz;
       if (gx < 0 || gz < 0 || gx >= width || gz >= height) continue;
       const t = tiles[gz][gx];
       if (t.isVoid) continue;
-      const k = String(item.kind || item.type || '').toLowerCase();
-      if (k.includes('stair') || k.includes('ladder')) {
+      const k = String(item.k || item.kind || item.type || '').toLowerCase();
+      if (k === 'hazard' || item.r === 'haz') {
+        t.isVoid = true;
+      } else if (k.includes('stair') || k.includes('ladder')) {
         t.isStair = true;
         t.cover = CoverType.NONE;
-      } else {
-        const cov = classifyItemCover(item);
-        if (cov !== CoverType.NONE) t.cover = cov;
+      } else if (k === 'high') {
+        t.cover = CoverType.FULL;
+      } else if (k === 'low') {
+        t.cover = CoverType.HALF;
       }
     }
 
@@ -407,7 +535,59 @@ export function generateSnapCombatFloor(rng = Math.random, targetRooms = 7, them
   const startWalkables = findWalkableInRoom(tiles, width, height, rooms[0], true);
   const playerSpawn = startWalkables[0] || rooms[0].center;
   const exitWalkables = findWalkableInRoom(tiles, width, height, rooms[exitIdx], true);
-  const exitCell = exitWalkables[0] || rooms[exitIdx].center;
+  let exitCell = exitWalkables[0] || rooms[exitIdx].center;
+
+  // 6a. GridManager only registers stairs that carry a direction: give every stair flag one
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const t = tiles[y][x];
+      if (!t.isStair || t.stairDir) continue;
+      let best = null;
+      for (const [dx, dy] of NEIGHBORS) {
+        const nt = tiles[y + dy]?.[x + dx];
+        if (nt && !nt.isVoid && (!best || nt.elevation > best.e)) best = { e: nt.elevation, dx, dy };
+      }
+      t.stairDir = best ? { x: best.dx, y: best.dy } : { x: 0, y: 1 };
+    }
+  }
+
+  // 6b. Guarantee full connectivity from the player spawn
+  repairConnectivity(tiles, width, height, playerSpawn);
+
+  // 6b2. Repair may have entombed the exit tile: re-pick a reachable one in the exit room
+  {
+    const reached = floodReach(tiles, width, height, playerSpawn);
+    if (!reached.has(exitCell.y * width + exitCell.x)) {
+      const alt = findWalkableInRoom(tiles, width, height, rooms[exitIdx], true).find((c) => reached.has(c.y * width + c.x));
+      if (alt) exitCell = alt;
+    }
+  }
+
+  // 6c. Relocate any terminal that sits on a blocked/unreachable tile
+  {
+    const reached = floodReach(tiles, width, height, playerSpawn);
+    for (const room of rooms) {
+      const term = room.terminal;
+      if (!term || reached.has(term.y * width + term.x)) continue;
+      let alt = findWalkableInRoom(tiles, width, height, room, true).find((c) => reached.has(c.y * width + c.x));
+      if (!alt) {
+        let bestD = Infinity;
+        for (const k of reached) {
+          const x = k % width;
+          const y = (k - x) / width;
+          const d = Math.hypot(x - room.center.x, y - room.center.y);
+          if (d < bestD) {
+            bestD = d;
+            alt = { x, y };
+          }
+        }
+      }
+      if (alt) {
+        term.x = alt.x;
+        term.y = alt.y;
+      }
+    }
+  }
 
   // 7. Spawn enemy pods in non-START rooms
   const pods = [];
