@@ -225,9 +225,12 @@ export class UnitController {
     this.armor = Math.max(0, this.armor - amount);
   }
 
-  addStatus(type, duration = 1, magnitude = 0, sourceUnit = null) {
+  addStatus(type, duration = 1, magnitude = 0, sourceUnit = null, rng = Math.random) {
     if (type === StatusType.NONE) return false;
     if (NEGATIVE_STATUSES.has(type) && this.hasStatus(StatusType.IMMUNE)) {
+      return false;
+    }
+    if (NEGATIVE_STATUSES.has(type) && this.hasStatus(StatusType.HUNKERED) && rng() < 0.25) {
       return false;
     }
     this.removeStatus(type);

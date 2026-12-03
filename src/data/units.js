@@ -35,7 +35,8 @@ export const UNIT_BLUEPRINTS = Object.freeze({
   },
   aether_fusilier: {
     archetype: 'aether_fusilier', name: 'Aether-Fusilier', faction: Faction.MAGITECH_AI, color: 0xd946ef,
-    maxHp: 8, armor: 0, spd: 100, moveRange: 5, attackRange: 7, baseDamage: 4, aim: 75, baseCritChance: 10,
+    maxHp: 8, armor: 0, spd: 100, moveRange: 5, attackRange: 7, baseDamage: 3, aim: 70, baseCritChance: 10,
+    pointBlankPenalty: -30,
     skills: ['suppressive_beam', 'arcane_mark']
   },
   archon_vessel: {

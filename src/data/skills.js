@@ -30,10 +30,10 @@ export const EffectType = Object.freeze({
 export const SKILLS = Object.freeze({
   // --- Radiant Skills ---
   shield_bash: {
-    id: 'shield_bash', name: 'Shield Bash', apCost: 1, cooldown: 2, atDelay: 12,
+    id: 'shield_bash', name: 'Shield Bash', apCost: 1, cooldown: 1, atDelay: 12,
     targetType: TargetType.ENEMY, range: 1, aoeRadius: 0, requiresLos: true,
-    effectType: EffectType.KNOCKBACK, baseDamageOverride: 5, armorShred: 1, flatAmount: 2,
-    desc: '5 DMG + shreds 1 Armor + 1-tile knockback (+2 dmg on wall slam)'
+    effectType: EffectType.KNOCKBACK, baseDamageOverride: 4, armorShred: 1, flatAmount: 2,
+    desc: '4 DMG + shreds 1 Armor + 1-tile knockback (+2 dmg on wall slam, triggers zone)'
   },
   aegis_stance: {
     id: 'aegis_stance', name: 'Aegis Stance', apCost: 1, cooldown: 2, atDelay: 10, isSupport: true,
@@ -55,20 +55,22 @@ export const SKILLS = Object.freeze({
   },
   pinning_shot: {
     id: 'pinning_shot', name: 'Pinning Shot', apCost: 1, cooldown: 2, atDelay: 10,
-    targetType: TargetType.ENEMY, range: 8, rangeProfile: 'long', aoeRadius: 0, requiresLos: true,
-    effectType: EffectType.DAMAGE, damageMult: 0.75,
+    targetType: TargetType.ENEMY, range: 12, rangeProfile: 'long', aoeRadius: 0, requiresLos: true,
+    effectType: EffectType.DAMAGE, baseDamageOverride: 4, atDelayTarget: 15,
     applyStatus: StatusType.PINNED, statusDuration: 1,
-    desc: '75% dmg + Pinned (-2 Move, no Overwatch)'
+    desc: '4 DMG + Pinned (1T) + +15 AT Delay on target'
   },
   radiant_execution: {
     id: 'radiant_execution', name: 'Radiant Execution', apCost: 2, cooldown: 3, atDelay: 22,
-    targetType: TargetType.ENEMY, range: 8, rangeProfile: 'long', aoeRadius: 0, requiresLos: true,
-    effectType: EffectType.DAMAGE, damageMult: 1.25, armorShred: 1, ignoresHalfCover: true,
-    bonusCritDamagePct: 0.5, bonusVsStatus: StatusType.SHOCKED,
-    desc: '125% dmg, shreds 1 Armor, ignores Half Cover, 2.0x crit vs Flanked/Shocked'
+    targetType: TargetType.ENEMY, range: 12, rangeProfile: 'long', aoeRadius: 0, requiresLos: true,
+    effectType: EffectType.DAMAGE, baseDamageOverride: 6, bonusVsLowHpOrExposed: 3,
+    element: 'RADIANT', armorShred: 1, ignoresHalfCover: true,
+    grazeDamageOverride: 3, grazeStripShield: 1,
+    bonusCritDamagePct: 0.15, bonusVsStatus: StatusType.SHOCKED,
+    desc: '6 DMG (+3 vs <50% HP/Exposed), +50% vs Shields, Graze deals 3 DMG & strips 1 Shield'
   },
   venomous_cloud: {
-    id: 'venomous_cloud', name: 'Venomous Cloud', apCost: 1, cooldown: 3, atDelay: 15,
+    id: 'venomous_cloud', name: 'Venomous Cloud', apCost: 1, cooldown: 2, atDelay: 15,
     targetType: TargetType.GROUND_AOE, range: 6, aoeRadius: 1, requiresLos: true,
     effectType: EffectType.LINGERING_ZONE, zoneKind: 'TOXIC_MIRE', zoneTurns: 2, tickDamage: 2,
     applyStatus: StatusType.POISONED,
@@ -81,11 +83,11 @@ export const SKILLS = Object.freeze({
     desc: 'Ally gains +15% Aim & +1 Range for 1T (Act-then-Move)'
   },
   arc_bolt: {
-    id: 'arc_bolt', name: 'Arc Bolt', apCost: 1, cooldown: 2, atDelay: 12,
+    id: 'arc_bolt', name: 'Arc Bolt', apCost: 1, cooldown: 0, atDelay: 12,
     targetType: TargetType.ENEMY, range: 6, rangeProfile: 'medium', aoeRadius: 0, requiresLos: true,
-    effectType: EffectType.CHAIN, damageMult: 1.0, chainTargets: 1, chainRadius: 2,
+    effectType: EffectType.CHAIN, baseDamageOverride: 3, element: 'LIGHTNING', chainTargets: 1, chainRadius: 2,
     applyStatus: StatusType.SHOCKED, statusDuration: 1,
-    desc: 'Chains to 1 enemy within 2 tiles + Shocked'
+    desc: '3 DMG, chains to 1 enemy within 2 tiles + Shocked (+50% vs Shields)'
   },
   gale_surge: {
     id: 'gale_surge', name: 'Gale Surge', apCost: 1, cooldown: 3, atDelay: 15,
@@ -94,7 +96,7 @@ export const SKILLS = Object.freeze({
     desc: '3x3 AoE, 50% dmg + pushes 1 tile, shatters cover, disperses Venom'
   },
   glacial_rime: {
-    id: 'glacial_rime', name: 'Glacial Rime', apCost: 1, cooldown: 3, atDelay: 15,
+    id: 'glacial_rime', name: 'Glacial Rime', apCost: 1, cooldown: 2, atDelay: 15,
     targetType: TargetType.GROUND_AOE, range: 6, aoeRadius: 1, requiresLos: true,
     effectType: EffectType.LINGERING_ZONE, zoneKind: 'BLACK_ICE', zoneTurns: 2, tickDamage: 1,
     applyStatus: StatusType.CHILLED,
@@ -114,17 +116,17 @@ export const SKILLS = Object.freeze({
   },
   iron_mend: {
     id: 'iron_mend', name: 'Iron Mend', apCost: 1, cooldown: 2, atDelay: 12, isSupport: true,
-    targetType: TargetType.ALLY, range: 5, allowSelf: true, requiresLos: false,
+    targetType: TargetType.ALLY, range: 4, allowSelf: true, requiresLos: false,
     effectType: EffectType.HEAL_BUFF, flatAmount: 4,
     applyStatus: StatusType.IRON_ARMOR, statusDuration: 1, statusMagnitude: 2,
     desc: 'Heals ally (4 HP) + +2 Armor (1T · Act-then-Move)'
   },
   magma_fissure: {
-    id: 'magma_fissure', name: 'Magma Fissure', apCost: 1, cooldown: 3, atDelay: 16,
+    id: 'magma_fissure', name: 'Magma Fissure', apCost: 2, cooldown: 3, atDelay: 16,
     targetType: TargetType.GROUND_AOE, range: 5, aoeRadius: 1, requiresLos: true,
     effectType: EffectType.LINGERING_ZONE, zoneKind: 'MOLTEN_SLAG', zoneTurns: 2, tickDamage: 2,
     applyStatus: StatusType.BURNING, destroysCoverOnCast: true,
-    desc: '3x3 Molten Slag (2T): 2 Fire DMG + Burn, pools in y=-1, Ignites Venom'
+    desc: '3x3 Molten Slag (2T): 2 Fire DMG + Burn, shatters Full Cover, Ignites Venom'
   },
   purifying_pulse: {
     id: 'purifying_pulse', name: 'Purifying Pulse', apCost: 1, cooldown: 2, atDelay: 10, isSupport: true,
@@ -143,34 +145,34 @@ export const SKILLS = Object.freeze({
   rending_slash: {
     id: 'rending_slash', name: 'Rending Slash', apCost: 1, cooldown: 2, atDelay: 12,
     targetType: TargetType.ENEMY, range: 1, aoeRadius: 0, requiresLos: true,
-    effectType: EffectType.DAMAGE, damageMult: 1.0, armorShred: 2,
+    effectType: EffectType.DAMAGE, baseDamageOverride: 4, armorShred: 1,
     applyStatus: StatusType.BLEEDING, statusDuration: 2, statusMagnitude: 1,
-    desc: 'Shreds 2 Armor + Bleeding (1 dmg/turn, 2 turns)'
+    desc: '4 DMG + shreds 1 Armor + Bleeding (1 dmg/turn, 2 turns)'
   },
   suppressive_beam: {
     id: 'suppressive_beam', name: 'Suppressive Beam', apCost: 2, cooldown: 2, atDelay: 20,
     targetType: TargetType.ENEMY, range: 7, aoeRadius: 0, requiresLos: true,
     effectType: EffectType.SUPPRESS,
     applyStatus: StatusType.SUPPRESSED, statusDuration: 1,
-    desc: 'Locks target (-25% Aim, reaction shot on move)'
+    desc: 'Locks target (-25% Aim, reaction shot on move, 1T)'
   },
   arcane_mark: {
     id: 'arcane_mark', name: 'Arcane Mark', apCost: 1, cooldown: 2, atDelay: 10,
     targetType: TargetType.ENEMY, range: 7, aoeRadius: 0, requiresLos: true,
     effectType: EffectType.DEBUFF_ONLY,
     applyStatus: StatusType.MARKED, statusDuration: 2,
-    desc: 'Marked (+15% enemy Hit for 2 turns)'
+    desc: 'Marked (+15% enemy Hit, -10% Cover Defense for 2 turns)'
   },
   telegraphed_rift: {
     id: 'telegraphed_rift', name: 'Telegraphed Rift', apCost: 1, cooldown: 3, atDelay: 18,
     targetType: TargetType.GROUND_AOE, range: 6, aoeRadius: 1, requiresLos: true,
-    effectType: EffectType.TELEGRAPH_RIFT, flatAmount: 6, riftDelayAT: 40,
-    desc: 'Marks 3x3 zone; detonates at AT +40 (6 dmg, destroys cover)'
+    effectType: EffectType.TELEGRAPH_RIFT, flatAmount: 4, riftDelayAT: 40,
+    desc: 'Marks 3x3 zone; detonates at AT +40 (4-6 dmg by wave, destroys cover)'
   },
   siphon_ward: {
-    id: 'siphon_ward', name: 'Siphon Ward', apCost: 1, cooldown: 3, atDelay: 12,
+    id: 'siphon_ward', name: 'Siphon Ward', apCost: 1, cooldown: 2, atDelay: 12,
     targetType: TargetType.ALLY, range: 5, allowSelf: true, requiresLos: false,
-    effectType: EffectType.SHIELD, flatAmount: 3,
-    desc: 'Grants +3 Shield HP to self/ally within 5 tiles'
+    effectType: EffectType.SHIELD, flatAmount: 2,
+    desc: 'Grants +2 Shield HP (+3/+4 in Wave 2-3) to self/ally within 5 tiles'
   }
 });

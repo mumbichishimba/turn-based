@@ -759,7 +759,11 @@ export class CombatManager {
 
   _getBonusForTurn(turnNum) {
     if (turnNum <= 0 || turnNum % 4 !== 0) return null;
-    return AT_BONUSES[(Math.floor(turnNum / 4) - 1) % AT_BONUSES.length];
+    const livingUnits = this.units.filter((u) => !u.isDead()).length;
+    const maxSlots = this.wave <= 1 ? 1 : Math.min(2, Math.max(1, Math.floor(livingUnits / 4)));
+    const slotInterval = Math.max(4, Math.ceil(livingUnits / maxSlots));
+    if (turnNum % slotInterval !== 0) return null;
+    return AT_BONUSES[(Math.floor(turnNum / slotInterval) - 1) % AT_BONUSES.length];
   }
 
   // --- Trails AT-Bar Advancement ---
@@ -842,7 +846,8 @@ export class CombatManager {
 
     // Apply 1B AT-Bar Turn Bonus
     if (slotBonus === 'HEAL') {
-      const healAmt = Math.max(1, Math.round(this.activeUnit.maxHp * 0.25));
+      const rawHeal = Math.max(1, Math.round(this.activeUnit.maxHp * 0.25));
+      const healAmt = this.wave <= 1 ? Math.min(2, rawHeal) : rawHeal;
       this.activeUnit.heal(healAmt);
       this._emitFloat(this.activeUnit.mesh.position.clone(), `+${healAmt} HP`, 'heal');
       this._log(`${this.activeUnit.data.name} triggers AT-Bar HEAL (+${healAmt} HP)!`, 'player');
@@ -1220,12 +1225,13 @@ export class CombatManager {
 
       case EffectType.SHIELD:
         if (targetUnit) {
-          targetUnit.addShield(skill.flatAmount);
-          this._emitFloat(targetUnit.mesh.position.clone(), `+${skill.flatAmount} SHD`, 'shield');
+          const shieldAmt = this.wave >= 3 ? Math.min(4, (skill.flatAmount || 2) + 2) : this.wave === 2 ? Math.min(3, (skill.flatAmount || 2) + 1) : Math.min(2, skill.flatAmount || 2);
+          targetUnit.addShield(shieldAmt);
+          this._emitFloat(targetUnit.mesh.position.clone(), `+${shieldAmt} SHD`, 'shield');
           if (this.vfx) {
             this.vfx.spawnShockwave(this.grid.gridToWorld(targetUnit.gridPos.x, targetUnit.gridPos.y, 0), 0xd946ef, 1.4, 0.4);
           }
-          this._log(`${targetUnit.data.name} gains +${skill.flatAmount} Shield.`, 'enemy');
+          this._log(`${targetUnit.data.name} gains +${shieldAmt} Shield (Wave ${this.wave}).`, 'enemy');
         }
         break;
 
@@ -1239,8 +1245,10 @@ export class CombatManager {
             await this.vfx.spawnProjectile(unit.mesh.position.clone(), targetUnit.mesh.position.clone(), 0xe879f9, 44);
           }
           unit.suppressingTarget = targetUnit;
-          targetUnit.addStatus(StatusType.SUPPRESSED, skill.statusDuration, 0, unit);
+          const dur = skill.statusDuration ?? 1;
+          targetUnit.addStatus(StatusType.SUPPRESSED, dur, 0, unit);
           this._emitFloat(targetUnit.mesh.position.clone(), 'SUPPRESSED', 'miss');
+          this._log(`-> ${targetUnit.data.name} (${targetUnit.gridPos.x},${targetUnit.gridPos.y}) afflicted with +SUPPRESSED (${dur}T: -25% Aim, reaction shot on move).`, 'enemy');
         }
         break;
 
@@ -1249,19 +1257,22 @@ export class CombatManager {
           if (this.vfx) {
             await this.vfx.spawnProjectile(unit.mesh.position.clone(), targetUnit.mesh.position.clone(), 0xd946ef, 48);
           }
-          targetUnit.addStatus(skill.applyStatus, skill.statusDuration, 0, unit);
+          const dur = skill.statusDuration ?? 2;
+          targetUnit.addStatus(skill.applyStatus, dur, 0, unit);
           this._emitFloat(targetUnit.mesh.position.clone(), 'MARKED', 'crit');
+          this._log(`-> ${targetUnit.data.name} (${targetUnit.gridPos.x},${targetUnit.gridPos.y}) afflicted with +${skill.applyStatus} (${dur}T: +15% Aim, -10% Cover).`, 'enemy');
         }
         break;
 
       case EffectType.TELEGRAPH_RIFT: {
         const riftId = `rift_${++this._riftCounter}`;
+        const riftDmg = this.wave >= 3 ? 6 : this.wave === 2 ? 5 : 4;
         if (this.vfx) {
           await this.vfx.spawnProjectile(unit.mesh.position.clone(), this.grid.gridToWorld(targetCell.x, targetCell.y, 0.4), 0xd946ef, 44);
         }
-        this.grid.createTelegraphedRift(riftId, targetCell, skill.aoeRadius, skill.flatAmount, unit);
+        this.grid.createTelegraphedRift(riftId, targetCell, skill.aoeRadius, riftDmg, unit);
         this.timeline.push({ kind: 'rift', at: skill.riftDelayAT || 40, ref: riftId });
-        this._log(`3×3 Telegraphed Rift placed! Detonates at AT +${skill.riftDelayAT || 40}.`, 'rift');
+        this._log(`3×3 Telegraphed Rift placed at (${targetCell.x},${targetCell.y})! Detonates at AT +${skill.riftDelayAT || 40} for ${riftDmg} DMG.`, 'rift');
         break;
       }
 
@@ -1285,9 +1296,10 @@ export class CombatManager {
             : 0x38bdf8;
           this.vfx.spawnShockwave(this.grid.gridToWorld(targetCell.x, targetCell.y, 0.1), zCol, 3.4, 0.5);
         }
+        const turns = skill.zoneTurns ?? 2;
         this.spawnLingeringZone({
           cells: zoneCells,
-          turnsRemaining: skill.zoneTurns ?? 2,
+          turnsRemaining: turns,
           ownerId: unit.id,
           ownerSide: unit.data.faction === Faction.RADIANT ? 'PLAYER' : 'ENEMY',
           kind: skill.zoneKind || 'HAZARD',
@@ -1295,6 +1307,10 @@ export class CombatManager {
           applyStatus: skill.applyStatus || null,
           destroysCoverOnCast: Boolean(skill.destroysCoverOnCast)
         });
+        this._log(
+          `-> ${skill.name} deployed at (${targetCell.x},${targetCell.y}) [${rad * 2 + 1}x${rad * 2 + 1}, ${turns}T${skill.applyStatus ? `, +${skill.applyStatus}` : ''}].`,
+          unit.data.faction === Faction.RADIANT ? 'player' : 'enemy'
+        );
         break;
       }
 
@@ -1388,6 +1404,9 @@ export class CombatManager {
           this._log(`Ledge drop! ${victim.data.name} takes +${fallDmg} fall DMG.`, 'player');
         }
       }
+      if (!victim.isDead() && this.getLingeringZoneAt(victim.gridPos.x, victim.gridPos.y)) {
+        this._tickLingeringZonesForUnit(victim);
+      }
     }
   }
 
@@ -1440,10 +1459,19 @@ export class CombatManager {
     if (result.consumedShocked) defender.removeStatus(StatusType.SHOCKED);
 
     defender.applyResolvedDamage(result.shieldDamage, result.hpDamage);
+    if (result.grazeStripShield > 0 && defender.shield > 0) {
+      defender.shield = Math.max(0, defender.shield - result.grazeStripShield);
+    }
     if (hadShield && defender.shield === 0) soundManager.playShieldBreak();
     if (result.isCrit) {
       soundManager.playCrit();
       if (this.onShake) this.onShake(0.18, 120);
+    }
+
+    const pushAt = (result.atDelay || 0) + (mod.atDelayTarget || 0);
+    if (pushAt > 0 && !defender.isDead()) {
+      const defEntry = this.timeline.find((e) => e.kind === 'unit' && e.ref === defender);
+      if (defEntry) defEntry.at += pushAt;
     }
 
     // Shatter Rounds relic: Radiant basic attacks crack adjacent Full Cover near target
@@ -1469,15 +1497,21 @@ export class CombatManager {
     } else {
       details.push(`${result.hpDamage} HP`);
     }
+    if (result.grazeStripShield > 0) details.push(`-${result.grazeStripShield} Shield`);
     if (result.armorShred > 0) details.push(`-${result.armorShred} Armor`);
-    if (!defender.isDead() && mod.applyStatus) {
+    if (pushAt > 0) details.push(`+${pushAt} AT Delay`);
+    if (!result.isGraze && !defender.isDead() && mod.applyStatus) {
       defender.addStatus(mod.applyStatus, mod.statusDuration ?? 1, mod.statusMagnitude ?? 0, attacker);
       details.push(`+${mod.applyStatus}`);
     }
 
-    this._emitFloat(defPos, result.isCrit ? `CRIT -${result.totalDamage}!` : `-${result.totalDamage}`, result.isCrit ? 'crit' : 'damage');
+    this._emitFloat(
+      defPos,
+      result.isCrit ? `CRIT -${result.totalDamage}!` : result.isGraze ? `GRAZE -${result.totalDamage}` : `-${result.totalDamage}`,
+      result.isCrit ? 'crit' : result.isGraze ? 'miss' : 'damage'
+    );
     this._log(
-      `${attacker.data.name}'s ${atkName} ${result.isCrit ? 'CRIT-hits' : 'hits'} ${defender.data.name} for ${result.totalDamage} DMG (${details.join(', ')}).`,
+      `${attacker.data.name}'s ${atkName} ${result.isCrit ? 'CRIT-hits' : result.isGraze ? 'grazes' : 'hits'} ${defender.data.name} for ${result.totalDamage} DMG (${details.join(', ')}).`,
       result.isCrit ? 'crit' : (attacker.data.faction === Faction.RADIANT ? 'player' : 'enemy')
     );
 
