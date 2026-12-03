@@ -6,6 +6,7 @@ import {
   stampAdaptedArchetype,
   ensureRoomInternalTraversal
 } from './adaptedRoomElements.js';
+import { getDungeonFloorType } from '../data/floorTypes.js';
 
 const SLOT_SIZE = MACRO_SLOT_SIZE;
 const MACRO_SIZE = 3; // 3x3 slots = 72x72 tiles
@@ -147,11 +148,14 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
 
   // Stamp room archetypes, cover, terminals, and patrol loops
   const pods = [];
+  const floorType = getDungeonFloorType(theme);
   for (const slot of slots) {
     slot.terminal = null;
     slot.prop = null;
     slot.mechanism = null;
-    slot.biome = theme === 'cliffside_bridge' ? 'cliffside' : theme === 'sunken_orrery' ? 'orrery' : theme === 'relic_sanctum' ? 'sanctum' : 'ruins';
+    slot.biome =
+      floorType?.biome ??
+      (theme === 'cliffside_bridge' ? 'cliffside' : theme === 'sunken_orrery' ? 'orrery' : theme === 'relic_sanctum' ? 'sanctum' : 'ruins');
 
     if (slot.role === 'START') {
       slot.archetype = 'start_sanctuary';
@@ -188,8 +192,16 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
       }
     } else {
       const basePool = slot.elevation === 0 && !flatMode ? COMBAT_ARCHETYPES_LOW : COMBAT_ARCHETYPES_HIGH;
-      const themed = THEME_WEIGHTS[theme]?.filter((a) => basePool.includes(a));
-      const pool = themed && themed.length > 0 && rng() < 0.75 ? themed : basePool;
+      let pool;
+      if (floorType) {
+        pool = basePool.filter((archetype) => floorType.archetypes.includes(archetype));
+      } else {
+        const themed = THEME_WEIGHTS[theme]?.filter((a) => basePool.includes(a));
+        pool = themed && themed.length > 0 && rng() < 0.75 ? themed : basePool;
+      }
+      if (pool.length === 0) {
+        throw new Error(`Floor type "${theme}" has no compatible combat rooms for elevation ${slot.elevation}.`);
+      }
       const arch = pool[Math.floor(rng() * pool.length)];
       slot.archetype = arch;
       const archMeta = ROOM_ARCHETYPE_BY_ID.get(arch);

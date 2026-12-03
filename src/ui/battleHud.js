@@ -7,6 +7,7 @@ import { TimeScale } from '../utils/rng.js';
 import gsap from 'gsap';
 import { gsapDuration, gsapFadeIn, gsapFadeOut } from '../utils/gsapAnimation.js';
 import { downloadActionLog } from '../utils/actionLog.js';
+import { DUNGEON_FLOOR_TYPES } from '../data/floorTypes.js';
 
 export class BattleHUD {
   constructor(callbacks = {}) {
@@ -30,6 +31,7 @@ export class BattleHUD {
     this.hoverTipEl = document.getElementById('hud-hover-tip');
 
     this.selectRoomType = document.getElementById('select-room-type');
+    this.missionRoomGridEl = document.getElementById('mission-room-grid');
     this.btnSpeed = document.getElementById('btn-speed');
     this.btnSfxToggle = document.getElementById('btn-sfx-toggle');
     this.seedBadgeEl = document.getElementById('seed-badge');
@@ -56,7 +58,8 @@ export class BattleHUD {
     this.btnRedeploy = document.getElementById('btn-redeploy');
     this.btnExportActions = document.getElementById('btn-export-actions');
 
-    this.selectedRoom = this.selectRoomType?.value || 'bsp_arena';
+    this._renderFloorTypeOptions();
+    this.selectedRoom = this.selectRoomType?.value || 'standard_patrol';
     this.selectedSquad = 'standard';
     this.activeAcademyTab = 'squad';
     this.inputMode = 'move';
@@ -65,6 +68,30 @@ export class BattleHUD {
     this.meleeDirection = null;
 
     this._bindEvents();
+  }
+
+  _renderFloorTypeOptions() {
+    if (this.selectRoomType) {
+      this.selectRoomType.innerHTML = `${DUNGEON_FLOOR_TYPES.map(
+        (type) => `<option value="${type.id}"${type.id === 'standard_patrol' ? ' selected' : ''}>${type.name}</option>`
+      ).join('')}<option value="ancient_fortress">Ancient Fortress (Multi-Level)</option>`;
+    }
+
+    if (this.missionRoomGridEl) {
+      const floorCards = DUNGEON_FLOOR_TYPES.map(
+        (type) => `
+          <button class="mission-card${type.id === 'standard_patrol' ? ' is-selected' : ''}" data-room="${type.id}" type="button">
+            <strong>${type.name}</strong>
+            <span>${type.description}</span>
+          </button>`
+      );
+      floorCards.push(`
+        <button class="mission-card" data-room="ancient_fortress" type="button">
+          <strong>Ancient Fortress</strong>
+          <span>Fixed multi-level fortress arena with patrol encounters.</span>
+        </button>`);
+      this.missionRoomGridEl.innerHTML = floorCards.join('');
+    }
   }
 
   setSeed(seed) {

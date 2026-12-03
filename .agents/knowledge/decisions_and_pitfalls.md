@@ -24,6 +24,7 @@
    `(grid, enemyAI, scene, onHudUpdate, vfx = null, onFloatText = null, opts = {})`
    Always guard optional `floor.sealCells || []` and optional `enemyAI` / `vfx` in headless tests.
 6. **Three.js Resource & Colorspace Rules:** Running Three.js `r187`: use `THREE.SRGBColorSpace` / `THREE.NoColorSpace` (not deprecated `sRGBEncoding`), and deduplicate shared `geometry`/`material` instances in `Set`s before `.dispose()` (as in `RoomViewer._clearProps()` and `assetCache.js`).
+7. **Enemy Turn Progress:** `_runEnemyTurn` must not repeat an action if AP, action availability, AT delay, free-action state, and position all remain unchanged. Such a no-op is logged and ends the enemy's turn; legitimate AP-free actions must still advance a tracked turn value such as `turnActionDelay`.
 
 ---
 

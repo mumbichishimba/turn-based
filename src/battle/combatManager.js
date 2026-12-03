@@ -7,6 +7,7 @@ import { StatusType } from '../data/statuses.js';
 import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
 import { generateDungeonFloor, generateSingleRoomPreview } from './dungeonGenerator.js';
+import { getDungeonFloorType } from '../data/floorTypes.js';
 import { buildAncientFortress } from '../dungeon/ancientFortress.js';
 import { UnitController } from './unitController.js';
 import { resolveAttack } from './damageCalculator.js';
@@ -210,12 +211,13 @@ export class CombatManager {
       }
       if (floor.bounds) this.grid.setActiveBounds(floor.bounds);
       const previewBiome = isPreview ? floor.rooms[0]?.biome : null;
+      const floorTypeBiome = getDungeonFloorType(floorTheme)?.biome;
       const gridTheme =
-        floorTheme === 'cliffside_bridge' || previewBiome === 'cliffside'
+        floorTheme === 'cliffside_bridge' || floorTypeBiome === 'cliffside' || previewBiome === 'cliffside'
           ? 'cliffside'
-          : floorTheme === 'sunken_orrery' || previewBiome === 'orrery'
+          : floorTheme === 'sunken_orrery' || floorTypeBiome === 'orrery' || previewBiome === 'orrery'
           ? 'orrery'
-          : floorTheme === 'relic_sanctum' || previewBiome === 'sanctum'
+          : floorTheme === 'relic_sanctum' || floorTypeBiome === 'sanctum' || previewBiome === 'sanctum'
           ? 'sanctum'
           : 'default';
       const roomBiomes = new Map(floor.rooms.map((r) => [r.id, r.biome]));
@@ -1577,7 +1579,32 @@ export class CombatManager {
   async _runEnemyTurn(unit) {
     while (!unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
       const action = this.enemyAI.chooseAction(unit, this.units, this.grid);
+      const before = {
+        ap: unit.ap,
+        canMove: unit.canMove,
+        canAct: unit.canAct,
+        turnActionDelay: unit.turnActionDelay,
+        hasZeroApAvailable: unit.hasZeroApAvailable,
+        x: unit.gridPos.x,
+        y: unit.gridPos.y
+      };
       await this.executeAction(unit, action);
+      const madeProgress =
+        unit.ap !== before.ap ||
+        unit.canMove !== before.canMove ||
+        unit.canAct !== before.canAct ||
+        unit.turnActionDelay !== before.turnActionDelay ||
+        unit.hasZeroApAvailable !== before.hasZeroApAvailable ||
+        unit.gridPos.x !== before.x ||
+        unit.gridPos.y !== before.y;
+      if (!madeProgress && !unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
+        this._log(`${unit.data.name}'s ${action.type || 'unknown'} action made no progress; ending its turn.`, 'system');
+        unit.canMove = false;
+        unit.canAct = false;
+        unit.ap = 0;
+        this.endActiveUnitTurn();
+        break;
+      }
       if (action.type === 'wait') break;
       if (!unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
         await sleep(320);

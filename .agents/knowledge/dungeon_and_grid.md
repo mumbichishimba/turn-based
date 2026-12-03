@@ -19,10 +19,21 @@ Every generated floor enforces an anti-softlock progression loop (verified with 
 - **`ANTECHAMBER`** (`elevation 1` unless `verticality: 'flat'`): `fortified_sanctum` with Relic Altar (`prop: 'relic_altar'`), separated from `EXIT` by the **Aether Seal** (`sealCells`).
 - **`EXIT`** (`elevation 1` unless `flat`): `8×8` `extraction_pad` (`sanctum` biome) containing `exitCell`.
 
+### Standard Floor Types (`src/data/floorTypes.js`)
+The Mission Menu selects one of six standard floor types for each generated floor:
+- **Rivered Floors:** causeways, aqueducts, weirs, and bridges.
+- **Standard Patrol Strata:** baseline halls, galleries, cross-roads, and open lanes.
+- **Cavernous / Organic Strata:** caves, gorges, sinkholes, and natural ledges.
+- **Military / Garrison Strata:** bastions, barracks, crossfire lanes, and fortified rooms.
+- **Research Lab / Runic Conduit Strata:** conduits, observation rooms, mechanisms, and volatile chambers.
+- **Catacomb & Ossuary Floors:** crypts, burial galleries, and enclosed lanes.
+
+Each type strictly filters eligible `COMBAT` archetypes by the room's elevation/flat-mode pool; it never falls back to unrelated combat rooms. Graph-critical `START`, `KEY_A`, `KEY_B`, `BONUS`, `ANTECHAMBER`, and `EXIT` rooms retain their existing roles and behavior. The wider special-floor progression (Warden/Vault, Safe Haven, Gauntlet, Apex Boss, and Pocket Dungeon) is not part of this catalog.
+
 ### Portals & Sizing Options
 - **Single Edge Connector (`computeEdgePortals`):** Adjacent macro-slots share **1 centered corridor** (`3` tiles wide, `halfWidth: 1` when overlap permits; no parallel divider walls). `0 ↔ 1` transitions stamp **Grand Staircases** (`isStair = true`) and 3D stone door jambs (`buildPortalFrames` in `src/scene/roomBuilder3D.js`).
 - **Room Size Tiers (`ROOM_SIZE_TIERS`):** `SMALL` (`8–10`), `STANDARD` (`10–12`), `LARGE` (`13–15`), `HUGE` (`16–18`), with `45%` chance on `STANDARD`/`LARGE` to add asymmetric rectangular side-padding (`+3..+5` tiles: `gallery`, `balcony`, `flank_cover`).
-- **Mission Setup Options:** `Floor Size` (`3x3`/`4x4`/`5x5`), `Room Size` (`mixed`/`small`/`standard`/`large`/`huge`), `Verticality` (`standard` stepped vs `flat` elevation `0` only — `stampPaddedStrip` checks `flatMode`), and `Cover Density` (`sparse`/`normal`/`dense`).
+- **Mission Setup Options:** floor type, `Floor Size` (`3x3`/`4x4`/`5x5`), `Room Size` (`mixed`/`small`/`standard`/`large`/`huge`), `Verticality` (`standard` stepped vs `flat` elevation `0` only — `stampPaddedStrip` checks `flatMode`), and `Cover Density` (`sparse`/`normal`/`dense`).
 
 ---
 

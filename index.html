@@ -31,17 +31,10 @@
       <!-- Left-edge vertical Trails-style AT-Bar -->
       <aside id="hud-at-bar" class="hud-at-bar" aria-label="Turn Order Timeline"></aside>
 
-      <!-- Top-right compact controls + combat log -->
+      <!-- Tactical toolbar and combat log -->
       <header class="hud-top-right">
         <div class="top-actions">
-          <select id="select-room-type" class="top-select" aria-label="Select Dungeon Floor Theme">
-            <option value="dungeon_floor" selected>Mixed Dungeon</option>
-            <option value="ancient_fortress">Ancient Fortress (Multi-Level)</option>
-            <option value="bsp_arena">BSP Ruins Floor</option>
-            <option value="cliffside_bridge">Cliffside Bridge Floor</option>
-            <option value="sunken_orrery">Sunken Orrery Floor</option>
-            <option value="relic_sanctum">Relic Sanctum Floor</option>
-          </select>
+          <select id="select-room-type" class="top-select" aria-label="Select Dungeon Floor Type"></select>
           <button id="btn-layer-view" class="top-btn" type="button" title="Toggle Overlapping Surface Auto-Fade">Layer: Auto</button>
           <button id="btn-fow-toggle" class="top-btn" type="button" title="Toggle Fog of War [G]">FoW: On</button>
           <button id="btn-sfx-toggle" class="top-btn" type="button" title="Toggle Procedural SFX">SFX: On</button>
@@ -62,7 +55,7 @@
       <!-- Hover tactical tooltip -->
       <div id="hud-hover-tip" class="hud-hover-tip" hidden></div>
 
-      <!-- Bottom-center 5-action tactical bar -->
+      <!-- Bottom tactical action dock -->
       <nav id="hud-action-bar" class="hud-action-bar" aria-label="Tactical Actions"></nav>
 
       <!-- Bottom-right active unit status & 2-AP pips -->
@@ -89,34 +82,13 @@
       <div id="hud-mission-modal" class="modal-backdrop" hidden>
         <div class="modal-panel mission-panel" role="dialog" aria-modal="true" aria-labelledby="mission-title">
           <div class="modal-header">
-            <h2 id="mission-title">Mission Setup — Arena & Modifiers</h2>
+            <h2 id="mission-title">Mission Setup — Floor Type &amp; Modifiers</h2>
             <button id="btn-close-mission" class="top-btn" type="button">Close</button>
           </div>
 
           <div class="mission-section">
-            <div class="mission-label">1. Select Arena Room</div>
-            <div class="mission-grid" id="mission-room-grid">
-              <button class="mission-card is-selected" data-room="dungeon_floor" type="button">
-                <strong>Dungeon Floor</strong>
-                <span>48×48 5-room floor, 3-tile corridors &amp; flanking loop</span>
-              </button>
-              <button class="mission-card" data-room="bsp_arena" type="button">
-                <strong>BSP Ruins</strong>
-                <span>Procedural rooms, 3-tile corridors &amp; central terrace</span>
-              </button>
-              <button class="mission-card" data-room="cliffside_bridge" type="button">
-                <strong>Cliffside Bridge</strong>
-                <span>Elevated West cliff, dual stairs &amp; chasm bridge</span>
-              </button>
-              <button class="mission-card" data-room="sunken_orrery" type="button">
-                <strong>Sunken Orrery</strong>
-                <span>Aether water basin, 4 bridges &amp; brass Astrolabe</span>
-              </button>
-              <button class="mission-card" data-room="relic_sanctum" type="button">
-                <strong>Relic Sanctum</strong>
-                <span>Raised central Relic Dais, 4-way stairs &amp; obelisks</span>
-              </button>
-            </div>
+            <div class="mission-label">1. Select Dungeon Floor Type</div>
+            <div class="mission-grid" id="mission-room-grid"></div>
           </div>
 
           <div class="mission-section">

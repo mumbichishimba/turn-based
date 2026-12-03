@@ -10,6 +10,7 @@ import {
 import { GridManager, CoverType } from '../src/battle/gridManager.js';
 import { CombatManager } from '../src/battle/combatManager.js';
 import { createSeededRng } from '../src/utils/rng.js';
+import { DUNGEON_FLOOR_TYPES } from '../src/data/floorTypes.js';
 
 function buildGridFromFloor(floor) {
   const grid = new GridManager(new THREE.Scene(), 2);
@@ -225,10 +226,46 @@ describe('Dungeon Generator, Multi-Portal Edges & Room Archetypes', () => {
     }
   });
 
+  it('keeps combat rooms inside each selected floor type pool without breaking floor traversal', () => {
+    const configs = [
+      { dungeonSize: '3x3', roomSize: 'standard', verticality: 'standard' },
+      { dungeonSize: '5x5', roomSize: 'mixed', verticality: 'flat' }
+    ];
+
+    for (const type of DUNGEON_FLOOR_TYPES) {
+      for (const config of configs) {
+        const rng = createSeededRng(`${type.id}_${config.dungeonSize}_${config.verticality}`);
+        const roomCount = config.dungeonSize === '5x5' ? 14 : 7;
+        const floor = generateDungeonFloor(rng, roomCount, type.id, config);
+        const combatRooms = floor.rooms.filter((room) => room.role === 'COMBAT');
+
+        assert.ok(combatRooms.length > 0, `${type.id}: combat rooms exist`);
+        if (type.archetypes) {
+          for (const room of combatRooms) {
+            assert.ok(type.archetypes.includes(room.archetype), `${type.id}: unexpected room ${room.archetype}`);
+          }
+        }
+
+        for (const role of ['START', 'KEY_A', 'KEY_B', 'BONUS', 'ANTECHAMBER', 'EXIT']) {
+          assert.equal(floor.rooms.filter((room) => room.role === role).length, 1, `${type.id}: exactly one ${role}`);
+        }
+
+        const grid = buildGridFromFloor(floor);
+        const seen = bfsReachable(grid, floor.playerSpawn);
+        assert.ok(seen.has(`${floor.exitCell.x},${floor.exitCell.y}`), `${type.id}: exit remains reachable`);
+        assert.equal(validateFloorConnectivity(floor.tiles, floor.rooms[0], floor.rooms), true, `${type.id}: room connectivity`);
+      }
+    }
+  });
+
   it('runs CombatManager.setupRoamArena end-to-end across Legacy floors and adapted room previews', () => {
     const vfx = { reset: () => {}, spawnImpact: () => {}, spawnBolt: () => {} };
     const runs = [
       ['dungeon_floor', { dungeonSize: '3x3', seed: 'e2e-legacy-01' }],
+      ...DUNGEON_FLOOR_TYPES.map((type) => [
+        type.id,
+        { dungeonSize: '3x3', seed: `e2e-${type.id}` }
+      ]),
       ['preview:ziggurat_terrace', {}],
       ['preview:collapsing_bridge_vault', {}]
     ];
