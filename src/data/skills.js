@@ -27,8 +27,8 @@ export const SKILLS = Object.freeze({
   shield_bash: {
     id: 'shield_bash', name: 'Shield Bash', apCost: 1, cooldown: 2, atDelay: 12,
     targetType: TargetType.ENEMY, range: 1, aoeRadius: 0, requiresLos: true,
-    effectType: EffectType.KNOCKBACK, damageMult: 1.0, flatAmount: 2,
-    desc: 'Hit + 1-tile knockback (+2 dmg on wall slam)'
+    effectType: EffectType.KNOCKBACK, baseDamageOverride: 5, armorShred: 1, flatAmount: 2,
+    desc: '5 DMG + shreds 1 Armor + 1-tile knockback (+2 dmg on wall slam)'
   },
   aegis_stance: {
     id: 'aegis_stance', name: 'Aegis Stance', apCost: 1, cooldown: 2, atDelay: 10,
@@ -46,9 +46,9 @@ export const SKILLS = Object.freeze({
   radiant_execution: {
     id: 'radiant_execution', name: 'Radiant Execution', apCost: 2, cooldown: 3, atDelay: 22,
     targetType: TargetType.ENEMY, range: 8, aoeRadius: 0, requiresLos: true,
-    effectType: EffectType.DAMAGE, damageMult: 1.0, ignoresHalfCover: true,
+    effectType: EffectType.DAMAGE, damageMult: 1.25, armorShred: 1, ignoresHalfCover: true,
     bonusCritDamagePct: 0.5, bonusVsStatus: StatusType.SHOCKED,
-    desc: 'Ignores Half Cover, +50% crit dmg vs Flanked/Shocked'
+    desc: '125% dmg, shreds 1 Armor, ignores Half Cover, 2.0x crit vs Flanked/Shocked'
   },
   arc_bolt: {
     id: 'arc_bolt', name: 'Arc Bolt', apCost: 1, cooldown: 2, atDelay: 12,

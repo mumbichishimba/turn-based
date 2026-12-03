@@ -30,17 +30,17 @@ export const UNIT_BLUEPRINTS = Object.freeze({
   },
   striker_shell: {
     archetype: 'striker_shell', name: 'Striker-Shell', faction: Faction.MAGITECH_AI, color: 0xef4444,
-    maxHp: 7, armor: 0, spd: 120, moveRange: 7, attackRange: 1, baseDamage: 4, aim: 80, crit: 15,
+    maxHp: 7, armor: 0, spd: 120, moveRange: 7, attackRange: 1, baseDamage: 4, aim: 80, baseCritChance: 15,
     skills: ['phase_lunge', 'rending_slash']
   },
   aether_fusilier: {
     archetype: 'aether_fusilier', name: 'Aether-Fusilier', faction: Faction.MAGITECH_AI, color: 0xd946ef,
-    maxHp: 8, armor: 0, spd: 100, moveRange: 5, attackRange: 7, baseDamage: 4, aim: 75, crit: 10,
+    maxHp: 8, armor: 0, spd: 100, moveRange: 5, attackRange: 7, baseDamage: 4, aim: 75, baseCritChance: 10,
     skills: ['suppressive_beam', 'arcane_mark']
   },
   archon_vessel: {
     archetype: 'archon_vessel', name: 'Archon-Vessel', faction: Faction.MAGITECH_AI, color: 0x9333ea,
-    maxHp: 14, armor: 2, spd: 85, moveRange: 4, attackRange: 6, baseDamage: 5, aim: 75, crit: 10,
+    maxHp: 14, armor: 2, spd: 85, moveRange: 4, attackRange: 6, baseDamage: 5, aim: 75, baseCritChance: 10,
     skills: ['telegraphed_rift', 'siphon_ward']
   }
 });

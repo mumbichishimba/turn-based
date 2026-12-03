@@ -394,7 +394,7 @@ export class CombatManager {
           const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], safeSpawn, this.grid, this.scene);
           if (this.missionOptions.fortifiedEnemies) u.addShield(2);
           if (podSpec.role === 'ANTECHAMBER') {
-            u.armor += 2;
+            u.armor += 1;
             u.addShield(3);
           }
           if (this.missionOptions.acceleratedAT) {
@@ -1177,7 +1177,7 @@ export class CombatManager {
               this.vfx.spawnBolt(targetUnit.mesh.position.clone(), secondary.mesh.position.clone(), 0x7dd3fc, true, 0.35);
             }
             this._log(`Arc Bolt chains to ${secondary.data.name}!`, 'player');
-            await this._resolveAttack(unit, secondary, { ...skill, skipProjectile: true });
+            await this._resolveAttack(unit, secondary, { ...skill, skipProjectile: true, isSecondarySplash: true });
           }
         }
         break;
@@ -1302,6 +1302,7 @@ export class CombatManager {
       isFlanked: cover === CoverType.NONE,
       isMelee: dist <= 1 && !mod.isProjectile,
       isReactionShot: Boolean(mod.isReactionShot),
+      isSecondarySplash: Boolean(mod.isSecondarySplash),
       hasAtCritBonus: Boolean(attacker.hasAtCritBonus),
       attackerElevation: this.grid.getElevation(attacker.gridPos.x, attacker.gridPos.y),
       defenderElevation: this.grid.getElevation(defender.gridPos.x, defender.gridPos.y)

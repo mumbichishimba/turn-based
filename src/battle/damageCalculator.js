@@ -18,7 +18,7 @@ export const COMBAT_CONSTANTS = Object.freeze({
   DEFAULT_BASE_CRIT: 8,         // 8% baseline occasional crit
   FLANK_CRIT_BONUS: 15,         // Rewarding without becoming a coin flip
   BASE_CRIT_MULTIPLIER: 1.5,    // Classic Trails 1.5x crit
-  MAX_CRIT_MULTIPLIER: 1.65,    // Guardrail ceiling preventing stacked one-shots
+  MAX_CRIT_MULTIPLIER: 2.0,     // Allows Radiant Execution (1.5 + 0.5 = 2.0x) without overflow
   AOE_SPLASH_FALLOFF: 0.7,      // Secondary AoE splash targets take 70% damage
   SHOCKED_BONUS_DAMAGE: 2,
   DAMAGE_VARIANCE: 1            // +/- 1 around base for XCOM-style min-max ranges
@@ -103,7 +103,7 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   // --- 2. CRIT CHANCE (TRAILS-STYLE OCCASIONAL CRITS) ---
   let critChance = 0;
   if (!isReactionShot) {
-    critChance = attacker.data.baseCritChance ?? COMBAT_CONSTANTS.DEFAULT_BASE_CRIT;
+    critChance = attacker.data.baseCritChance ?? attacker.data.crit ?? COMBAT_CONSTANTS.DEFAULT_BASE_CRIT;
     critBreakdown.push({ label: 'Base Crit', value: critChance });
 
     if (isFlanked) {
