@@ -31,26 +31,18 @@ describe('Dungeon Generator, Multi-Portal Edges & Room Archetypes', () => {
     }
   });
 
-  it('enforces single-portal EXIT threshold and produces multi-portal edges + rectangular padded rooms', () => {
-    let sawMultiPortal = false;
+  it('enforces single connector per room edge + rectangular padded rooms', () => {
     let sawRectangular = false;
 
     for (let i = 0; i < 6; i++) {
       const rng = createSeededRng(`portal_test_${i}`);
       const floor = generateDungeonFloor(rng, 10, 'mixed', { dungeonSize: '4x4', roomSize: 'mixed' });
       for (const edge of floor.edges) {
-        const rA = floor.rooms[edge.a];
-        const rB = floor.rooms[edge.b];
-        if (rA.role === 'EXIT' || rB.role === 'EXIT') {
-          assert.equal(edge.portals.length, 1, 'EXIT edge must always have exactly 1 portal');
-        }
-        assert.ok(edge.portals.length >= 1 && edge.portals.length <= 3, 'Portals per edge must be 1..3');
-        if (edge.portals.length >= 2) sawMultiPortal = true;
+        assert.equal(edge.portals.length, 1, 'Every room edge must have exactly 1 connector portal');
       }
       if (floor.rooms.some((r) => r.rect.w !== r.rect.h)) sawRectangular = true;
     }
 
-    assert.equal(sawMultiPortal, true, 'Expected at least one multi-portal edge across seeds');
     assert.equal(sawRectangular, true, 'Expected at least one rectangular side-padded room across seeds');
   });
 

@@ -1,10 +1,10 @@
 export const MACRO_SLOT_SIZE = 24;
 
 export const ROOM_SIZE_TIERS = Object.freeze({
-  SMALL: { id: 'SMALL', min: 8, max: 10, maxPortals: 2 },
-  STANDARD: { id: 'STANDARD', min: 10, max: 12, maxPortals: 3 },
-  LARGE: { id: 'LARGE', min: 13, max: 15, maxPortals: 3 },
-  HUGE: { id: 'HUGE', min: 16, max: 18, maxPortals: 3 }
+  SMALL: { id: 'SMALL', min: 8, max: 10, maxPortals: 1 },
+  STANDARD: { id: 'STANDARD', min: 10, max: 12, maxPortals: 1 },
+  LARGE: { id: 'LARGE', min: 13, max: 15, maxPortals: 1 },
+  HUGE: { id: 'HUGE', min: 16, max: 18, maxPortals: 1 }
 });
 
 export const ROLE_SIZE_WEIGHTS = Object.freeze({
@@ -74,12 +74,11 @@ export function pickRoomDimensions(role, sizeOverride = 'mixed', rng = Math.rand
 }
 
 /**
- * Computes 1, 2, or 3 parallel portal lanes across a shared edge between room A and room B.
- * Each lane is 2 tiles wide (or 3 for single center portal) with solid piers separating parallel lanes.
+ * Computes a single centered portal connector across a shared edge between room A and room B.
+ * Width is 3 tiles (halfWidth 1) when overlap permits, avoiding redundant parallel divider walls.
  */
-export function computeEdgePortals(rA, rB, edge, rng = Math.random) {
+export function computeEdgePortals(rA, rB, _edge, _rng = Math.random) {
   const horiz = rA.gy === rB.gy;
-  const isExitEdge = rA.role === 'EXIT' || rB.role === 'EXIT';
 
   const spanMin = horiz
     ? Math.max(rA.rect.y + 1, rB.rect.y + 1)
@@ -90,44 +89,5 @@ export function computeEdgePortals(rA, rB, edge, rng = Math.random) {
   const overlap = spanMax - spanMin + 1;
   const mid = Math.floor((spanMin + spanMax) / 2);
 
-  if (isExitEdge || overlap < 6) {
-    return [{ laneIndex: 1, pos: mid, halfWidth: overlap >= 4 ? 1 : 0 }];
-  }
-
-  const maxTierPortals = Math.min(
-    ROOM_SIZE_TIERS[rA.sizeTier || 'STANDARD']?.maxPortals ?? 3,
-    ROOM_SIZE_TIERS[rB.sizeTier || 'STANDARD']?.maxPortals ?? 3
-  );
-
-  // Build candidate socket positions: 0 = Left/Top, 1 = Center, 2 = Right/Bottom
-  const canFit3 = overlap >= 11 && maxTierPortals >= 3;
-  const canFit2 = overlap >= 7 && maxTierPortals >= 2;
-
-  let desiredCount = 1;
-  if (canFit3 && (edge.isLoop || rng() < 0.35)) {
-    desiredCount = 3;
-  } else if (canFit2 && (edge.isLoop || rng() < 0.6)) {
-    desiredCount = 2;
-  }
-
-  if (desiredCount === 3) {
-    return [
-      { laneIndex: 0, pos: spanMin + 1, halfWidth: 1 },
-      { laneIndex: 1, pos: mid, halfWidth: 1 },
-      { laneIndex: 2, pos: spanMax - 1, halfWidth: 1 }
-    ];
-  }
-  if (desiredCount === 2) {
-    const offset = Math.max(2, Math.floor(overlap * 0.28));
-    const p0 = Math.max(spanMin + 1, mid - offset);
-    const p2 = Math.min(spanMax - 1, mid + offset);
-    if (p2 - p0 >= 4) {
-      return [
-        { laneIndex: 0, pos: p0, halfWidth: 1 },
-        { laneIndex: 2, pos: p2, halfWidth: 1 }
-      ];
-    }
-  }
-
-  return [{ laneIndex: 1, pos: mid, halfWidth: 1 }];
+  return [{ laneIndex: 1, pos: mid, halfWidth: overlap >= 4 ? 1 : 0 }];
 }
