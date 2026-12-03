@@ -116,8 +116,9 @@ export class UnitController {
     this.turnActionDelay += atDelay;
   }
 
-  spendAction(atDelay = 20) {
+  spendAction(atDelay = 20, endsTurn = true) {
     this.canAct = false;
+    if (endsTurn) this.canMove = false;
     this.ap = Number(this.canMove) + Number(this.canAct);
     this.turnActionDelay += atDelay;
   }

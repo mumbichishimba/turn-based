@@ -134,6 +134,9 @@ export class CombatManager {
           const cell = this.grid.cells[x][y];
           cell.cover = t.cover;
           cell.elevation = t.elevation;
+          cell.isBridge = Boolean(t.isBridge);
+          cell.isFragileBridge = Boolean(t.isFragileBridge);
+          cell.bridgeIntact = t.bridgeIntact !== false;
           cell.isVoid = Boolean(t.isVoid);
           cell.isConduit = Boolean(t.isConduit);
           cell.roomId = t.roomId;
@@ -955,6 +958,15 @@ export class CombatManager {
       unit.hasZeroApAvailable = false;
     }
     unit.spendAp(apCost, delay);
+    const offensiveEffects = new Set([
+      EffectType.DAMAGE, EffectType.KNOCKBACK, EffectType.CHAIN,
+      EffectType.SUPPRESS, EffectType.TELEGRAPH_RIFT, EffectType.DEBUFF_ONLY
+    ]);
+    if (offensiveEffects.has(skill.effectType)) {
+      unit.canMove = false;
+      unit.canAct = false;
+      unit.ap = 0;
+    }
     unit.triggerCooldown(skill.id);
     this._log(`${unit.data.name} uses ${skill.name}.`,
       unit.data.faction === Faction.RADIANT ? 'player' : 'enemy'
@@ -1401,10 +1413,23 @@ export class CombatManager {
     if (!cells.length) return;
     if (destroysCoverOnCast) {
       let shatteredAny = false;
+      let collapsedAny = false;
       for (const c of cells) {
         if (this.grid.shatterCoverAt(c.x, c.y)) shatteredAny = true;
+        const collapsed = this.grid.collapseBridgeAt(c.x, c.y);
+        if (collapsed) {
+          collapsedAny = true;
+          if (typeof collapsed === 'object' && !collapsed.isDead()) {
+            const fellUnit = collapsed;
+            const fallDmg = fellUnit.takeDamage(2, true);
+            fellUnit.at += 15;
+            this._emitFloat(fellUnit.mesh.position.clone(), `-${fallDmg} FALL`, 'crit');
+            fellUnit.tweenToCell(fellUnit.gridPos, 180);
+          }
+        }
       }
       if (shatteredAny) this._log('Blast shatters Full Cover into Half Cover rubble!', 'system');
+      if (collapsedAny) this._log('Fragile bridge collapses!', 'enemy');
     }
 
     const colorHex = kind === 'RIFT' ? 0xe879f9 : kind === 'WARD' ? 0x22c55e : 0x38bdf8;

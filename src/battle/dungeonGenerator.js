@@ -23,7 +23,8 @@ const COMBAT_ARCHETYPES_LOW = [
   'partial_walkway',
   'multi_tier_cliff',
   'mechanism_bridge',
-  'sanctum_gatehouse'
+  'sanctum_gatehouse',
+  'twin_bridge_towers'
 ];
 
 const COMBAT_ARCHETYPES_HIGH = [
@@ -38,8 +39,8 @@ const COMBAT_ARCHETYPES_HIGH = [
 const THEME_WEIGHTS = {
   mixed: null,
   bsp_arena: ['pillared_hall', 'barricade_crossroad', 'overwatch_gallery', 'open_atrium', 'sanctum_gatehouse'],
-  cliffside_bridge: ['cliffside_bridge', 'chasm_causeway', 'multi_tier_cliff', 'partial_walkway'],
-  sunken_orrery: ['sunken_orrery', 'conduit_vault', 'chasm_causeway', 'open_atrium'],
+  cliffside_bridge: ['cliffside_bridge', 'chasm_causeway', 'multi_tier_cliff', 'partial_walkway', 'twin_bridge_towers'],
+  sunken_orrery: ['sunken_orrery', 'conduit_vault', 'chasm_causeway', 'open_atrium', 'twin_bridge_towers'],
   relic_sanctum: ['pillared_hall', 'conduit_vault', 'open_atrium', 'mechanism_bridge', 'sanctum_gatehouse']
 };
 
@@ -58,6 +59,9 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
       elevation: 0,
       isStair: false,
       stairDir: null,
+      isBridge: false,
+      isFragileBridge: false,
+      bridgeIntact: true,
       isVoid: false,
       isConduit: false,
       isBrazier: false,
@@ -601,6 +605,42 @@ function stampCombatArchetype(tiles, slot, arch, rng) {
     }
     setCoverSafe(tiles, slot, cx - 2, y + 2, CoverType.FULL);
     setCoverSafe(tiles, slot, cx + 2, y + 2, CoverType.FULL);
+  } else if (arch === 'twin_bridge_towers') {
+    // West tower (3x3), Central dais (2x2), East tower (3x3) + connecting bridges
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (!isNearDoor(slot, x + 2 + dx, cy + dy)) tiles[cy + dy][x + 2 + dx].elevation = 1;
+        if (!isNearDoor(slot, x + w - 3 + dx, cy + dy)) tiles[cy + dy][x + w - 3 + dx].elevation = 1;
+      }
+    }
+    for (let dy = -1; dy <= 0; dy++) {
+      for (let dx = -1; dx <= 0; dx++) {
+        tiles[cy + dy][cx + dx].elevation = 1;
+      }
+    }
+    // Stairs down to ground on west & east towers
+    if (!isNearDoor(slot, x + 2, cy + 2)) {
+      tiles[cy + 2][x + 2].isStair = true;
+      tiles[cy + 2][x + 2].stairDir = { x: 0, y: -1 };
+    }
+    if (!isNearDoor(slot, x + w - 3, cy + 2)) {
+      tiles[cy + 2][x + w - 3].isStair = true;
+      tiles[cy + 2][x + w - 3].stairDir = { x: 0, y: -1 };
+    }
+    // Standard bridge (west tower -> central dais) & Fragile bridge (central dais -> east tower)
+    for (let bx = x + 4; bx < cx - 1; bx++) {
+      tiles[cy][bx].elevation = 1;
+      tiles[cy][bx].isBridge = true;
+      tiles[cy][bx].isFragileBridge = false;
+      tiles[cy][bx].bridgeIntact = true;
+    }
+    for (let bx = cx + 1; bx < x + w - 4; bx++) {
+      tiles[cy][bx].elevation = 1;
+      tiles[cy][bx].isBridge = true;
+      tiles[cy][bx].isFragileBridge = true;
+      tiles[cy][bx].bridgeIntact = true;
+    }
+    setCoverSafe(tiles, slot, cx, cy + 2, CoverType.HALF);
   } else {
     // barricade_crossroad
     setCoverSafe(tiles, slot, cx, cy, CoverType.FULL);
@@ -708,6 +748,7 @@ export const ROOM_ARCHETYPES = Object.freeze([
   { id: 'multi_tier_cliff', name: 'Multi-Tier Cliff', role: 'Combat', biome: 'cliffside', desc: 'Upper cliff terrace across a chasm bridge.' },
   { id: 'mechanism_bridge', name: 'Mechanism Bridge', role: 'Combat', biome: 'sanctum', desc: 'Pressure plate extends a retractable bridge across the chasm.' },
   { id: 'sanctum_gatehouse', name: 'Sanctum Gatehouse', role: 'Combat', biome: 'sanctum', desc: '4 corner braziers & cyan portal arch on the north wall.' },
+  { id: 'twin_bridge_towers', name: 'Twin Bridge Towers', role: 'Combat', biome: 'cliffside', desc: 'Elevated towers & central dais linked by standard & fragile bridges.' },
   { id: 'wardens_dais', name: "Warden's Dais", role: 'Key', biome: 'ruins', desc: 'Central raised dais with dual stairs holding a Key Pedestal.' },
   { id: 'twin_pillar_vault', name: 'Twin-Pillar Vault', role: 'Key', biome: 'ruins', desc: 'Key Pedestal recessed behind twin Full Cover monoliths.' },
   { id: 'aether_reliquary', name: 'Aether Reliquary', role: 'Bonus', biome: 'sanctum', desc: 'Compact shrine granting Full Squad Heal & Revive.' },

@@ -66,6 +66,7 @@ export class GridManager {
     this.floorInstanced = null;
     this.fogInstanced = null;
     this.platformInstanced = null;
+    this.bridgeInstanced = null;
     this.coverInstanced = { half: null, full: null, wall: null };
     this.abyssPlane = null;
     this.animatedProps = [];
@@ -84,6 +85,7 @@ export class GridManager {
     this.floorInstanced = null;
     this.fogInstanced = null;
     this.platformInstanced = null;
+    this.bridgeInstanced = null;
     this.coverInstanced = { half: null, full: null, wall: null };
     this.abyssPlane = null;
     this.animatedProps = [];
@@ -107,6 +109,7 @@ export class GridManager {
           x, y, cover: CoverType.NONE, occupant: null, visual: null,
           elevation: 0, worldY: 0, surfaceId: 'surface_0',
           isStair: false, stairDir: null, ladderTo: null,
+          isBridge: false, isFragileBridge: false, bridgeIntact: true,
           isVoid: false, visibility: VisibilityState.UNSEEN, roomId: -1
         };
         this.surfaceRegistry.setSurfaceCell('surface_0', x, y, cell);
@@ -179,6 +182,18 @@ export class GridManager {
       this._rebuildCoverInstances();
     }
     return true;
+  }
+
+  collapseBridgeAt(x, y) {
+    if (!this.inBounds(x, y)) return null;
+    const cell = this.cells[x][y];
+    if (!cell.isBridge || !cell.isFragileBridge || !cell.bridgeIntact) return null;
+    cell.bridgeIntact = false;
+    cell.isBridge = false;
+    cell.elevation = 0;
+    cell.cover = CoverType.NONE;
+    this._rebuildPlatformInstances();
+    return cell.occupant || true;
   }
 
   isSolid(x, y, surfaceId = null) {
@@ -830,6 +845,17 @@ export class GridManager {
     this.walkableMeshes.push(platInst);
     this.geometryGroup.add(platInst);
 
+    const bridgeGeo = new THREE.BoxGeometry(this.tileSize * 0.98, 0.28, this.tileSize * 0.98);
+    const bridgeMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.65, metalness: 0.28 });
+    const bridgeInst = new THREE.InstancedMesh(bridgeGeo, bridgeMat, maxCells);
+    bridgeInst.castShadow = true;
+    bridgeInst.receiveShadow = true;
+    bridgeInst.frustumCulled = false;
+    bridgeInst.count = 0;
+    this.bridgeInstanced = bridgeInst;
+    this.walkableMeshes.push(bridgeInst);
+    this.geometryGroup.add(bridgeInst);
+
     const halfGeo = new THREE.BoxGeometry(this.tileSize * 0.86, 0.82, this.tileSize * 0.34);
     const halfMat = new THREE.MeshStandardMaterial({ color: 0x8c8573, roughness: 0.78, metalness: 0.08 });
     const halfInst = new THREE.InstancedMesh(halfGeo, halfMat, maxCells);
@@ -861,9 +887,17 @@ export class GridManager {
   _rebuildPlatformInstances() {
     if (!this.platformInstanced) return;
     let count = 0;
+    let bCount = 0;
     for (let x = 0; x < this.width; x++) {
       for (let y = 0; y < this.height; y++) {
-        if (this.cells[x][y].elevation > 0) {
+        const cell = this.cells[x][y];
+        if (cell.isBridge && cell.bridgeIntact && this.bridgeInstanced) {
+          _dummy.position.set((x + 0.5) * this.tileSize, ELEVATION_HEIGHT - 0.14, (y + 0.5) * this.tileSize);
+          _dummy.rotation.set(0, 0, 0);
+          _dummy.scale.set(1, 1, 1);
+          _dummy.updateMatrix();
+          this.bridgeInstanced.setMatrixAt(bCount++, _dummy.matrix);
+        } else if (cell.elevation > 0) {
           _dummy.position.set((x + 0.5) * this.tileSize, ELEVATION_HEIGHT * 0.5, (y + 0.5) * this.tileSize);
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(1, 1, 1);
@@ -875,6 +909,11 @@ export class GridManager {
     this.platformInstanced.count = count;
     this.platformInstanced.instanceMatrix.needsUpdate = true;
     this.platformInstanced.computeBoundingSphere();
+    if (this.bridgeInstanced) {
+      this.bridgeInstanced.count = bCount;
+      this.bridgeInstanced.instanceMatrix.needsUpdate = true;
+      this.bridgeInstanced.computeBoundingSphere();
+    }
   }
 
   _rebuildCoverInstances() {
