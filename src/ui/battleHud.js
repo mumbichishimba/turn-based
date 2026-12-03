@@ -270,10 +270,6 @@ export class BattleHUD {
 
     const proj = BASIC_ATTACKS[unit.data.basicProjectile];
     const melee = BASIC_ATTACKS[unit.data.basicMelee];
-    const s1 = SKILLS[unit.data.skills[0]];
-    const s2 = SKILLS[unit.data.skills[1]];
-    const cd1 = unit.cooldowns.get(s1.id) ?? 0;
-    const cd2 = unit.cooldowns.get(s2.id) ?? 0;
     const pinned = unit.hasStatus(StatusType.PINNED);
     const freeLabel = unit.hasZeroApAvailable ? '0 AP (FREE)' : null;
     const moveRng = unit.getEffectiveMoveRange();
@@ -295,20 +291,29 @@ export class BattleHUD {
         <span class="action-meta">Action · ${melee.baseDamageOverride} DMG · Rng 1</span>
       </button>
       <button class="action-btn" data-act="overwatch" ${!unit.canAct || pinned ? 'disabled' : ''}>
-        <span class="action-key">[4] GUARD</span>
+        <span class="action-key">[4] OW</span>
         <span class="action-label">Overwatch</span>
         <span class="action-meta">${pinned ? 'PINNED' : 'Ends Turn'}</span>
       </button>
-      <button class="action-btn ${this.inputMode === `skill:${s1.id}` ? 'is-active' : ''}" data-act="skill0" title="${s1.desc}" ${!unit.canUseSkill(s1.id) ? 'disabled' : ''}>
-        <span class="action-key">[5] SKILL 1</span>
-        <span class="action-label">${s1.name}</span>
-        <span class="action-meta ${cd1 > 0 ? 'cd' : ''}">${cd1 > 0 ? `CD ${cd1}` : (freeLabel ?? `${s1.apCost} AP`)}</span>
+      <button class="action-btn" data-act="hunker" title="Doubles active cover mitigation + 1T status resistance (0 CD)" ${!unit.canAct ? 'disabled' : ''}>
+        <span class="action-key">[H] GUARD</span>
+        <span class="action-label">Hunker</span>
+        <span class="action-meta">2× Cover</span>
       </button>
-      <button class="action-btn ${this.inputMode === `skill:${s2.id}` ? 'is-active' : ''}" data-act="skill1" title="${s2.desc}" ${!unit.canUseSkill(s2.id) ? 'disabled' : ''}>
-        <span class="action-key">[6] SKILL 2</span>
-        <span class="action-label">${s2.name}</span>
-        <span class="action-meta ${cd2 > 0 ? 'cd' : ''}">${cd2 > 0 ? `CD ${cd2}` : (freeLabel ?? `${s2.apCost} AP`)}</span>
-      </button>
+      ${unit.data.skills
+        .map((sid, idx) => {
+          const sk = SKILLS[sid];
+          if (!sk) return '';
+          const cd = unit.cooldowns.get(sk.id) || 0;
+          const tag = sk.isSupport ? 'SUPPORT' : `SKILL ${idx + 1}`;
+          return `
+      <button class="action-btn ${this.inputMode === `skill:${sk.id}` ? 'is-active' : ''}" data-act="skill${idx}" title="${sk.desc}" ${!unit.canUseSkill(sk.id) ? 'disabled' : ''}>
+        <span class="action-key">[${5 + idx}] ${tag}</span>
+        <span class="action-label">${sk.name}</span>
+        <span class="action-meta ${cd > 0 ? 'cd' : ''}">${cd > 0 ? `CD ${cd}` : (freeLabel ?? `${sk.apCost} AP`)}</span>
+      </button>`;
+        })
+        .join('')}
       <button class="action-btn" data-act="wait" style="min-width:68px">
         <span class="action-key">[SPC]</span>
         <span class="action-label">Wait</span>

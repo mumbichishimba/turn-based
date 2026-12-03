@@ -978,6 +978,12 @@ export class CombatManager {
           unit.spendAp(unit.ap, 20); // 2C: Overwatch = +20
           this._log(`${unit.data.name} enters Overwatch.`, 'player');
         }
+      } else if (action.type === 'hunker') {
+        unit.addStatus(StatusType.HUNKERED, 1, 0, unit);
+        unit.addStatus(StatusType.IMMUNE, 1, 0, unit);
+        unit.spendAction(10, true);
+        this._emitFloat(unit.mesh.position.clone(), 'GUARD', 'shield');
+        this._log(`${unit.data.name} hunkers down (2× Cover + Status Resist).`, 'player');
       } else if (action.type === 'skill') {
         await this._executeSkill(unit, SKILLS[action.skillId], action.targetCell, action.targetUnit);
       } else if (action.type === 'wait') {
@@ -1086,12 +1092,10 @@ export class CombatManager {
       apCost = 0;
       unit.hasZeroApAvailable = false;
     }
-    unit.spendAp(apCost, delay);
-    const offensiveEffects = new Set([
-      EffectType.DAMAGE, EffectType.KNOCKBACK, EffectType.CHAIN,
-      EffectType.SUPPRESS, EffectType.TELEGRAPH_RIFT, EffectType.DEBUFF_ONLY
-    ]);
-    if (offensiveEffects.has(skill.effectType)) {
+    if (skill.isSupport) {
+      unit.spendAction(delay, false);
+    } else {
+      unit.spendAp(apCost, delay);
       unit.canMove = false;
       unit.canAct = false;
       unit.ap = 0;
@@ -1247,10 +1251,94 @@ export class CombatManager {
         this._log(`3×3 Telegraphed Rift placed! Detonates at AT +${skill.riftDelayAT || 40}.`, 'rift');
         break;
       }
+
+      case EffectType.LINGERING_ZONE: {
+        const rad = skill.aoeRadius ?? 1;
+        const zoneCells = [];
+        for (let dx = -rad; dx <= rad; dx++) {
+          for (let dy = -rad; dy <= rad; dy++) {
+            const ax = targetCell.x + dx;
+            const ay = targetCell.y + dy;
+            if (this.grid.inBounds(ax, ay) && !this.grid.cells[ax][ay].isVoid) {
+              zoneCells.push({ x: ax, y: ay });
+            }
+          }
+        }
+        if (this.vfx) {
+          const zCol =
+            skill.zoneKind === 'MOLTEN_SLAG' ? 0xf97316
+            : skill.zoneKind === 'TOXIC_MIRE' ? 0x22c55e
+            : skill.zoneKind === 'CONSECRATED' ? 0xfacc15
+            : 0x38bdf8;
+          this.vfx.spawnShockwave(this.grid.gridToWorld(targetCell.x, targetCell.y, 0.1), zCol, 3.4, 0.5);
+        }
+        this.spawnLingeringZone({
+          cells: zoneCells,
+          turnsRemaining: skill.zoneTurns ?? 2,
+          ownerId: unit.id,
+          ownerSide: unit.data.faction === Faction.RADIANT ? 'PLAYER' : 'ENEMY',
+          kind: skill.zoneKind || 'HAZARD',
+          tickDamage: skill.tickDamage ?? 2,
+          applyStatus: skill.applyStatus || null,
+          destroysCoverOnCast: Boolean(skill.destroysCoverOnCast)
+        });
+        break;
+      }
+
+      case EffectType.WARD_AOE: {
+        const anchor = targetUnit?.gridPos || targetCell || unit.gridPos;
+        const rad = skill.aoeRadius ?? 1;
+        for (const ally of this.units) {
+          if (ally.isDead() || ally.data.faction !== unit.data.faction) continue;
+          if (Math.abs(ally.gridPos.x - anchor.x) <= rad && Math.abs(ally.gridPos.y - anchor.y) <= rad) {
+            ally.addShield(skill.flatAmount || 2);
+            if (skill.applyStatus) {
+              ally.addStatus(skill.applyStatus, skill.statusDuration ?? 1, skill.statusMagnitude ?? 1, unit);
+            }
+            this._emitFloat(ally.mesh.position.clone(), `+${skill.flatAmount || 2} SHD`, 'shield');
+          }
+        }
+        this._log(`${unit.data.name} casts ${skill.name} — squad warded!`, 'player');
+        break;
+      }
+
+      case EffectType.CLEANSE_BUFF: {
+        const anchor = targetUnit?.gridPos || targetCell || unit.gridPos;
+        const rad = skill.aoeRadius ?? 1;
+        for (const ally of this.units) {
+          if (ally.isDead() || ally.data.faction !== unit.data.faction) continue;
+          if (Math.abs(ally.gridPos.x - anchor.x) <= rad && Math.abs(ally.gridPos.y - anchor.y) <= rad) {
+            const cleared = ally.cleanseNegativeStatuses();
+            if (skill.applyStatus) ally.addStatus(skill.applyStatus, skill.statusDuration ?? 1, 0, unit);
+            this._emitFloat(ally.mesh.position.clone(), cleared > 0 ? 'CLEANSED' : 'IMMUNE', 'heal');
+          }
+        }
+        this._log(`${unit.data.name} pulses Purifying energy (Cleanse + Immunity)!`, 'player');
+        break;
+      }
+
+      case EffectType.HASTE_BUFF:
+        if (targetUnit) {
+          const reduction = skill.flatAmount || 20;
+          const entry = this.timeline.find((t) => t.kind === 'unit' && t.ref === targetUnit);
+          if (entry) entry.at = Math.max(1, entry.at - reduction);
+          targetUnit.addStatus(StatusType.HASTED, skill.statusDuration ?? 2, 0, unit);
+          this._emitFloat(targetUnit.mesh.position.clone(), `-${reduction} AT`, 'shield');
+          this._log(`${targetUnit.data.name} accelerated (-${reduction} AT & +1 Move)!`, 'player');
+        }
+        break;
+
+      case EffectType.FOCUS_BUFF:
+        if (targetUnit) {
+          targetUnit.addStatus(StatusType.FOCUSED, skill.statusDuration ?? 1, 0, unit);
+          this._emitFloat(targetUnit.mesh.position.clone(), 'FOCUSED', 'shield');
+          this._log(`${targetUnit.data.name} gains Guiding Beacon (+15% Aim, +1 Range)!`, 'player');
+        }
+        break;
     }
   }
 
-  async _applyKnockbackResult(victim, kb, bonusDmg = 2) {
+  async _applyKnockbackResult(victim, kb, bonusDmg = 2, pushDir = null) {
     if (kb.hitObstacle) {
       const pos = victim.mesh.position.clone();
       const slamDmg = victim.takeDamage(bonusDmg, true);
@@ -1259,6 +1347,16 @@ export class CombatManager {
     } else if (kb.moved) {
       victim.gridPos = kb.newCell;
       await victim.tweenToCell(kb.newCell, 120);
+      // Black Ice extra 1-tile slide
+      const iceZone = this.getLingeringZoneAt(victim.gridPos.x, victim.gridPos.y);
+      if (iceZone?.kind === 'BLACK_ICE' && pushDir && !victim.isDead()) {
+        const slideKb = this.grid.resolveKnockback(victim.gridPos, pushDir);
+        if (slideKb.moved) {
+          victim.gridPos = slideKb.newCell;
+          await victim.tweenToCell(slideKb.newCell, 100);
+          this._emitFloat(victim.mesh.position.clone(), 'ICE SLIDE!', 'shield');
+        }
+      }
       if (kb.ledgeDrop) {
         const pos = victim.mesh.position.clone();
         const dropTiers = kb.dropTiers ?? 1;
@@ -1687,11 +1785,29 @@ export class CombatManager {
       }
     }
 
-    const colorHex = kind === 'RIFT' ? 0xe879f9 : kind === 'WARD' ? 0x22c55e : 0x38bdf8;
+    const overlapResult = this._resolveZoneOverlaps(kind, cells);
+    if (overlapResult.overrideKind) {
+      kind = overlapResult.overrideKind;
+      turnsRemaining = overlapResult.overrideTurns ?? turnsRemaining;
+      tickDamage = overlapResult.overrideTickDamage ?? tickDamage;
+      applyStatus = overlapResult.overrideStatus ?? applyStatus;
+    }
+
+    const zoneColors = {
+      RIFT: 0xe879f9,
+      WARD: 0x22c55e,
+      MOLTEN_SLAG: 0xf97316,
+      TOXIC_MIRE: 0x22c55e,
+      BLACK_ICE: 0x38bdf8,
+      CONSECRATED: 0xfacc15,
+      ELECTRIFIED: 0x06b6d4,
+      HAZARD: 0x38bdf8
+    };
+    const colorHex = zoneColors[kind] ?? 0x38bdf8;
     const group = new THREE.Group();
     const geo = new THREE.PlaneGeometry(this.grid.tileSize * 0.88, this.grid.tileSize * 0.88);
     const mat = new THREE.MeshBasicMaterial({
-      color: colorHex, transparent: true, opacity: 0.26, side: THREE.DoubleSide, depthWrite: false
+      color: colorHex, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false
     });
     for (const c of cells) {
       const m = new THREE.Mesh(geo, mat);
@@ -1716,15 +1832,102 @@ export class CombatManager {
     });
   }
 
+  _resolveZoneOverlaps(newKind, newCells) {
+    const newKeys = new Set(newCells.map((c) => `${c.x},${c.y}`));
+    const result = { reactions: [], overrideKind: null, overrideTurns: null, overrideTickDamage: null, overrideStatus: null };
+
+    for (let i = this.lingeringZones.length - 1; i >= 0; i--) {
+      const existing = this.lingeringZones[i];
+      const overlap = existing.cells.filter((c) => newKeys.has(`${c.x},${c.y}`));
+      if (overlap.length === 0) continue;
+
+      const isIgnition =
+        (newKind === 'MOLTEN_SLAG' && existing.kind === 'TOXIC_MIRE') ||
+        (newKind === 'TOXIC_MIRE' && existing.kind === 'MOLTEN_SLAG');
+      const isPurge =
+        newKind === 'CONSECRATED' &&
+        (existing.kind === 'RIFT' || existing.kind === 'TOXIC_MIRE' || existing.kind === 'HAZARD');
+      const isConductiveFlood =
+        ((newKind === 'HAZARD' || newKind === 'ELECTRIFIED') && existing.kind === 'BLACK_ICE') ||
+        (newKind === 'BLACK_ICE' && (existing.kind === 'HAZARD' || existing.kind === 'ELECTRIFIED'));
+      const isWindDispersal = newKind === 'HAZARD' && existing.kind === 'TOXIC_MIRE';
+
+      if (isIgnition) {
+        result.reactions.push('IGNITION');
+        for (const c of overlap) {
+          const u = this.grid.getOccupant(c.x, c.y);
+          if (u && !u.isDead()) {
+            const burst = u.takeDamage(5, true);
+            this._emitFloat(u.mesh.position.clone(), `-${burst} IGNITION!`, 'crit');
+          }
+        }
+        this._stripZoneCells(i, newKeys);
+        result.overrideKind = 'MOLTEN_SLAG';
+        result.overrideTurns = 1;
+        this._log('IGNITION! Molten Slag detonates Venomous Cloud!', 'crit');
+      } else if (isPurge) {
+        result.reactions.push('PURGE');
+        this._stripZoneCells(i, newKeys);
+        this._log(`Radiant Sanctum purges ${existing.kind}!`, 'player');
+      } else if (isConductiveFlood) {
+        result.reactions.push('CONDUCTIVE_FLOOD');
+        for (const c of overlap) {
+          const u = this.grid.getOccupant(c.x, c.y);
+          if (u && !u.isDead()) {
+            const dealt = u.takeDamage(3, false);
+            u.addStatus(StatusType.SHOCKED, 1, 0, null);
+            this._emitFloat(u.mesh.position.clone(), `-${dealt} FLOOD!`, 'crit');
+          }
+        }
+        this._stripZoneCells(i, newKeys);
+        result.overrideKind = 'ELECTRIFIED';
+        result.overrideTurns = 1;
+        result.overrideTickDamage = 3;
+        result.overrideStatus = StatusType.SHOCKED;
+        this._log('CONDUCTIVE FLOOD! Ice melts into electrified water!', 'rift');
+      } else if (isWindDispersal) {
+        result.reactions.push('WIND_DISPERSAL');
+        this._stripZoneCells(i, newKeys);
+        this._log('Gale Surge disperses Venomous Cloud!', 'system');
+      }
+    }
+    return result;
+  }
+
+  _stripZoneCells(zoneIndex, removeKeys) {
+    const z = this.lingeringZones[zoneIndex];
+    if (!z) return;
+    z.cells = z.cells.filter((c) => !removeKeys.has(`${c.x},${c.y}`));
+    if (z.cells.length === 0) {
+      if (z.group) this.grid.vfxGroup.remove(z.group);
+      z.geo?.dispose();
+      z.mat?.dispose();
+      this.lingeringZones.splice(zoneIndex, 1);
+    }
+  }
+
   _tickLingeringZonesForUnit(unit) {
     for (let i = this.lingeringZones.length - 1; i >= 0; i--) {
       const z = this.lingeringZones[i];
       if (z.cells.some((c) => c.x === unit.gridPos.x && c.y === unit.gridPos.y)) {
-        const raw = Math.max(1, z.tickDamage - unit.getEffectiveArmor());
-        const dealt = unit.takeDamage(raw, false);
-        this._emitFloat(unit.mesh.position.clone(), `-${dealt} ${z.kind}`, 'crit');
-        if (z.applyStatus && !unit.isDead()) {
-          unit.addStatus(z.applyStatus, 1, 0, null);
+        if (z.kind === 'CONSECRATED') {
+          if (unit.data.faction === Faction.RADIANT) {
+            unit.heal(2);
+            this._emitFloat(unit.mesh.position.clone(), '+2 SANCTUM', 'heal');
+          } else {
+            const dealt = unit.takeDamage(z.tickDamage || 2, false);
+            this._emitFloat(unit.mesh.position.clone(), `-${dealt} RADIANT`, 'crit');
+          }
+        } else {
+          const ignoreArmor = z.kind === 'TOXIC_MIRE';
+          const dealt = unit.takeDamage(z.tickDamage || 2, ignoreArmor);
+          this._emitFloat(unit.mesh.position.clone(), `-${dealt} ${z.kind}`, 'crit');
+          if (z.kind === 'BLACK_ICE' && !unit.isDead()) {
+            unit.at += 15;
+          }
+          if (z.applyStatus && !unit.isDead()) {
+            unit.addStatus(z.applyStatus, 1, 0, null);
+          }
         }
       }
 

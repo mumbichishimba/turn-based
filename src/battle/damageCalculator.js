@@ -98,12 +98,15 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
 
   if (!isMelee) {
     const ignoresHalf = Boolean(skill?.ignoresHalfCover);
+    const hunkerMult = defender.hasStatus(StatusType.HUNKERED) ? 2 : 1;
     if (cover === CoverType.HALF && !ignoresHalf) {
-      hitChance -= COMBAT_CONSTANTS.HALF_COVER_DEFENSE;
-      aimBreakdown.push({ label: 'Half Cover', value: -COMBAT_CONSTANTS.HALF_COVER_DEFENSE });
+      const defPenalty = COMBAT_CONSTANTS.HALF_COVER_DEFENSE * hunkerMult;
+      hitChance -= defPenalty;
+      aimBreakdown.push({ label: hunkerMult > 1 ? 'Half Cover (Hunkered)' : 'Half Cover', value: -defPenalty });
     } else if (cover === CoverType.FULL || cover === CoverType.WALL) {
-      hitChance -= COMBAT_CONSTANTS.FULL_COVER_DEFENSE;
-      aimBreakdown.push({ label: 'Full Cover', value: -COMBAT_CONSTANTS.FULL_COVER_DEFENSE });
+      const defPenalty = COMBAT_CONSTANTS.FULL_COVER_DEFENSE * hunkerMult;
+      hitChance -= defPenalty;
+      aimBreakdown.push({ label: hunkerMult > 1 ? 'Full Cover (Hunkered)' : 'Full Cover', value: -defPenalty });
     }
 
     const elevDiff = attackerElevation - defenderElevation;
@@ -136,6 +139,14 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   if (defender.hasStatus(StatusType.MARKED)) {
     hitChance += COMBAT_CONSTANTS.MARKED_AIM_BONUS;
     aimBreakdown.push({ label: 'Marked', value: COMBAT_CONSTANTS.MARKED_AIM_BONUS });
+  }
+  if (attacker.hasStatus(StatusType.FOCUSED)) {
+    hitChance += 15;
+    aimBreakdown.push({ label: 'Focused', value: 15 });
+  }
+  if (attacker.hasStatus(StatusType.POISONED)) {
+    hitChance -= 15;
+    aimBreakdown.push({ label: 'Poisoned', value: -15 });
   }
   if (attacker.hasStatus(StatusType.SHOCKED)) {
     hitChance -= COMBAT_CONSTANTS.SHOCKED_AIM_PENALTY;

@@ -223,8 +223,8 @@ function handleActionButton(act) {
   else if (act === 'projectile') selectMode('projectile');
   else if (act === 'melee') selectMode('melee');
   else if (act === 'overwatch') triggerOverwatch();
-  else if (act === 'skill0') triggerSkillIndex(0);
-  else if (act === 'skill1') triggerSkillIndex(1);
+  else if (act === 'hunker') triggerHunker();
+  else if (act.startsWith('skill')) triggerSkillIndex(Number(act.slice(5)));
   else if (act === 'wait') triggerWait();
 }
 
@@ -244,6 +244,14 @@ function triggerOverwatch() {
   cancelStagedAction();
   sceneCtrl.clearOverlays();
   combatManager.executeAction(unit, { type: 'overwatch' });
+}
+
+function triggerHunker() {
+  const unit = combatManager.activeUnit;
+  if (!unit || combatManager.isBusy || combatManager.state !== CombatState.PLAYER_INPUT || !unit.canAct) return;
+  cancelStagedAction();
+  sceneCtrl.clearOverlays();
+  combatManager.executeAction(unit, { type: 'hunker' });
 }
 
 function triggerWait() {
@@ -612,8 +620,11 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === '2') selectMode('projectile');
   else if (e.key === '3') selectMode('melee');
   else if (e.key === '4') triggerOverwatch();
+  else if (k === 'h') triggerHunker();
   else if (e.key === '5') triggerSkillIndex(0);
   else if (e.key === '6') triggerSkillIndex(1);
+  else if (e.key === '7') triggerSkillIndex(2);
+  else if (e.key === '8') triggerSkillIndex(3);
   else if (e.key === ' ') {
     e.preventDefault();
     if (stagedAction) commitStagedAction();

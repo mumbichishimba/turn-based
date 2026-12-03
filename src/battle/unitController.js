@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { StatusEffect, StatusType } from '../data/statuses.js';
+import { StatusEffect, StatusType, NEGATIVE_STATUSES } from '../data/statuses.js';
 import { SKILLS } from '../data/skills.js';
 import { Faction } from '../data/units.js';
 import { tweenPromise } from '../utils/rng.js';
@@ -53,7 +53,9 @@ export class UnitController {
 
   getEffectiveMoveRange() {
     const pinnedPenalty = this.hasStatus(StatusType.PINNED) ? 2 : 0;
-    return Math.max(1, this.data.moveRange - pinnedPenalty);
+    const chilledPenalty = this.hasStatus(StatusType.CHILLED) ? 2 : 0;
+    const hastedBonus = this.hasStatus(StatusType.HASTED) ? 1 : 0;
+    return Math.max(1, this.data.moveRange - pinnedPenalty - chilledPenalty + hastedBonus);
   }
 
   getEffectiveArmor() {
@@ -63,6 +65,8 @@ export class UnitController {
 
   getEffectiveAim() {
     let aim = this.data.aim;
+    if (this.hasStatus(StatusType.FOCUSED)) aim += 15;
+    if (this.hasStatus(StatusType.POISONED)) aim -= 15;
     if (this.hasStatus(StatusType.SHOCKED)) aim -= 20;
     if (this.hasStatus(StatusType.SUPPRESSED)) aim -= 25;
     return Math.max(5, aim);
@@ -90,18 +94,20 @@ export class UnitController {
       else this.cooldowns.set(skillId, cd - 1);
     }
 
-    // Tick statuses (Bleeding deals damage at start of turn)
-    let bleedDamage = 0;
+    // Tick statuses (Bleeding & Burning deal damage at start of turn)
+    let dotDamage = 0;
     for (let i = this.statuses.length - 1; i >= 0; i--) {
       const st = this.statuses[i];
       if (st.type === StatusType.BLEEDING) {
-        bleedDamage += this.takeDamage(st.magnitude || 1, true);
+        dotDamage += this.takeDamage(st.magnitude || 1, true);
+      } else if (st.type === StatusType.BURNING) {
+        dotDamage += this.takeDamage(st.magnitude || 2, true);
       }
       if (st.tick()) {
         this.statuses.splice(i, 1);
       }
     }
-    return bleedDamage;
+    return dotDamage;
   }
 
   computeNextATDelay() {
@@ -219,9 +225,19 @@ export class UnitController {
   }
 
   addStatus(type, duration = 1, magnitude = 0, sourceUnit = null) {
-    if (type === StatusType.NONE) return;
+    if (type === StatusType.NONE) return false;
+    if (NEGATIVE_STATUSES.has(type) && this.hasStatus(StatusType.IMMUNE)) {
+      return false;
+    }
     this.removeStatus(type);
     this.statuses.push(new StatusEffect(type, duration, magnitude, sourceUnit));
+    return true;
+  }
+
+  cleanseNegativeStatuses() {
+    const before = this.statuses.length;
+    this.statuses = this.statuses.filter((s) => !NEGATIVE_STATUSES.has(s.type));
+    return before - this.statuses.length;
   }
 
   hasStatus(type) {

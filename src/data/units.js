@@ -8,25 +8,25 @@ export const UNIT_BLUEPRINTS = Object.freeze({
     archetype: 'knight', name: 'Knight', faction: Faction.RADIANT, color: 0x3b82f6,
     maxHp: 12, armor: 1, spd: 95, moveRange: 5, attackRange: 4, baseDamage: 4, aim: 85, baseCritChance: 8,
     basicProjectile: 'aether_javelin', basicMelee: 'radiant_halberd',
-    skills: ['shield_bash', 'aegis_stance']
+    skills: ['shield_bash', 'aegis_stance', 'radiant_sanctum', 'bastion_ward']
   },
   ranger: {
     archetype: 'ranger', name: 'Ranger', faction: Faction.RADIANT, color: 0x10b981,
     maxHp: 8, armor: 0, spd: 115, moveRange: 6, attackRange: 8, baseDamage: 4, aim: 80, baseCritChance: 10,
     basicProjectile: 'long_rifle_shot', basicMelee: 'combat_knife',
-    skills: ['pinning_shot', 'radiant_execution']
+    skills: ['pinning_shot', 'radiant_execution', 'venomous_cloud', 'guiding_beacon']
   },
   stormcaller: {
     archetype: 'stormcaller', name: 'Stormcaller', faction: Faction.RADIANT, color: 0x06b6d4,
     maxHp: 8, armor: 0, spd: 105, moveRange: 5, attackRange: 6, baseDamage: 4, aim: 80, baseCritChance: 8,
     basicProjectile: 'volt_lance', basicMelee: 'arc_staff_strike',
-    skills: ['arc_bolt', 'gale_surge']
+    skills: ['arc_bolt', 'gale_surge', 'glacial_rime', 'chrono_surge']
   },
   lithomancer: {
     archetype: 'lithomancer', name: 'Lithomancer', faction: Faction.RADIANT, color: 0xf59e0b,
     maxHp: 10, armor: 1, spd: 100, moveRange: 5, attackRange: 5, baseDamage: 4, aim: 75, baseCritChance: 8,
     basicProjectile: 'ferro_carbine', basicMelee: 'iron_gauntlet',
-    skills: ['ferric_bulwark', 'iron_mend']
+    skills: ['ferric_bulwark', 'iron_mend', 'magma_fissure', 'purifying_pulse']
   },
   striker_shell: {
     archetype: 'striker_shell', name: 'Striker-Shell', faction: Faction.MAGITECH_AI, color: 0xef4444,

@@ -371,13 +371,14 @@ export class SceneController {
       const atkId = inputMode === 'projectile' ? unit.data.basicProjectile : unit.data.basicMelee;
       const atk = BASIC_ATTACKS[atkId];
       if (!atk) return;
+      const focusBonus = inputMode === 'projectile' && unit.hasStatus?.('FOCUSED') ? 1 : 0;
       const moveRange = unit.getEffectiveMoveRange();
       for (const u of units) {
         if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
         if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
         const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
         const effRange = inputMode === 'projectile'
-          ? this.grid.getElevationScaledRange(atk.range, unit.gridPos, u.gridPos)
+          ? this.grid.getElevationScaledRange(atk.range + focusBonus, unit.gridPos, u.gridPos)
           : atk.range;
         if (dist <= effRange && (!atk.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
           this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
@@ -397,6 +398,7 @@ export class SceneController {
       const skillId = inputMode.slice(6);
       const skill = SKILLS[skillId];
       if (!skill || !unit.canUseSkill(skillId)) return;
+      const focusBonus = skill.range > 1 && unit.hasStatus?.('FOCUSED') ? 1 : 0;
 
       if (skill.targetType === TargetType.ENEMY) {
         const moveRange = unit.getEffectiveMoveRange();
@@ -404,7 +406,7 @@ export class SceneController {
           if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
           if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
           const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
-          const effRange = this.grid.getElevationScaledRange(skill.range, unit.gridPos, u.gridPos);
+          const effRange = this.grid.getElevationScaledRange(skill.range + focusBonus, unit.gridPos, u.gridPos);
           if (dist <= effRange && (!skill.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
             this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
             this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
@@ -419,6 +421,7 @@ export class SceneController {
       } else if (skill.targetType === TargetType.ALLY) {
         for (const u of units) {
           if (u.isDead() || u.data.faction !== Faction.RADIANT) continue;
+          if (skill.allowSelf === false && u === unit) continue;
           const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
           if (dist <= skill.range) {
             this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
@@ -429,7 +432,7 @@ export class SceneController {
         for (let x = 0; x < this.grid.width; x++) {
           for (let y = 0; y < this.grid.height; y++) {
             const dist = Math.abs(x - unit.gridPos.x) + Math.abs(y - unit.gridPos.y);
-            const effRange = this.grid.getElevationScaledRange(skill.range, unit.gridPos, { x, y });
+            const effRange = this.grid.getElevationScaledRange(skill.range + focusBonus, unit.gridPos, { x, y });
             if (dist > effRange || dist === 0) continue;
             if (skill.targetType === TargetType.EMPTY_TILE && this.grid.isSolid(x, y)) continue;
             if (skill.requiresLos && !this.grid.hasLineOfSight(unit.gridPos, { x, y })) continue;
