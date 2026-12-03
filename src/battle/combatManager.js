@@ -121,7 +121,8 @@ export class CombatManager {
     } else if (!this.missionOptions.singleArena || roomType.startsWith('preview:')) {
       const isPreview = roomType.startsWith('preview:');
       const floorTheme = roomType === 'dungeon_floor' ? 'mixed' : roomType;
-      const targetRooms = this.missionOptions.dungeonSize === '4x4' ? 10 : 7;
+      const targetRooms =
+        this.missionOptions.dungeonSize === '5x5' ? 14 : this.missionOptions.dungeonSize === '4x4' ? 10 : 7;
       const floor = isPreview
         ? generateSingleRoomPreview(roomType.slice(8), this.rng)
         : generateDungeonFloor(this.rng, targetRooms, floorTheme, this.missionOptions);

@@ -1,7 +1,7 @@
 import { CoverType } from './gridManager.js';
 
-const SLOT_SIZE = 16;
-const MACRO_SIZE = 3; // 3x3 slots = 48x48 tiles
+const SLOT_SIZE = 20;
+const MACRO_SIZE = 3; // 3x3 slots = 60x60 tiles
 const GRID_SIZE = SLOT_SIZE * MACRO_SIZE;
 const DIRS = [
   { dx: 1, dy: 0 },
@@ -48,9 +48,10 @@ const THEME_WEIGHTS = {
 const BONUS_TYPES = ['aether_reliquary', 'chrono_spire', 'forge_cache'];
 
 export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme = 'mixed', config = {}) {
-  const macroSize = config.dungeonSize === '4x4' ? 4 : 3;
+  const macroSize = config.dungeonSize === '5x5' ? 5 : config.dungeonSize === '4x4' ? 4 : 3;
   const gridSize = SLOT_SIZE * macroSize;
-  const effectiveRooms = config.dungeonSize === '4x4' ? Math.max(9, targetRooms) : targetRooms;
+  const effectiveRooms =
+    config.dungeonSize === '5x5' ? Math.max(14, targetRooms) : config.dungeonSize === '4x4' ? Math.max(10, targetRooms) : targetRooms;
   const flatMode = config.verticality === 'flat';
   const graph = buildValidatedGraph(rng, effectiveRooms, macroSize, flatMode);
 
@@ -72,7 +73,8 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
 
   const { slots, edges } = graph;
 
-  const sizeBase = config.roomSize === 'small' ? 8 : config.roomSize === 'large' ? 12 : 10;
+  const sizeBase =
+    config.roomSize === 'small' ? 8 : config.roomSize === 'large' ? 13 : config.roomSize === 'huge' ? 16 : 10;
 
   // Carve room interiors (EXIT is 6x6, BONUS is 8x8, others use sizeBase..sizeBase+2)
   for (const slot of slots) {
