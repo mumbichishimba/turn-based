@@ -170,12 +170,28 @@ function enterFreeRoamMode() {
 async function triggerCombatFromRoam(encounter) {
   if (gameMode !== 'FREE_ROAM') return;
   gameMode = 'TRANSITION_TO_COMBAT';
+  const leaderPos = freeRoam.leader?.mesh?.position;
   freeRoam.exitFreeRoam();
   encounter.pod.inCombat = true;
-  const extraPods = patrolMgr.pods.filter(
-    (p) => p !== encounter.pod && !p.defeated && !p.inCombat && p.state === 'ALERT'
-  );
+
+  // Hard 2-pod active combat cap: merge at most 1 nearest other ALERT pod; disengage any 3rd+
+  const otherAlert = patrolMgr.pods
+    .filter((p) => p !== encounter.pod && !p.defeated && !p.inCombat && p.state === 'ALERT')
+    .sort((a, b) => {
+      if (!leaderPos) return 0;
+      const la = a.units.find((u) => !u.isDead())?.mesh?.position;
+      const lb = b.units.find((u) => !u.isDead())?.mesh?.position;
+      const da = la ? la.distanceToSquared(leaderPos) : Infinity;
+      const db = lb ? lb.distanceToSquared(leaderPos) : Infinity;
+      return da - db;
+    });
+
+  const extraPods = otherAlert.slice(0, 1);
   for (const ep of extraPods) ep.inCombat = true;
+  for (const overflow of otherAlert.slice(1)) {
+    patrolMgr.disengagePod(overflow);
+  }
+
   patrolMgr.setVisible(false);
   sceneCtrl.panKeysEnabled = true;
 

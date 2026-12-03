@@ -12,6 +12,7 @@ import { resolveAttack } from './damageCalculator.js';
 import { TimeScale } from '../utils/rng.js';
 import { soundManager } from '../audio/soundManager.js';
 import { TACTICAL_RELICS, getRelicById } from '../data/relics.js';
+import { buildPortalFrames } from '../scene/roomBuilder3D.js';
 
 export const CombatState = Object.freeze({
   BATTLE_START: 'BATTLE_START',
@@ -196,11 +197,14 @@ export class CombatManager {
           cell.isVoid = Boolean(t.isVoid);
           cell.isConduit = Boolean(t.isConduit);
           cell.roomId = t.roomId;
+          cell.role = t.role ?? null;
+          cell.portalId = t.portalId ?? null;
           if (t.isStair && t.stairDir) {
             this.grid.setStair(x, y, t.stairDir, true, t.elevation ?? 0);
           }
         }
       }
+      if (floor.bounds) this.grid.setActiveBounds(floor.bounds);
       const gridTheme =
         floorTheme === 'cliffside_bridge'
           ? 'cliffside'
@@ -211,6 +215,7 @@ export class CombatManager {
           : 'default';
       const roomBiomes = new Map(floor.rooms.map((r) => [r.id, r.biome]));
       this.grid.buildThemedFloor(gridTheme, roomBiomes);
+      buildPortalFrames(this.grid, floor.edges);
 
       // Signature 3D room props (Orrery Astrolabe, Relic Altar Crystals, & Gatehouse Arch)
       for (const room of floor.rooms) {

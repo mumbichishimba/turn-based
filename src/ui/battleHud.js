@@ -82,7 +82,7 @@ export class BattleHUD {
     return {
       enemySquad: this.selectedSquad,
       dungeonSize: document.getElementById('opt-dungeon-size')?.value || '3x3',
-      roomSize: document.getElementById('opt-room-size')?.value || 'standard',
+      roomSize: document.getElementById('opt-room-size')?.value || 'mixed',
       verticality: document.getElementById('opt-verticality')?.value || 'standard',
       coverDensity: document.getElementById('opt-cover-density')?.value || 'normal',
       fortifiedEnemies: Boolean(this.modFortifiedEl?.checked),

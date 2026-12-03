@@ -104,6 +104,7 @@ export class GridManager {
       surfaceType: 'floor'
     });
 
+    this.activeBounds = { minX: 0, maxX: width - 1, minY: 0, maxY: height - 1 };
     this.cells = Array.from({ length: width }, (_, x) =>
       Array.from({ length: height }, (_, y) => {
         const cell = {
@@ -111,7 +112,8 @@ export class GridManager {
           elevation: 0, worldY: 0, surfaceId: 'surface_0',
           isStair: false, stairDir: null, ladderTo: null,
           isBridge: false, isFragileBridge: false, bridgeIntact: true,
-          isVoid: false, visibility: VisibilityState.UNSEEN, roomId: -1
+          isVoid: false, visibility: VisibilityState.UNSEEN, roomId: -1,
+          role: null, portalId: null
         };
         this.surfaceRegistry.setSurfaceCell('surface_0', x, y, cell);
         return cell;
@@ -997,13 +999,27 @@ export class GridManager {
     this._rebuildCoverInstances();
   }
 
+  setActiveBounds(bounds) {
+    if (!bounds) {
+      this.activeBounds = { minX: 0, maxX: this.width - 1, minY: 0, maxY: this.height - 1 };
+      return;
+    }
+    this.activeBounds = {
+      minX: Math.max(0, (bounds.minX ?? 0) - 2),
+      maxX: Math.min(this.width - 1, (bounds.maxX ?? this.width - 1) + 2),
+      minY: Math.max(0, (bounds.minY ?? 0) - 2),
+      maxY: Math.min(this.height - 1, (bounds.maxY ?? this.height - 1) + 2)
+    };
+  }
+
   _rebuildPlatformInstances() {
     if (!this.platformInstanced) return;
     let count = 0;
     let bCount = 0;
     const tierColor = new THREE.Color();
-    for (let x = 0; x < this.width; x++) {
-      for (let y = 0; y < this.height; y++) {
+    const { minX, maxX, minY, maxY } = this.activeBounds || { minX: 0, maxX: this.width - 1, minY: 0, maxY: this.height - 1 };
+    for (let x = minX; x <= maxX; x++) {
+      for (let y = minY; y <= maxY; y++) {
         const cell = this.cells[x][y];
         if (cell.isBridge && cell.bridgeIntact && this.bridgeInstanced) {
           _dummy.position.set(

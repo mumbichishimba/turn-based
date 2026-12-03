@@ -1,7 +1,8 @@
 import { CoverType } from './gridManager.js';
+import { MACRO_SLOT_SIZE, pickRoomDimensions, computeEdgePortals } from './roomSpecs.js';
 
-const SLOT_SIZE = 20;
-const MACRO_SIZE = 3; // 3x3 slots = 60x60 tiles
+const SLOT_SIZE = MACRO_SLOT_SIZE;
+const MACRO_SIZE = 3; // 3x3 slots = 72x72 tiles
 const GRID_SIZE = SLOT_SIZE * MACRO_SIZE;
 const DIRS = [
   { dx: 1, dy: 0 },
@@ -67,26 +68,22 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
       isVoid: false,
       isConduit: false,
       isBrazier: false,
-      roomId: -1
+      roomId: -1,
+      role: null,
+      portalId: null
     }))
   );
 
   const { slots, edges } = graph;
 
-  const sizeBase =
-    config.roomSize === 'small' ? 8 : config.roomSize === 'large' ? 13 : config.roomSize === 'huge' ? 16 : 10;
-
-  // Carve room interiors (EXIT is 6x6, BONUS is 8x8, others use sizeBase..sizeBase+2)
+  // Carve room interiors using fixed size tiers + optional rectangular side-padding
   for (const slot of slots) {
-    let w = sizeBase + Math.floor(rng() * 3);
-    let h = sizeBase + Math.floor(rng() * 3);
-    if (slot.role === 'EXIT') {
-      w = 6;
-      h = 6;
-    } else if (slot.role === 'BONUS') {
-      w = Math.max(8, sizeBase - 2);
-      h = Math.max(8, sizeBase - 2);
-    }
+    const dim = pickRoomDimensions(slot.role, config.roomSize || 'mixed', rng);
+    const { w, h } = dim;
+    slot.sizeTier = dim.tier;
+    slot.paddedAxis = dim.paddedAxis;
+    slot.padStyle = dim.padStyle;
+
     const ox = slot.gx * SLOT_SIZE + Math.floor((SLOT_SIZE - w) / 2);
     const oy = slot.gy * SLOT_SIZE + Math.floor((SLOT_SIZE - h) / 2);
 
@@ -98,11 +95,12 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
         tiles[y][x].cover = CoverType.NONE;
         tiles[y][x].elevation = slot.elevation;
         tiles[y][x].roomId = slot.id;
+        tiles[y][x].role = slot.role;
       }
     }
   }
 
-  // Carve 3-tile-wide corridors + Grand Staircases on elevation 0 <-> 1 transitions
+  // Carve 1-3 selective parallel portal corridors + Grand Staircases on elevation 0 <-> 1 transitions
   const sealCells = [];
   for (const edge of edges) {
     const rA = slots[edge.a];
@@ -110,9 +108,16 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
     const isExitDoor =
       (rA.role === 'ANTECHAMBER' && rB.role === 'EXIT') ||
       (rB.role === 'ANTECHAMBER' && rA.role === 'EXIT');
-    const doorCells = carveSteppedCorridor(tiles, rA, rB, edge);
+    const doorCells = carveMultiPortalCorridors(tiles, rA, rB, edge, rng);
     if (isExitDoor) {
       sealCells.push(...doorCells);
+    }
+  }
+
+  // Apply rectangular side-padding identity (gallery / balcony / flank cover) away from doorway aprons
+  for (const slot of slots) {
+    if (slot.paddedAxis && slot.padStyle) {
+      stampPaddedStrip(tiles, slot);
     }
   }
 
@@ -357,91 +362,220 @@ function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false) 
   return buildValidatedGraph(() => 0.5, 6, 3, flatMode);
 }
 
-function carveSteppedCorridor(tiles, rA, rB, edge) {
-  const cA = rA.center;
-  const cB = rB.center;
-  const horizontal = cA.y === cB.y || Math.abs(cA.x - cB.x) > Math.abs(cA.y - cB.y);
-  const doorCells = [];
-
-  if (horizontal) {
-    const y = cA.y;
-    const minX = Math.min(cA.x, cB.x);
-    const maxX = Math.max(cA.x, cB.x);
-    const midX = Math.floor((minX + maxX) / 2);
-
-    const doorX_A = cB.x > cA.x ? rA.rect.x + rA.rect.w - 1 : rA.rect.x;
-    const doorX_B = cA.x > cB.x ? rB.rect.x + rB.rect.w - 1 : rB.rect.x;
-    rA.doors.push({ x: doorX_A, y });
-    rB.doors.push({ x: doorX_B, y });
-
-    for (let x = minX; x <= maxX; x++) {
-      const inA = x >= rA.rect.x && x < rA.rect.x + rA.rect.w;
-      const inB = x >= rB.rect.x && x < rB.rect.x + rB.rect.w;
-      const isStairBand = edge.hasStair && (x === midX || x === midX + 1);
-      const stairDir = rB.elevation > rA.elevation ? { x: cB.x > cA.x ? 1 : -1, y: 0 } : { x: cA.x > cB.x ? 1 : -1, y: 0 };
-
-      for (let dy = -1; dy <= 1; dy++) {
-        const cell = tiles[y + dy][x];
-        cell.cover = CoverType.NONE;
-        if (!inA && !inB) {
-          cell.roomId = -2;
-          if (isStairBand) {
-            cell.isStair = true;
-            cell.stairDir = stairDir;
-            cell.elevation = 0;
-          } else if (edge.hasStair) {
-            const closerToA = Math.abs(x - cA.x) < Math.abs(x - cB.x);
-            cell.elevation = closerToA ? rA.elevation : rB.elevation;
-          } else {
-            cell.elevation = rA.elevation;
-          }
-        }
-      }
-      if (x === midX) {
-        doorCells.push({ x, y: y - 1 }, { x, y }, { x, y: y + 1 });
+function stampPaddedStrip(tiles, slot) {
+  const { x, y, w, h } = slot.rect;
+  if (slot.paddedAxis === 'x') {
+    const stripX = x + 1;
+    const stripX2 = x + w - 2;
+    for (let ty = y + 2; ty <= y + h - 3; ty += 2) {
+      if (slot.padStyle === 'gallery') {
+        setCoverSafe(tiles, slot, stripX + 1, ty, CoverType.HALF);
+        setCoverSafe(tiles, slot, stripX2 - 1, ty, CoverType.HALF);
+      } else if (slot.padStyle === 'balcony' && slot.elevation === 0) {
+        if (!isNearDoor(slot, stripX, ty)) tiles[ty][stripX].elevation = 1;
+        if (!isNearDoor(slot, stripX, ty + 1)) tiles[ty + 1][stripX].elevation = 1;
+      } else {
+        setCoverSafe(tiles, slot, stripX + 1, ty, CoverType.FULL);
       }
     }
-  } else {
-    const x = cA.x;
-    const minY = Math.min(cA.y, cB.y);
-    const maxY = Math.max(cA.y, cB.y);
-    const midY = Math.floor((minY + maxY) / 2);
+    if (slot.padStyle === 'balcony' && slot.elevation === 0) {
+      const sy = y + Math.floor(h / 2);
+      if (!isNearDoor(slot, stripX + 1, sy)) {
+        tiles[sy][stripX + 1].isStair = true;
+        tiles[sy][stripX + 1].stairDir = { x: -1, y: 0 };
+        tiles[sy][stripX + 1].elevation = 0;
+      }
+    }
+  } else if (slot.paddedAxis === 'y') {
+    const stripY = y + 1;
+    for (let tx = x + 2; tx <= x + w - 3; tx += 2) {
+      if (slot.padStyle === 'gallery') {
+        setCoverSafe(tiles, slot, tx, stripY + 1, CoverType.HALF);
+      } else if (slot.padStyle === 'balcony' && slot.elevation === 0) {
+        if (!isNearDoor(slot, tx, stripY)) tiles[stripY][tx].elevation = 1;
+        if (!isNearDoor(slot, tx + 1, stripY)) tiles[stripY][tx + 1].elevation = 1;
+      } else {
+        setCoverSafe(tiles, slot, tx, stripY + 1, CoverType.FULL);
+      }
+    }
+    if (slot.padStyle === 'balcony' && slot.elevation === 0) {
+      const sx = x + Math.floor(w / 2);
+      if (!isNearDoor(slot, sx, stripY + 1)) {
+        tiles[stripY + 1][sx].isStair = true;
+        tiles[stripY + 1][sx].stairDir = { x: 0, y: -1 };
+        tiles[stripY + 1][sx].elevation = 0;
+      }
+    }
+  }
+}
 
-    const doorY_A = cB.y > cA.y ? rA.rect.y + rA.rect.h - 1 : rA.rect.y;
-    const doorY_B = cA.y > cB.y ? rB.rect.y + rB.rect.h - 1 : rB.rect.y;
-    rA.doors.push({ x, y: doorY_A });
-    rB.doors.push({ x, y: doorY_B });
+function carveMultiPortalCorridors(tiles, rA, rB, edge, rng = Math.random) {
+  const doorCells = [];
+  const portals = computeEdgePortals(rA, rB, edge, rng);
+  const horiz = rA.gy === rB.gy;
+  edge.portals = [];
 
-    for (let y = minY; y <= maxY; y++) {
-      const inA = y >= rA.rect.y && y < rA.rect.y + rA.rect.h;
-      const inB = y >= rB.rect.y && y < rB.rect.y + rB.rect.h;
-      const isStairBand = edge.hasStair && (y === midY || y === midY + 1);
-      const stairDir = rB.elevation > rA.elevation ? { x: 0, y: cB.y > cA.y ? 1 : -1 } : { x: 0, y: cA.y > cB.y ? 1 : -1 };
+  for (const lane of portals) {
+    const portalId = `e${edge.a}_${edge.b}_p${lane.laneIndex}`;
+    const hw = lane.halfWidth;
+    const frameAnchors = [];
 
-      for (let dx = -1; dx <= 1; dx++) {
-        const cell = tiles[y][x + dx];
-        cell.cover = CoverType.NONE;
-        if (!inA && !inB) {
-          cell.roomId = -2;
-          if (isStairBand) {
-            cell.isStair = true;
-            cell.stairDir = stairDir;
-            cell.elevation = 0;
-          } else if (edge.hasStair) {
-            const closerToA = Math.abs(y - cA.y) < Math.abs(y - cB.y);
-            cell.elevation = closerToA ? rA.elevation : rB.elevation;
-          } else {
-            cell.elevation = rA.elevation;
+    if (horiz) {
+      const y = lane.pos;
+      const minX = Math.min(rA.center.x, rB.center.x);
+      const maxX = Math.max(rA.center.x, rB.center.x);
+      const midX = Math.floor((minX + maxX) / 2);
+
+      const doorX_A = rB.center.x > rA.center.x ? rA.rect.x + rA.rect.w - 1 : rA.rect.x;
+      const doorX_B = rA.center.x > rB.center.x ? rB.rect.x + rB.rect.w - 1 : rB.rect.x;
+      rA.doors.push({ x: doorX_A, y, portalId });
+      rB.doors.push({ x: doorX_B, y, portalId });
+      frameAnchors.push(
+        { x: doorX_A, y: y - hw - 1 },
+        { x: doorX_A, y: y + hw + 1 },
+        { x: doorX_B, y: y - hw - 1 },
+        { x: doorX_B, y: y + hw + 1 }
+      );
+      edge.portals.push({
+        portalId,
+        a: { x: doorX_A, y },
+        b: { x: doorX_B, y },
+        frameAnchors
+      });
+
+      const startX = Math.min(doorX_A, doorX_B);
+      const endX = Math.max(doorX_A, doorX_B);
+      const stairDir =
+        rB.elevation > rA.elevation
+          ? { x: rB.center.x > rA.center.x ? 1 : -1, y: 0 }
+          : { x: rA.center.x > rB.center.x ? 1 : -1, y: 0 };
+
+      for (let x = startX; x <= endX; x++) {
+        const inA = x >= rA.rect.x && x < rA.rect.x + rA.rect.w;
+        const inB = x >= rB.rect.x && x < rB.rect.x + rB.rect.w;
+        const isStairBand = edge.hasStair && (x === midX || x === midX + 1);
+
+        for (let dy = -hw; dy <= hw; dy++) {
+          const cell = tiles[y + dy]?.[x];
+          if (!cell) continue;
+          cell.cover = CoverType.NONE;
+          cell.portalId = portalId;
+          if (!inA && !inB) {
+            cell.roomId = -2;
+            if (isStairBand) {
+              cell.isStair = true;
+              cell.stairDir = stairDir;
+              cell.elevation = 0;
+            } else if (edge.hasStair) {
+              const closerToA = Math.abs(x - rA.center.x) < Math.abs(x - rB.center.x);
+              cell.elevation = closerToA ? rA.elevation : rB.elevation;
+            } else {
+              cell.elevation = rA.elevation;
+            }
           }
         }
+        if (x === midX) {
+          for (let dy = -hw; dy <= hw; dy++) doorCells.push({ x, y: y + dy });
+        }
       }
-      if (y === midY) {
-        doorCells.push({ x: x - 1, y }, { x, y }, { x: x + 1, y });
+    } else {
+      const x = lane.pos;
+      const minY = Math.min(rA.center.y, rB.center.y);
+      const maxY = Math.max(rA.center.y, rB.center.y);
+      const midY = Math.floor((minY + maxY) / 2);
+
+      const doorY_A = rB.center.y > rA.center.y ? rA.rect.y + rA.rect.h - 1 : rA.rect.y;
+      const doorY_B = rA.center.y > rB.center.y ? rB.rect.y + rB.rect.h - 1 : rB.rect.y;
+      rA.doors.push({ x, y: doorY_A, portalId });
+      rB.doors.push({ x, y: doorY_B, portalId });
+      frameAnchors.push(
+        { x: x - hw - 1, y: doorY_A },
+        { x: x + hw + 1, y: doorY_A },
+        { x: x - hw - 1, y: doorY_B },
+        { x: x + hw + 1, y: doorY_B }
+      );
+      edge.portals.push({
+        portalId,
+        a: { x, y: doorY_A },
+        b: { x, y: doorY_B },
+        frameAnchors
+      });
+
+      const startY = Math.min(doorY_A, doorY_B);
+      const endY = Math.max(doorY_A, doorY_B);
+      const stairDir =
+        rB.elevation > rA.elevation
+          ? { x: 0, y: rB.center.y > rA.center.y ? 1 : -1 }
+          : { x: 0, y: rA.center.y > rB.center.y ? 1 : -1 };
+
+      for (let y = startY; y <= endY; y++) {
+        const inA = y >= rA.rect.y && y < rA.rect.y + rA.rect.h;
+        const inB = y >= rB.rect.y && y < rB.rect.y + rB.rect.h;
+        const isStairBand = edge.hasStair && (y === midY || y === midY + 1);
+
+        for (let dx = -hw; dx <= hw; dx++) {
+          const cell = tiles[y]?.[x + dx];
+          if (!cell) continue;
+          cell.cover = CoverType.NONE;
+          cell.portalId = portalId;
+          if (!inA && !inB) {
+            cell.roomId = -2;
+            if (isStairBand) {
+              cell.isStair = true;
+              cell.stairDir = stairDir;
+              cell.elevation = 0;
+            } else if (edge.hasStair) {
+              const closerToA = Math.abs(y - rA.center.y) < Math.abs(y - rB.center.y);
+              cell.elevation = closerToA ? rA.elevation : rB.elevation;
+            } else {
+              cell.elevation = rA.elevation;
+            }
+          }
+        }
+        if (y === midY) {
+          for (let dx = -hw; dx <= hw; dx++) doorCells.push({ x: x + dx, y });
+        }
       }
     }
   }
 
   return doorCells;
+}
+
+export function validateFloorConnectivity(tiles, entrySlot, slots) {
+  const h = tiles.length;
+  const w = tiles[0]?.length || 0;
+  const visited = new Set();
+  const queue = [{ x: entrySlot.center.x, y: entrySlot.center.y }];
+  visited.add(`${entrySlot.center.x},${entrySlot.center.y}`);
+
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    const curCell = tiles[cur.y]?.[cur.x];
+    if (!curCell) continue;
+    for (const d of DIRS) {
+      const nx = cur.x + d.dx;
+      const ny = cur.y + d.dy;
+      const k = `${nx},${ny}`;
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h || visited.has(k)) continue;
+      const next = tiles[ny][nx];
+      if (next.isVoid || next.cover !== CoverType.NONE) continue;
+      if (curCell.isStair || next.isStair) {
+        if (Math.abs(curCell.elevation - next.elevation) > 1) continue;
+      } else if (curCell.elevation !== next.elevation) {
+        continue;
+      }
+      visited.add(k);
+      queue.push({ x: nx, y: ny });
+    }
+  }
+
+  let reachableRooms = 0;
+  for (const s of slots) {
+    const hasTile = s.doors.some((d) => visited.has(`${d.x},${d.y}`)) || visited.has(`${s.center.x},${s.center.y}`);
+    if (hasTile) reachableRooms++;
+  }
+  return reachableRooms === slots.length;
 }
 
 function isNearDoor(slot, tx, ty) {

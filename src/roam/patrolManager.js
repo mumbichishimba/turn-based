@@ -99,14 +99,19 @@ export class PatrolManager {
           ? new THREE.Vector3(waypoints[1].x - waypoints[0].x, 0, waypoints[1].y - waypoints[0].y).normalize()
           : new THREE.Vector3(0, 0, 1);
 
+      const homeWp = waypoints[0] || lead.gridPos;
+      const homeCenter = this.grid.gridToWorld(homeWp.x, homeWp.y, 0.9, lead.surfaceId || 'surface_0');
+
       const podObj = {
         id: pod.id,
         roomId: pod.roomId ?? -1,
         units: pod.enemies,
         defeated: false,
         inCombat: false,
-        state: 'PATROL', // 'PATROL' | 'SUSPICIOUS' | 'ALERT'
+        state: 'PATROL', // 'PATROL' | 'SUSPICIOUS' | 'ALERT' | 'SEARCH' | 'RETURN'
         alertMeter: 0,
+        homeCenter,
+        searchTimer: 0,
         waypoints,
         wpIndex: waypoints.length >= 2 ? 1 : 0,
         wpDir: Math.random() < 0.5 ? 1 : -1,
@@ -121,7 +126,7 @@ export class PatrolManager {
         coneMesh: cone,
         subConeMesh: subCone,
         isPointInFront: (pt) => {
-          const toPt = new THREE.Vector3(pt.x - lead.mesh.position.x, 0, pt.z - lead.mesh.position.z);
+          const toPt = _v3Tmp.set(pt.x - lead.mesh.position.x, 0, pt.z - lead.mesh.position.z);
           if (toPt.lengthSq() < 0.01) return true;
           toPt.normalize();
           return toPt.dot(podObj.patrolFacing) > 0.2;
@@ -129,6 +134,17 @@ export class PatrolManager {
       };
       return podObj;
     });
+  }
+
+  disengagePod(pod) {
+    if (!pod) return;
+    pod.inCombat = false;
+    pod.state = 'RETURN';
+    pod.alertMeter = 0;
+    pod.searchTimer = 0;
+    pod.lastSeenPos = null;
+    pod.chasePath = [];
+    pod.path = [];
   }
 
   clearVisuals() {
@@ -152,6 +168,8 @@ export class PatrolManager {
     const visionDt = runVisionTick ? this._visionAccum : 0;
     if (runVisionTick) this._visionAccum = 0;
 
+    const maxTetherDist = 12 * this.grid.tileSize;
+
     for (const pod of this.pods) {
       const lead = pod.units.find((u) => !u.isDead());
       if (!lead) {
@@ -172,21 +190,36 @@ export class PatrolManager {
         u.setVisibleInFoW(this.grid.isCellVisible(uc.x, uc.y));
       }
 
+      const distFromHome = Math.hypot(
+        lead.mesh.position.x - pod.homeCenter.x,
+        lead.mesh.position.z - pod.homeCenter.z
+      );
+
       if (runVisionTick) {
         const vision = canEnemySeePlayer(lead, leader, this.grid, pod.patrolFacing);
         pod._lastVisible = vision.visible;
-        if (vision.visible) {
+        if (vision.visible && distFromHome <= maxTetherDist) {
           pod.lastSeenPos = leader.mesh.position.clone();
           const rateMult = isSprinting ? 2.0 : 1.0;
           pod.alertMeter = Math.min(1, pod.alertMeter + (visionDt * rateMult) / vision.fillSeconds);
           pod.state = pod.alertMeter >= 1 ? 'ALERT' : 'SUSPICIOUS';
-          const dir = new THREE.Vector3(
+          pod.searchTimer = 0;
+          const dir = _v3Tmp.set(
             leader.mesh.position.x - lead.mesh.position.x,
             0,
             leader.mesh.position.z - lead.mesh.position.z
           );
           if (dir.lengthSq() > 0.01) pod.patrolFacing.copy(dir.normalize());
-        } else {
+        } else if (pod.state === 'ALERT') {
+          if (distFromHome > maxTetherDist || !vision.visible) {
+            pod.alertMeter = Math.max(0, pod.alertMeter - visionDt * 0.45);
+            if (distFromHome > maxTetherDist || pod.alertMeter <= 0.35) {
+              pod.state = 'SEARCH';
+              pod.searchTimer = 3.5;
+              pod.chasePath = [];
+            }
+          }
+        } else if (pod.state === 'SUSPICIOUS') {
           pod.alertMeter = Math.max(0, pod.alertMeter - visionDt * 0.5);
           if (pod.alertMeter <= 0) pod.state = 'PATROL';
         }
@@ -196,6 +229,26 @@ export class PatrolManager {
         this._stepPatrol(pod, lead, dt);
       } else if (pod.state === 'ALERT' && pod.lastSeenPos) {
         this._stepChase(pod, lead, dt);
+      } else if (pod.state === 'SEARCH') {
+        pod.searchTimer -= dt;
+        const sweepAngle = Math.sin(pod.searchTimer * 2.2) * 1.4 * dt;
+        const cosA = Math.cos(sweepAngle);
+        const sinA = Math.sin(sweepAngle);
+        const fx = pod.patrolFacing.x;
+        const fz = pod.patrolFacing.z;
+        pod.patrolFacing.set(fx * cosA - fz * sinA, 0, fx * sinA + fz * cosA).normalize();
+        if (pod.searchTimer <= 0) {
+          pod.state = 'RETURN';
+          pod.alertMeter = 0;
+          pod.path = [];
+        }
+      } else if (pod.state === 'RETURN') {
+        pod.wpIndex = 0;
+        this._stepPatrol(pod, lead, dt);
+        if (distFromHome <= this.grid.tileSize * 1.5) {
+          pod.state = 'PATROL';
+          pod.path = [];
+        }
       }
 
       const lastCrumb = pod.breadcrumbs[0];

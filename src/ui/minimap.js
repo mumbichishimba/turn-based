@@ -57,35 +57,42 @@ export class Minimap {
     const { ctx, canvas, floor, scale } = this;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // 1. Draw corridors between discovered rooms (plus stair ticks on 0 <-> 1 transitions)
+    // 1. Draw multi-portal corridors between discovered rooms (plus stair ticks on 0 <-> 1 transitions)
     for (const edge of floor.edges) {
       const idA = edge.a ?? edge[0];
       const idB = edge.b ?? edge[1];
       if (!this.revealAll && this.roomStates.get(idA) === 'UNSEEN' && this.roomStates.get(idB) === 'UNSEEN') continue;
-      const a = floor.rooms[idA].center;
-      const b = floor.rooms[idB].center;
 
-      ctx.strokeStyle = COLORS.CORRIDOR;
-      ctx.lineWidth = Math.max(3, 3 * scale);
-      ctx.beginPath();
-      ctx.moveTo(a.x * scale, a.y * scale);
-      ctx.lineTo(b.x * scale, b.y * scale);
-      ctx.stroke();
+      const lanes =
+        edge.portals && edge.portals.length > 0
+          ? edge.portals
+          : [{ a: floor.rooms[idA].center, b: floor.rooms[idB].center }];
 
-      if (edge.hasStair) {
-        const mx = ((a.x + b.x) * 0.5) * scale;
-        const my = ((a.y + b.y) * 0.5) * scale;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const len = Math.hypot(dx, dy) || 1;
-        const px = (-dy / len) * 4;
-        const py = (dx / len) * 4;
-        ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = 1.5;
+      for (const lane of lanes) {
+        const a = lane.a;
+        const b = lane.b;
+        ctx.strokeStyle = COLORS.CORRIDOR;
+        ctx.lineWidth = Math.max(2, (lanes.length > 1 ? 2 : 3) * scale);
         ctx.beginPath();
-        ctx.moveTo(mx - px, my - py);
-        ctx.lineTo(mx + px, my + py);
+        ctx.moveTo(a.x * scale, a.y * scale);
+        ctx.lineTo(b.x * scale, b.y * scale);
         ctx.stroke();
+
+        if (edge.hasStair) {
+          const mx = ((a.x + b.x) * 0.5) * scale;
+          const my = ((a.y + b.y) * 0.5) * scale;
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const len = Math.hypot(dx, dy) || 1;
+          const px = (-dy / len) * 3.5;
+          const py = (dx / len) * 3.5;
+          ctx.strokeStyle = '#f8fafc';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(mx - px, my - py);
+          ctx.lineTo(mx + px, my + py);
+          ctx.stroke();
+        }
       }
     }
 
@@ -104,9 +111,9 @@ export class Minimap {
       ctx.fillRect(x * scale, y * scale, w * scale, h * scale);
       ctx.globalAlpha = 1.0;
 
-      // Elevation 1 rooms get a crisp bright border
-      ctx.strokeStyle = room.elevation === 1 ? '#f8fafc' : '#94a3b8';
-      ctx.lineWidth = room.elevation === 1 ? 1.8 : 1;
+      // Elevated rooms get a crisp bright border
+      ctx.strokeStyle = room.elevation >= 1 ? '#f8fafc' : '#94a3b8';
+      ctx.lineWidth = room.elevation >= 1 ? 1.8 : 1;
       ctx.strokeRect(x * scale, y * scale, w * scale, h * scale);
 
       if (room.terminal) {
