@@ -31,6 +31,18 @@ export const CombatState = Object.freeze({
 const AT_BONUSES = ['CRIT', 'HEAL', 'ZERO_AP'];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms / TimeScale.speed));
 
+function enemyActionPauseMs(action, turnEnding = false) {
+  const actionPause = action.type === 'skill' || action.type === 'move_and_attack'
+    ? 640
+    : action.type === 'basic_attack'
+    ? 600
+    : action.type === 'move'
+    ? 520
+    : 560;
+  // Presentation-only variation; keep timing jitter off the seeded combat RNG.
+  return actionPause + (turnEnding ? 140 : 0) + Math.random() * 160;
+}
+
 export class CombatManager {
   constructor(grid, enemyAI, scene, onHudUpdate, vfx = null, onFloatText = null, opts = {}) {
     this.grid = grid;
@@ -1018,6 +1030,15 @@ export class CombatManager {
     this._notifyHud();
     if (this._checkBattleEnd()) return;
 
+    if (
+      unit.data.faction !== Faction.RADIANT &&
+      !unit.isDead() &&
+      !unit.canMove &&
+      !unit.canAct
+    ) {
+      await sleep(enemyActionPauseMs(action, true));
+    }
+
     if (unit.isDead() || (!unit.canMove && !unit.canAct)) {
       this.endActiveUnitTurn();
     } else if (unit.data.faction === Faction.RADIANT) {
@@ -1607,7 +1628,7 @@ export class CombatManager {
       }
       if (action.type === 'wait') break;
       if (!unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
-        await sleep(320);
+        await sleep(enemyActionPauseMs(action));
       }
     }
   }

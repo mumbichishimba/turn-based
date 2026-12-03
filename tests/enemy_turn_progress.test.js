@@ -65,11 +65,24 @@ describe('Enemy turn progress safeguards', () => {
       }
     };
 
+    const startedAt = performance.now();
     await manager._runEnemyTurn(unit);
 
     assert.equal(unit.turnActionDelay, 25);
     assert.equal(unit.ap, 0);
     assert.equal(manager.endTurnCount, 1);
     assert.equal(manager.logs.some((entry) => entry.text.includes('made no progress')), false);
+    assert.ok(performance.now() - startedAt >= 500, 'enemy follow-up actions should have a noticeable pause');
+  });
+
+  it('pauses before advancing the timeline after an enemy finishes its turn', async () => {
+    const unit = createEnemy();
+    const manager = createManager(unit, () => ({ type: 'wait' }));
+
+    const startedAt = performance.now();
+    await manager._runEnemyTurn(unit);
+
+    assert.equal(manager.endTurnCount, 1);
+    assert.ok(performance.now() - startedAt >= 650, 'enemy turn end should not advance immediately');
   });
 });

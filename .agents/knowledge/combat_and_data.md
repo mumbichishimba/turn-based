@@ -25,6 +25,7 @@ Rendered in `UnitController` with distinct procedurally striped canvas textures,
 
 - **Action Points:** Each unit begins its turn with **2 AP** (`AT_BONUSES = ['CRIT', 'HEAL', 'ZERO_AP']` randomly boost timeline slots).
 - **Act-then-Move Support:** Skills with `isSupport: true` (`aegis_stance`, `bastion_ward`, `guiding_beacon`, `chrono_surge`, `iron_mend`, `purifying_pulse`) cost `1 AP` without ending the turn if Move (`1 AP`) remains; offensive attacks/skills end the turn.
+- **Enemy action pacing:** AI turns pause between follow-up actions and before the timeline advances after a turn-ending action. Pauses scale with game speed and vary by action type, with presentation-only timing jitter.
 - **Defense & Reactions:** `GUARD` / `HUNKERED` doubles effective cover defense (`2×`), `OVERWATCH` triggers reaction shots on movement (blocked by `PINNED`), and `aegis_stance` provides `50%` mitigation + melee auto-counter.
 - **Roguelike Run Loop:** HP & Armor carry over between waves (`saveSquadRunState`), with a 2-choice **Tactical Relic Draft** between waves.
 
