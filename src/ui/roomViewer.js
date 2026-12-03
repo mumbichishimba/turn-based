@@ -151,13 +151,17 @@ export class RoomViewer {
 
   _clearProps() {
     if (!this.propsGroup) return;
+    const geos = new Set();
+    const mats = new Set();
     while (this.propsGroup.children.length > 0) {
       const child = this.propsGroup.children[0];
       this.propsGroup.remove(child);
-      child.geometry?.dispose();
-      if (Array.isArray(child.material)) child.material.forEach((m) => m.dispose());
-      else child.material?.dispose();
+      if (child.geometry) geos.add(child.geometry);
+      if (Array.isArray(child.material)) child.material.forEach((m) => m && mats.add(m));
+      else if (child.material) mats.add(child.material);
     }
+    geos.forEach((g) => g.dispose());
+    mats.forEach((m) => m.dispose());
   }
 
   _renderPreview() {
@@ -196,6 +200,33 @@ export class RoomViewer {
     const roomBiomes = new Map(floor.rooms.map((r) => [r.id, r.biome]));
     this.grid.buildThemedFloor(theme, roomBiomes);
     this.grid.setFogEnabled(false);
+
+    const conduitGeo = new THREE.CylinderGeometry(0.22, 0.32, 1.35, 8);
+    const conduitMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.2, roughness: 0.3
+    });
+    const flameGeo = new THREE.OctahedronGeometry(0.26, 0);
+    const flameMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+    let hasConduits = false;
+    let hasBraziers = false;
+    for (let y = 0; y < floor.height; y++) {
+      for (let x = 0; x < floor.width; x++) {
+        const t = floor.tiles[y][x];
+        if (t.isConduit) {
+          hasConduits = true;
+          const cMesh = new THREE.Mesh(conduitGeo, conduitMat);
+          cMesh.position.copy(this.grid.gridToWorld(x, y, 0.72));
+          this.propsGroup.add(cMesh);
+        } else if (t.isBrazier) {
+          hasBraziers = true;
+          const fMesh = new THREE.Mesh(flameGeo, flameMat);
+          fMesh.position.copy(this.grid.gridToWorld(x, y, 1.05));
+          this.propsGroup.add(fMesh);
+        }
+      }
+    }
+    if (!hasConduits) { conduitGeo.dispose(); conduitMat.dispose(); }
+    if (!hasBraziers) { flameGeo.dispose(); flameMat.dispose(); }
 
     const room = floor.rooms[0];
     if (room?.prop === 'orrery') {

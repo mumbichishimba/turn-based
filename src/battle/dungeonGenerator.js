@@ -1,5 +1,11 @@
 import { CoverType } from './gridManager.js';
 import { MACRO_SLOT_SIZE, pickRoomDimensions, computeEdgePortals } from './roomSpecs.js';
+import {
+  ADAPTED_ROOM_ARCHETYPES,
+  ADAPTED_THEME_WEIGHTS,
+  stampAdaptedArchetype,
+  ensureRoomInternalTraversal
+} from './adaptedRoomElements.js';
 
 const SLOT_SIZE = MACRO_SLOT_SIZE;
 const MACRO_SIZE = 3; // 3x3 slots = 72x72 tiles
@@ -10,6 +16,9 @@ const DIRS = [
   { dx: 0, dy: 1 },
   { dx: 0, dy: -1 }
 ];
+
+const ADAPTED_LOW_IDS = ADAPTED_ROOM_ARCHETYPES.map((a) => a.id);
+const ADAPTED_HIGH_IDS = ADAPTED_ROOM_ARCHETYPES.filter((a) => a.flatSafe).map((a) => a.id);
 
 const COMBAT_ARCHETYPES_LOW = [
   'pillared_hall',
@@ -26,7 +35,8 @@ const COMBAT_ARCHETYPES_LOW = [
   'mechanism_bridge',
   'sanctum_gatehouse',
   'twin_bridge_towers',
-  'citadel_bastion'
+  'citadel_bastion',
+  ...ADAPTED_LOW_IDS
 ];
 
 const COMBAT_ARCHETYPES_HIGH = [
@@ -35,15 +45,28 @@ const COMBAT_ARCHETYPES_HIGH = [
   'conduit_vault',
   'barricade_crossroad',
   'sunken_orrery',
-  'sanctum_gatehouse'
+  'sanctum_gatehouse',
+  ...ADAPTED_HIGH_IDS
 ];
 
 const THEME_WEIGHTS = {
   mixed: null,
-  bsp_arena: ['pillared_hall', 'barricade_crossroad', 'overwatch_gallery', 'open_atrium', 'sanctum_gatehouse', 'citadel_bastion'],
-  cliffside_bridge: ['cliffside_bridge', 'chasm_causeway', 'multi_tier_cliff', 'partial_walkway', 'twin_bridge_towers', 'citadel_bastion'],
-  sunken_orrery: ['sunken_orrery', 'conduit_vault', 'chasm_causeway', 'open_atrium', 'twin_bridge_towers'],
-  relic_sanctum: ['pillared_hall', 'conduit_vault', 'open_atrium', 'mechanism_bridge', 'sanctum_gatehouse', 'citadel_bastion']
+  bsp_arena: [
+    'pillared_hall', 'barricade_crossroad', 'overwatch_gallery', 'open_atrium', 'sanctum_gatehouse', 'citadel_bastion',
+    ...ADAPTED_THEME_WEIGHTS.bsp_arena
+  ],
+  cliffside_bridge: [
+    'cliffside_bridge', 'chasm_causeway', 'multi_tier_cliff', 'partial_walkway', 'twin_bridge_towers', 'citadel_bastion',
+    ...ADAPTED_THEME_WEIGHTS.cliffside_bridge
+  ],
+  sunken_orrery: [
+    'sunken_orrery', 'conduit_vault', 'chasm_causeway', 'open_atrium', 'twin_bridge_towers',
+    ...ADAPTED_THEME_WEIGHTS.sunken_orrery
+  ],
+  relic_sanctum: [
+    'pillared_hall', 'conduit_vault', 'open_atrium', 'mechanism_bridge', 'sanctum_gatehouse', 'citadel_bastion',
+    ...ADAPTED_THEME_WEIGHTS.relic_sanctum
+  ]
 };
 
 const BONUS_TYPES = ['aether_reliquary', 'chrono_spire', 'forge_cache'];
@@ -117,7 +140,7 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
   // Apply rectangular side-padding identity (gallery / balcony / flank cover) away from doorway aprons
   for (const slot of slots) {
     if (slot.paddedAxis && slot.padStyle) {
-      stampPaddedStrip(tiles, slot);
+      stampPaddedStrip(tiles, slot, flatMode);
     }
   }
 
@@ -168,14 +191,16 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
       const pool = themed && themed.length > 0 && rng() < 0.75 ? themed : basePool;
       const arch = pool[Math.floor(rng() * pool.length)];
       slot.archetype = arch;
+      const archMeta = ROOM_ARCHETYPE_BY_ID.get(arch);
+      if (archMeta && archMeta.biome !== 'ruins') {
+        slot.biome = archMeta.biome;
+      }
       if (arch === 'sunken_orrery') {
         slot.biome = 'orrery';
         slot.prop = 'orrery';
-      } else if (arch === 'cliffside_bridge' || arch === 'chasm_causeway') {
-        slot.biome = 'cliffside';
-      } else if (arch === 'conduit_vault' || arch === 'sanctum_gatehouse') {
+      } else if (arch === 'sanctum_gatehouse') {
         slot.biome = 'sanctum';
-        if (arch === 'sanctum_gatehouse') slot.prop = 'gatehouse';
+        slot.prop = 'gatehouse';
       }
       if (config.coverDensity !== 'sparse') {
         stampCombatArchetype(tiles, slot, arch, rng);
@@ -186,6 +211,7 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
       }
     }
 
+    ensureRoomInternalTraversal(tiles, slot);
     const waypoints = buildSafePatrolWaypoints(tiles, slot, rng);
     pods.push({
       roomId: slot.id,
@@ -362,23 +388,24 @@ function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false) 
   return buildValidatedGraph(() => 0.5, 6, 3, flatMode);
 }
 
-function stampPaddedStrip(tiles, slot) {
+function stampPaddedStrip(tiles, slot, flatMode = false) {
   const { x, y, w, h } = slot.rect;
+  const allowBalcony = !flatMode && slot.elevation === 0;
   if (slot.paddedAxis === 'x') {
     const stripX = x + 1;
     const stripX2 = x + w - 2;
     for (let ty = y + 2; ty <= y + h - 3; ty += 2) {
-      if (slot.padStyle === 'gallery') {
+      if (slot.padStyle === 'gallery' || (slot.padStyle === 'balcony' && !allowBalcony)) {
         setCoverSafe(tiles, slot, stripX + 1, ty, CoverType.HALF);
         setCoverSafe(tiles, slot, stripX2 - 1, ty, CoverType.HALF);
-      } else if (slot.padStyle === 'balcony' && slot.elevation === 0) {
+      } else if (slot.padStyle === 'balcony' && allowBalcony) {
         if (!isNearDoor(slot, stripX, ty)) tiles[ty][stripX].elevation = 1;
         if (!isNearDoor(slot, stripX, ty + 1)) tiles[ty + 1][stripX].elevation = 1;
       } else {
         setCoverSafe(tiles, slot, stripX + 1, ty, CoverType.FULL);
       }
     }
-    if (slot.padStyle === 'balcony' && slot.elevation === 0) {
+    if (slot.padStyle === 'balcony' && allowBalcony) {
       const sy = y + Math.floor(h / 2);
       if (!isNearDoor(slot, stripX + 1, sy)) {
         tiles[sy][stripX + 1].isStair = true;
@@ -389,16 +416,16 @@ function stampPaddedStrip(tiles, slot) {
   } else if (slot.paddedAxis === 'y') {
     const stripY = y + 1;
     for (let tx = x + 2; tx <= x + w - 3; tx += 2) {
-      if (slot.padStyle === 'gallery') {
+      if (slot.padStyle === 'gallery' || (slot.padStyle === 'balcony' && !allowBalcony)) {
         setCoverSafe(tiles, slot, tx, stripY + 1, CoverType.HALF);
-      } else if (slot.padStyle === 'balcony' && slot.elevation === 0) {
+      } else if (slot.padStyle === 'balcony' && allowBalcony) {
         if (!isNearDoor(slot, tx, stripY)) tiles[stripY][tx].elevation = 1;
         if (!isNearDoor(slot, tx + 1, stripY)) tiles[stripY][tx + 1].elevation = 1;
       } else {
         setCoverSafe(tiles, slot, tx, stripY + 1, CoverType.FULL);
       }
     }
-    if (slot.padStyle === 'balcony' && slot.elevation === 0) {
+    if (slot.padStyle === 'balcony' && allowBalcony) {
       const sx = x + Math.floor(w / 2);
       if (!isNearDoor(slot, sx, stripY + 1)) {
         tiles[stripY + 1][sx].isStair = true;
@@ -587,13 +614,15 @@ function setCoverSafe(tiles, slot, tx, ty, coverType, isConduit = false) {
   if (ty <= slot.rect.y || ty >= slot.rect.y + slot.rect.h - 1) return false;
   if (isNearDoor(slot, tx, ty)) return false;
   const cell = tiles[ty][tx];
-  if (cell.isVoid || cell.isStair) return false;
+  if (cell.isVoid || cell.isStair || cell.isBridge || cell.cover !== CoverType.NONE) return false;
   cell.cover = coverType;
   cell.isConduit = isConduit;
   return true;
 }
 
 function stampCombatArchetype(tiles, slot, arch, rng) {
+  if (stampAdaptedArchetype(tiles, slot, arch, rng)) return;
+
   const { x, y, w, h } = slot.rect;
   const cx = slot.center.x;
   const cy = slot.center.y;
@@ -960,14 +989,25 @@ function buildSafePatrolWaypoints(tiles, slot, rng = Math.random) {
   for (let ty = y + padY; ty <= y + h - 1 - padY; ty++) {
     for (let tx = x + padX; tx <= x + w - 1 - padX; tx++) {
       const cell = tiles[ty]?.[tx];
-      if (cell && !cell.isVoid && cell.cover === CoverType.NONE && cell.elevation === baseElev) {
+      if (cell && !cell.isVoid && cell.cover === CoverType.NONE && !cell.isFragileBridge && cell.elevation === baseElev) {
         candidates.push({ x: tx, y: ty });
       }
     }
   }
 
   if (candidates.length < 2) {
-    return [slot.center];
+    for (let ty = y + 1; ty <= y + h - 2; ty++) {
+      for (let tx = x + 1; tx <= x + w - 2; tx++) {
+        const cell = tiles[ty]?.[tx];
+        if (cell && !cell.isVoid && cell.cover === CoverType.NONE && !cell.isFragileBridge) {
+          candidates.push({ x: tx, y: ty });
+        }
+      }
+    }
+  }
+
+  if (candidates.length < 2) {
+    return candidates.length === 1 ? [candidates[0]] : [slot.center];
   }
 
   // Fisher-Yates shuffle with seeded rng
@@ -1003,7 +1043,7 @@ function buildSafePatrolWaypoints(tiles, slot, rng = Math.random) {
     if (rng() < 0.5) picked.reverse();
   }
 
-  return picked.length >= 2 ? picked : [slot.center];
+  return picked.length >= 2 ? picked : [candidates[0]];
 }
 
 export const ROOM_ARCHETYPES = Object.freeze([
@@ -1027,8 +1067,11 @@ export const ROOM_ARCHETYPES = Object.freeze([
   { id: 'aether_reliquary', name: 'Aether Reliquary', role: 'Bonus', biome: 'sanctum', desc: 'Compact shrine granting Full Squad Heal & Revive.' },
   { id: 'chrono_spire', name: 'Chrono Spire', role: 'Bonus', biome: 'sanctum', desc: 'Compact chamber granting -15 AT Haste Blessing.' },
   { id: 'forge_cache', name: 'Forge Cache', role: 'Bonus', biome: 'sanctum', desc: 'Compact armory granting +1 Armor to all Radiant units.' },
-  { id: 'fortified_sanctum', name: 'Fortified Sanctum', role: 'Boss', biome: 'sanctum', desc: 'Elevated Antechamber with breastworks & Relic Altar.' }
+  { id: 'fortified_sanctum', name: 'Fortified Sanctum', role: 'Boss', biome: 'sanctum', desc: 'Elevated Antechamber with breastworks & Relic Altar.' },
+  ...ADAPTED_ROOM_ARCHETYPES
 ]);
+
+const ROOM_ARCHETYPE_BY_ID = new Map(ROOM_ARCHETYPES.map((r) => [r.id, r]));
 
 export function generateSingleRoomPreview(archetypeId, rng = Math.random) {
   const SIZE = 16;
@@ -1038,6 +1081,9 @@ export function generateSingleRoomPreview(archetypeId, rng = Math.random) {
       elevation: 0,
       isStair: false,
       stairDir: null,
+      isBridge: false,
+      isFragileBridge: false,
+      bridgeIntact: true,
       isVoid: false,
       isConduit: false,
       isBrazier: false,
@@ -1049,7 +1095,7 @@ export function generateSingleRoomPreview(archetypeId, rng = Math.random) {
   const h = 12;
   const ox = 2;
   const oy = 2;
-  const meta = ROOM_ARCHETYPES.find((r) => r.id === archetypeId) || ROOM_ARCHETYPES[0];
+  const meta = ROOM_ARCHETYPE_BY_ID.get(archetypeId) || ROOM_ARCHETYPES[0];
 
   const slot = {
     id: 0,
@@ -1080,6 +1126,17 @@ export function generateSingleRoomPreview(archetypeId, rng = Math.random) {
   else if (meta.id === 'fortified_sanctum') stampFortifiedSanctum(tiles, slot);
   else stampCombatArchetype(tiles, slot, meta.id, rng);
 
+  ensureRoomInternalTraversal(tiles, slot);
+
+  let playerSpawn = { x: slot.center.x, y: oy + h - 2 };
+  if (tiles[playerSpawn.y][playerSpawn.x].isVoid || tiles[playerSpawn.y][playerSpawn.x].cover !== CoverType.NONE) {
+    playerSpawn = { x: slot.doors[0].x, y: slot.doors[0].y };
+  }
+  let exitCell = { x: slot.center.x, y: oy + 1 };
+  if (tiles[exitCell.y][exitCell.x].isVoid || tiles[exitCell.y][exitCell.x].cover !== CoverType.NONE) {
+    exitCell = { x: slot.doors[1].x, y: slot.doors[1].y };
+  }
+
   const waypoints = buildSafePatrolWaypoints(tiles, slot, rng);
 
   return {
@@ -1090,7 +1147,7 @@ export function generateSingleRoomPreview(archetypeId, rng = Math.random) {
     edges: [],
     pods: [{ roomId: 0, role: slot.role, archetype: meta.id, waypoints }],
     sealCells: [],
-    playerSpawn: { x: slot.center.x, y: oy + h - 2 },
-    exitCell: { x: slot.center.x, y: oy + 1 }
+    playerSpawn,
+    exitCell
   };
 }

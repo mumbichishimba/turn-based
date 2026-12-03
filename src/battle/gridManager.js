@@ -946,13 +946,13 @@ export class GridManager {
     _dummy.scale.set(1, 1, 1);
     nonVoid.forEach((c, idx) => {
       const cell = this.cells[c.x][c.y];
-      const floorY = cell.elevation === -1 && !cell.isStair ? -ELEVATION_HEIGHT - 0.12 : -0.12;
+      const floorY = cell.elevation === -1 ? -ELEVATION_HEIGHT - 0.12 : -0.12;
       _dummy.position.set((c.x + 0.5) * this.tileSize, floorY, (c.y + 0.5) * this.tileSize);
       _dummy.updateMatrix();
       inst.setMatrixAt(idx, _dummy.matrix);
       const rid = cell.roomId;
       const biome = roomBiomes && rid >= 0 ? roomBiomes.get(rid) : null;
-      if (cell.elevation === -1 && !cell.isStair) {
+      if (cell.elevation === -1) {
         tintColor.setHex(0x64748b);
       } else {
         tintColor.setHex(biomeTints[biome] ?? 0xffffff);
@@ -1006,46 +1006,6 @@ export class GridManager {
     this.geometryGroup.add(fogExplored);
 
     this._updateFogOverlay();
-  }
-
-  /**
-   * Mounts a Snap Dungeon v2 3D architectural group inside geometryGroup while providing
-   * the invisible tactical raycast plane and 3-Stage Fog of War overlays.
-   */
-  buildSnapFloorShell(snapRenderResult) {
-    if (this.floorInstanced) {
-      this.geometryGroup.remove(this.floorInstanced);
-      this.floorInstanced = null;
-    }
-    if (this.abyssPlane) {
-      this.geometryGroup.remove(this.abyssPlane);
-      this.abyssPlane = null;
-    }
-
-    // Deep abyss plane below cliff bases
-    const abyssGeo = new THREE.PlaneGeometry(this.width * this.tileSize * 1.8, this.height * this.tileSize * 1.8);
-    const abyssMat = new THREE.MeshBasicMaterial({ color: 0x070a12 });
-    const abyss = new THREE.Mesh(abyssGeo, abyssMat);
-    abyss.rotation.x = -Math.PI / 2;
-    abyss.position.set(this.width * this.tileSize * 0.5, -10.5, this.height * this.tileSize * 0.5);
-    this.abyssPlane = abyss;
-    this.geometryGroup.add(abyss);
-
-    // Mount Snap Dungeon Cliff-Dungeon 3D architecture
-    if (snapRenderResult?.group) {
-      this.geometryGroup.add(snapRenderResult.group);
-    }
-
-    // Keep invisible raycast collider plane active for tile picking (visible=true required by Three.js Raycaster)
-    if (this.floorMesh) {
-      this.floorMesh.visible = true;
-      this.floorMesh.userData.isPickPlane = true;
-      this.floorMesh.material.opacity = 0;
-      this.floorMesh.material.transparent = true;
-      this.floorMesh.material.depthWrite = false;
-    }
-
-    this._initFogMeshes();
   }
 
   _initInstancedBuckets() {
@@ -1135,7 +1095,7 @@ export class GridManager {
           tierColor.setHex(cell.isFragileBridge ? 0x927858 : 0x64748b);
           this.bridgeInstanced.setColorAt(bCount, tierColor);
           this.bridgeInstanced.setMatrixAt(bCount++, _dummy.matrix);
-        } else if (cell.elevation > 0 && !cell.isStair) {
+        } else if (cell.elevation > 0) {
           const tiers = cell.elevation + 1; // Full-depth plinth down to y = -1
           _dummy.position.set(
             (x + 0.5) * this.tileSize,

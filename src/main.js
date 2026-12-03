@@ -14,6 +14,7 @@ import { DebugPanel } from './ui/debugPanel.js';
 import { FreeRoamController } from './roam/freeRoamController.js';
 import { PatrolManager } from './roam/patrolManager.js';
 import { Minimap } from './ui/minimap.js';
+import { RoomViewer } from './ui/roomViewer.js';
 import { getSessionConfig } from './utils/rng.js';
 import { soundManager } from './audio/soundManager.js';
 import { getRelicById } from './data/relics.js';
@@ -595,9 +596,8 @@ function toggleFogOfWar() {
 btnFowToggle?.addEventListener('click', toggleFogOfWar);
 
 let roomViewer = null;
-document.getElementById('btn-room-viewer')?.addEventListener('click', async () => {
+document.getElementById('btn-room-viewer')?.addEventListener('click', () => {
   if (!roomViewer) {
-    const { RoomViewer } = await import('./ui/roomViewer.js');
     roomViewer = new RoomViewer((previewRoom) => restartBattle(previewRoom, hud.getMissionOptions(), 1));
   }
   roomViewer.open();
