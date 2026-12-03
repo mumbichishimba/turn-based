@@ -137,11 +137,13 @@ export class CombatManager {
           cell.isBridge = Boolean(t.isBridge);
           cell.isFragileBridge = Boolean(t.isFragileBridge);
           cell.bridgeIntact = t.bridgeIntact !== false;
+          if (t.underElevation !== undefined) cell.underElevation = t.underElevation;
+          if (t.underIsVoid !== undefined) cell.underIsVoid = Boolean(t.underIsVoid);
           cell.isVoid = Boolean(t.isVoid);
           cell.isConduit = Boolean(t.isConduit);
           cell.roomId = t.roomId;
           if (t.isStair && t.stairDir) {
-            this.grid.setStair(x, y, t.stairDir, true);
+            this.grid.setStair(x, y, t.stairDir, true, t.elevation ?? 0);
           }
         }
       }
@@ -1132,7 +1134,10 @@ export class CombatManager {
       await victim.tweenToCell(kb.newCell, 120);
       if (kb.ledgeDrop) {
         const pos = victim.mesh.position.clone();
-        const fallDmg = victim.takeDamage(2, true);
+        const dropTiers = kb.dropTiers ?? 1;
+        const dmgAmount = dropTiers >= 2 ? Math.max(2, dropTiers) : 2;
+        const fallDmg = victim.takeDamage(dmgAmount, true);
+        if (dropTiers >= 2) victim.at += 15;
         if (this.onShake) this.onShake(0.16, 120);
         this._emitFloat(pos, `-${fallDmg} FALL`, 'crit');
         this._log(`Ledge drop! ${victim.data.name} takes +${fallDmg} fall DMG.`, 'player');
@@ -1420,11 +1425,20 @@ export class CombatManager {
         const collapsed = this.grid.collapseBridgeAt(c.x, c.y);
         if (collapsed) {
           collapsedAny = true;
-          if (typeof collapsed === 'object' && !collapsed.isDead()) {
-            const fellUnit = collapsed;
-            const fallDmg = fellUnit.takeDamage(2, true);
+          const fellUnit = collapsed.occupant;
+          if (fellUnit && !fellUnit.isDead()) {
+            const dmgAmount = Math.max(2, collapsed.dropTiers ?? 2);
+            const fallDmg = fellUnit.takeDamage(dmgAmount, true);
             fellUnit.at += 15;
             this._emitFloat(fellUnit.mesh.position.clone(), `-${fallDmg} FALL`, 'crit');
+            if (collapsed.underIsVoid) {
+              const safeCell = this._findNearestFreeCell(c, fellUnit.surfaceId || 'surface_0', collapsed.underElev);
+              if (safeCell) {
+                this.grid.setOccupant(c.x, c.y, null, fellUnit.surfaceId);
+                this.grid.setOccupant(safeCell.x, safeCell.y, fellUnit, fellUnit.surfaceId);
+                fellUnit.gridPos = { x: safeCell.x, y: safeCell.y };
+              }
+            }
             fellUnit.tweenToCell(fellUnit.gridPos, 180);
           }
         }

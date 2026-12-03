@@ -92,7 +92,15 @@ export class RoomViewer {
           ctx.fillStyle = '#1e293b';
         } else if (t.isStair) {
           ctx.fillStyle = '#0ea5e9';
-        } else if (t.elevation > 0) {
+        } else if (t.isBridge) {
+          ctx.fillStyle = t.isFragileBridge ? '#b45309' : '#64748b';
+        } else if (t.elevation === -1) {
+          ctx.fillStyle = '#164e63';
+        } else if (t.elevation >= 3) {
+          ctx.fillStyle = '#94a3b8';
+        } else if (t.elevation === 2) {
+          ctx.fillStyle = '#64748b';
+        } else if (t.elevation === 1) {
           ctx.fillStyle = '#475569';
         } else {
           ctx.fillStyle = '#283142';

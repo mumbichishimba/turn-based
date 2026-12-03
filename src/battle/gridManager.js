@@ -151,7 +151,7 @@ export class GridManager {
     }
     if (!this.inBounds(x, y)) return 0;
     const cell = this.cells[x][y];
-    if (cell.isStair) return ELEVATION_HEIGHT * 0.5;
+    if (cell.isStair) return (cell.elevation + 0.5) * ELEVATION_HEIGHT;
     return cell.elevation * ELEVATION_HEIGHT;
   }
 
@@ -188,12 +188,25 @@ export class GridManager {
     if (!this.inBounds(x, y)) return null;
     const cell = this.cells[x][y];
     if (!cell.isBridge || !cell.isFragileBridge || !cell.bridgeIntact) return null;
+    const oldElev = cell.elevation;
+    const underElev = cell.underElevation ?? 0;
+    const underIsVoid = Boolean(cell.underIsVoid);
     cell.bridgeIntact = false;
     cell.isBridge = false;
-    cell.elevation = 0;
-    cell.cover = CoverType.NONE;
+    cell.elevation = underElev;
+    if (underIsVoid) {
+      cell.isVoid = true;
+      cell.cover = CoverType.WALL;
+    } else {
+      cell.cover = CoverType.NONE;
+    }
     this._rebuildPlatformInstances();
-    return cell.occupant || true;
+    return {
+      occupant: cell.occupant,
+      dropTiers: Math.max(1, oldElev - underElev),
+      underElev,
+      underIsVoid
+    };
   }
 
   isSolid(x, y, surfaceId = null) {
@@ -245,14 +258,14 @@ export class GridManager {
     }
   }
 
-  setStair(x, y, dir, spawnMesh = true) {
+  setStair(x, y, dir, spawnMesh = true, baseElevation = 0) {
     if (!this.inBounds(x, y)) return;
     const cell = this.cells[x][y];
-    cell.elevation = 0;
+    cell.elevation = baseElevation;
     cell.isStair = true;
     cell.stairDir = { ...dir }; // points toward upper elevation
     if (spawnMesh) {
-      this._spawnStairMesh(x, y, dir);
+      this._spawnStairMesh(x, y, dir, baseElevation);
     }
   }
 
@@ -272,7 +285,7 @@ export class GridManager {
     const a = this.cells[ax][ay];
     const b = this.cells[bx][by];
     if (a.ladderTo && a.ladderTo.x === bx && a.ladderTo.y === by) return true;
-    if (a.isStair || b.isStair) return true;
+    if (a.isStair || b.isStair) return Math.abs(a.elevation - b.elevation) <= 1;
     return a.elevation === b.elevation;
   }
 
@@ -612,12 +625,13 @@ export class GridManager {
     }
 
     const ledgeDrop = srcElev > dstElev && !this.cells[dest.x][dest.y].isStair;
+    const dropTiers = ledgeDrop ? srcElev - dstElev : 0;
     const unit = this.getOccupant(targetCell.x, targetCell.y);
     if (unit) {
       this.setOccupant(targetCell.x, targetCell.y, null);
       this.setOccupant(dest.x, dest.y, unit);
     }
-    return { moved: true, newCell: dest, hitObstacle: false, ledgeDrop };
+    return { moved: true, newCell: dest, hitObstacle: false, ledgeDrop, dropTiers };
   }
 
   // --- Fog of War (3C) ---
@@ -853,7 +867,7 @@ export class GridManager {
     });
     const abyss = new THREE.Mesh(abyssGeo, abyssMat);
     abyss.rotation.x = -Math.PI / 2;
-    abyss.position.set(this.width * this.tileSize * 0.5, -2.4, this.height * this.tileSize * 0.5);
+    abyss.position.set(this.width * this.tileSize * 0.5, -3.2, this.height * this.tileSize * 0.5);
     this.abyssPlane = abyss;
     this.geometryGroup.add(abyss);
 
@@ -878,10 +892,12 @@ export class GridManager {
     _dummy.rotation.set(0, 0, 0);
     _dummy.scale.set(1, 1, 1);
     nonVoid.forEach((c, idx) => {
-      _dummy.position.set((c.x + 0.5) * this.tileSize, -0.12, (c.y + 0.5) * this.tileSize);
+      const cell = this.cells[c.x][c.y];
+      const floorY = cell.elevation === -1 && !cell.isStair ? -ELEVATION_HEIGHT - 0.12 : -0.12;
+      _dummy.position.set((c.x + 0.5) * this.tileSize, floorY, (c.y + 0.5) * this.tileSize);
       _dummy.updateMatrix();
       inst.setMatrixAt(idx, _dummy.matrix);
-      const rid = this.cells[c.x][c.y].roomId;
+      const rid = cell.roomId;
       const biome = roomBiomes && rid >= 0 ? roomBiomes.get(rid) : null;
       tintColor.setHex(biomeTints[biome] ?? 0xffffff);
       inst.setColorAt(idx, tintColor);
@@ -892,8 +908,8 @@ export class GridManager {
     this.floorInstanced = inst;
     this.geometryGroup.add(inst);
 
-    // Fog of War 3D shroud InstancedMesh (conceals UNSEEN walls/rooms, dims EXPLORED terrain)
-    const fogGeo = new THREE.BoxGeometry(this.tileSize * 1.01, 2.8, this.tileSize * 1.01);
+    // Fog of War 3D shroud InstancedMesh (conceals UNSEEN walls/rooms/towers)
+    const fogGeo = new THREE.BoxGeometry(this.tileSize * 1.01, 9.0, this.tileSize * 1.01);
     const fogMat = new THREE.MeshBasicMaterial({
       color: 0x070a12,
       transparent: true,
@@ -973,17 +989,44 @@ export class GridManager {
       for (let y = 0; y < this.height; y++) {
         const cell = this.cells[x][y];
         if (cell.isBridge && cell.bridgeIntact && this.bridgeInstanced) {
-          _dummy.position.set((x + 0.5) * this.tileSize, ELEVATION_HEIGHT - 0.14, (y + 0.5) * this.tileSize);
+          _dummy.position.set(
+            (x + 0.5) * this.tileSize,
+            cell.elevation * ELEVATION_HEIGHT - 0.14,
+            (y + 0.5) * this.tileSize
+          );
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(1, 1, 1);
           _dummy.updateMatrix();
           this.bridgeInstanced.setMatrixAt(bCount++, _dummy.matrix);
-        } else if (cell.elevation > 0) {
-          _dummy.position.set((x + 0.5) * this.tileSize, ELEVATION_HEIGHT * 0.5, (y + 0.5) * this.tileSize);
+        } else if (cell.elevation > 0 && !cell.isStair) {
+          const tiers = cell.elevation + 1; // Full-depth plinth down to y = -1
+          _dummy.position.set(
+            (x + 0.5) * this.tileSize,
+            (cell.elevation - 1) * ELEVATION_HEIGHT * 0.5,
+            (y + 0.5) * this.tileSize
+          );
           _dummy.rotation.set(0, 0, 0);
-          _dummy.scale.set(1, 1, 1);
+          _dummy.scale.set(1, tiers, 1);
           _dummy.updateMatrix();
           this.platformInstanced.setMatrixAt(count++, _dummy.matrix);
+        } else if (cell.elevation === 0 && !cell.isVoid && !cell.isStair) {
+          // Retaining wall plinth when bordering a sunken (-1) trench
+          let nearSunken = false;
+          for (const d of CARDINAL_DIRS) {
+            const nx = x + d.x;
+            const ny = y + d.y;
+            if (this.inBounds(nx, ny) && this.cells[nx][ny].elevation === -1) {
+              nearSunken = true;
+              break;
+            }
+          }
+          if (nearSunken) {
+            _dummy.position.set((x + 0.5) * this.tileSize, -ELEVATION_HEIGHT * 0.5, (y + 0.5) * this.tileSize);
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(1, 1, 1);
+            _dummy.updateMatrix();
+            this.platformInstanced.setMatrixAt(count++, _dummy.matrix);
+          }
         }
       }
     }
@@ -1248,7 +1291,7 @@ export class GridManager {
     this.geometryGroup.add(border);
   }
 
-  _spawnStairMesh(x, y, dir) {
+  _spawnStairMesh(x, y, dir, baseElevation = 0) {
     const group = new THREE.Group();
     const steps = 6;
     const stepH = ELEVATION_HEIGHT / steps;
@@ -1281,7 +1324,7 @@ export class GridManager {
     // Orient group so +Z points in `dir` (toward upper terrace)
     const angle = Math.atan2(dir.x, dir.y);
     group.rotation.y = angle;
-    group.position.set((x + 0.5) * this.tileSize, 0, (y + 0.5) * this.tileSize);
+    group.position.set((x + 0.5) * this.tileSize, baseElevation * ELEVATION_HEIGHT, (y + 0.5) * this.tileSize);
     group.add(ramp);
 
     this.walkableMeshes.push(ramp);

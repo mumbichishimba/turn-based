@@ -67,9 +67,17 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
       aimBreakdown.push({ label: 'Full Cover', value: -COMBAT_CONSTANTS.FULL_COVER_DEFENSE });
     }
 
-    if (attackerElevation > defenderElevation) {
+    const elevDiff = attackerElevation - defenderElevation;
+    if (elevDiff >= 2) {
+      const bonus = COMBAT_CONSTANTS.HIGH_GROUND_AIM_BONUS + 5;
+      hitChance += bonus;
+      aimBreakdown.push({ label: 'High Ground (2+ Tiers)', value: bonus });
+    } else if (elevDiff === 1) {
       hitChance += COMBAT_CONSTANTS.HIGH_GROUND_AIM_BONUS;
       aimBreakdown.push({ label: 'High Ground', value: COMBAT_CONSTANTS.HIGH_GROUND_AIM_BONUS });
+    } else if (elevDiff < 0) {
+      hitChance -= 10;
+      aimBreakdown.push({ label: 'Low Ground', value: -10 });
     }
   }
 

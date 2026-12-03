@@ -24,7 +24,8 @@ const COMBAT_ARCHETYPES_LOW = [
   'multi_tier_cliff',
   'mechanism_bridge',
   'sanctum_gatehouse',
-  'twin_bridge_towers'
+  'twin_bridge_towers',
+  'citadel_bastion'
 ];
 
 const COMBAT_ARCHETYPES_HIGH = [
@@ -38,10 +39,10 @@ const COMBAT_ARCHETYPES_HIGH = [
 
 const THEME_WEIGHTS = {
   mixed: null,
-  bsp_arena: ['pillared_hall', 'barricade_crossroad', 'overwatch_gallery', 'open_atrium', 'sanctum_gatehouse'],
-  cliffside_bridge: ['cliffside_bridge', 'chasm_causeway', 'multi_tier_cliff', 'partial_walkway', 'twin_bridge_towers'],
+  bsp_arena: ['pillared_hall', 'barricade_crossroad', 'overwatch_gallery', 'open_atrium', 'sanctum_gatehouse', 'citadel_bastion'],
+  cliffside_bridge: ['cliffside_bridge', 'chasm_causeway', 'multi_tier_cliff', 'partial_walkway', 'twin_bridge_towers', 'citadel_bastion'],
   sunken_orrery: ['sunken_orrery', 'conduit_vault', 'chasm_causeway', 'open_atrium', 'twin_bridge_towers'],
-  relic_sanctum: ['pillared_hall', 'conduit_vault', 'open_atrium', 'mechanism_bridge', 'sanctum_gatehouse']
+  relic_sanctum: ['pillared_hall', 'conduit_vault', 'open_atrium', 'mechanism_bridge', 'sanctum_gatehouse', 'citadel_bastion']
 };
 
 const BONUS_TYPES = ['aether_reliquary', 'chrono_spire', 'forge_cache'];
@@ -641,6 +642,103 @@ function stampCombatArchetype(tiles, slot, arch, rng) {
       tiles[cy][bx].bridgeIntact = true;
     }
     setCoverSafe(tiles, slot, cx, cy + 2, CoverType.HALF);
+  } else if (archetype === 'citadel_bastion') {
+    // Multi-tier keep (-1..3): North rampart (elev 2), West/East watchtowers (elev 3),
+    // connecting bridges (elev 2), stepped 0->1->2 grand stair, and sunken Aether pit (elev -1)
+    const rampartMaxY = Math.max(y + 3, cy - 1);
+    for (let ty = y + 1; ty <= rampartMaxY; ty++) {
+      for (let tx = x + 1; tx <= x + w - 2; tx++) {
+        if (!isNearDoor(slot, tx, ty)) {
+          tiles[ty][tx].elevation = 2;
+        }
+      }
+    }
+    // Parapet cover along back rampart
+    for (let tx = x + 3; tx <= x + w - 4; tx += 2) {
+      setCoverSafe(tiles, slot, tx, y + 1, CoverType.HALF);
+    }
+
+    // West Watchtower (elev 3) + 2->3 stair
+    for (let ty = y + 1; ty <= y + 2; ty++) {
+      for (let tx = x + 1; tx <= x + 2; tx++) {
+        if (!isNearDoor(slot, tx, ty)) tiles[ty][tx].elevation = 3;
+      }
+    }
+    if (!isNearDoor(slot, x + 3, y + 2)) {
+      tiles[y + 2][x + 3].elevation = 2;
+      tiles[y + 2][x + 3].isStair = true;
+      tiles[y + 2][x + 3].stairDir = { x: -1, y: 0 };
+    }
+
+    // North-East Watchtower (elev 3) + 2->3 stair
+    for (let ty = y + 1; ty <= y + 2; ty++) {
+      for (let tx = x + w - 3; tx <= x + w - 2; tx++) {
+        if (!isNearDoor(slot, tx, ty)) tiles[ty][tx].elevation = 3;
+      }
+    }
+    if (!isNearDoor(slot, x + w - 4, y + 2)) {
+      tiles[y + 2][x + w - 4].elevation = 2;
+      tiles[y + 2][x + w - 4].isStair = true;
+      tiles[y + 2][x + w - 4].stairDir = { x: 1, y: 0 };
+    }
+
+    // Grand Central Stepped Staircase (0 -> 1 -> 2)
+    const stairX = cx + 1;
+    if (!isNearDoor(slot, stairX, rampartMaxY + 1) && !isNearDoor(slot, stairX, rampartMaxY + 2)) {
+      tiles[rampartMaxY + 1][stairX].elevation = 1;
+      tiles[rampartMaxY + 1][stairX].isStair = true;
+      tiles[rampartMaxY + 1][stairX].stairDir = { x: 0, y: -1 };
+      tiles[rampartMaxY + 2][stairX].elevation = 0;
+      tiles[rampartMaxY + 2][stairX].isStair = true;
+      tiles[rampartMaxY + 2][stairX].stairDir = { x: 0, y: -1 };
+    }
+
+    // West Standard Bridge (elev 2) & East Fragile Bridge (elev 2) extending south from rampart
+    const westBx = x + 2;
+    const eastBx = x + w - 3;
+    const bridgeStartY = rampartMaxY + 1;
+    const bridgeEndY = Math.min(y + h - 4, rampartMaxY + 2);
+    for (let by = bridgeStartY; by <= bridgeEndY; by++) {
+      if (!isNearDoor(slot, westBx, by)) {
+        tiles[by][westBx].elevation = 2;
+        tiles[by][westBx].isBridge = true;
+        tiles[by][westBx].isFragileBridge = false;
+        tiles[by][westBx].bridgeIntact = true;
+        tiles[by][westBx].underElevation = 0;
+      }
+      if (!isNearDoor(slot, eastBx, by)) {
+        tiles[by][eastBx].elevation = 2;
+        tiles[by][eastBx].isBridge = true;
+        tiles[by][eastBx].isFragileBridge = true;
+        tiles[by][eastBx].bridgeIntact = true;
+        tiles[by][eastBx].underElevation = 0;
+      }
+    }
+
+    // Sunken Glowing Aether Pit (elevation: -1) in lower-center courtyard
+    const pitTop = rampartMaxY + 2;
+    const pitBot = Math.min(y + h - 3, pitTop + 2);
+    for (let py = pitTop; py <= pitBot; py++) {
+      for (let px = cx - 2; px <= cx; px++) {
+        if (!isNearDoor(slot, px, py)) {
+          tiles[py][px].elevation = -1;
+        }
+      }
+    }
+    // Pit stair (-1 -> 0) on west edge of pit
+    if (!isNearDoor(slot, cx - 2, pitTop)) {
+      tiles[pitTop][cx - 2].elevation = -1;
+      tiles[pitTop][cx - 2].isStair = true;
+      tiles[pitTop][cx - 2].stairDir = { x: -1, y: 0 };
+    }
+    // Glowing Aether Conduit in center of sunken pit
+    if (tiles[pitTop + 1]?.[cx - 1]?.elevation === -1) {
+      tiles[pitTop + 1][cx - 1].cover = CoverType.HALF;
+      tiles[pitTop + 1][cx - 1].isConduit = true;
+    }
+    // Courtyard half-cover barricades
+    setCoverSafe(tiles, slot, cx - 3, pitBot, CoverType.HALF);
+    setCoverSafe(tiles, slot, cx + 2, pitBot, CoverType.HALF);
   } else {
     // barricade_crossroad
     setCoverSafe(tiles, slot, cx, cy, CoverType.FULL);
@@ -787,6 +885,7 @@ export const ROOM_ARCHETYPES = Object.freeze([
   { id: 'mechanism_bridge', name: 'Mechanism Bridge', role: 'Combat', biome: 'sanctum', desc: 'Pressure plate extends a retractable bridge across the chasm.' },
   { id: 'sanctum_gatehouse', name: 'Sanctum Gatehouse', role: 'Combat', biome: 'sanctum', desc: '4 corner braziers & cyan portal arch on the north wall.' },
   { id: 'twin_bridge_towers', name: 'Twin Bridge Towers', role: 'Combat', biome: 'cliffside', desc: 'Elevated towers & central dais linked by standard & fragile bridges.' },
+  { id: 'citadel_bastion', name: 'Citadel Bastion', role: 'Combat', biome: 'ruins', desc: 'Multi-tier keep (-1..3) with watchtowers, connecting bridges & sunken Aether pit.' },
   { id: 'wardens_dais', name: "Warden's Dais", role: 'Key', biome: 'ruins', desc: 'Central raised dais with dual stairs holding a Key Pedestal.' },
   { id: 'twin_pillar_vault', name: 'Twin-Pillar Vault', role: 'Key', biome: 'ruins', desc: 'Key Pedestal recessed behind twin Full Cover monoliths.' },
   { id: 'aether_reliquary', name: 'Aether Reliquary', role: 'Bonus', biome: 'sanctum', desc: 'Compact shrine granting Full Squad Heal & Revive.' },
