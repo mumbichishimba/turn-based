@@ -274,22 +274,22 @@ export class BattleHUD {
     const moveRng = unit.getEffectiveMoveRange();
 
     this.actionBarEl.innerHTML = `
-      <button class="action-btn ${this.inputMode === 'move' ? 'is-active' : ''}" data-act="move" ${unit.ap < 1 ? 'disabled' : ''}>
+      <button class="action-btn ${this.inputMode === 'move' ? 'is-active' : ''}" data-act="move" ${!unit.canMove ? 'disabled' : ''}>
         <span class="action-key">[1] MOVE</span>
-        <span class="action-label">${unit.ap >= 2 ? 'Move / Sprint' : 'Move'}</span>
-        <span class="action-meta">${unit.ap >= 2 ? `1 AP: ${moveRng} · 2 AP: ${moveRng * 2}` : `1 AP · ${moveRng} tiles`}</span>
+        <span class="action-label">${unit.canMove && unit.canAct ? 'Move / Sprint' : 'Move'}</span>
+        <span class="action-meta">${unit.canMove && unit.canAct ? `1 Move: ${moveRng} · Sprint: ${moveRng * 2}` : `1 Move · ${moveRng} tiles`}</span>
       </button>
-      <button class="action-btn ${this.inputMode === 'projectile' ? 'is-active' : ''}" data-act="projectile" title="${proj.desc}" ${unit.ap < 1 ? 'disabled' : ''}>
+      <button class="action-btn ${this.inputMode === 'projectile' ? 'is-active' : ''}" data-act="projectile" title="${proj.desc}" ${!unit.canAct ? 'disabled' : ''}>
         <span class="action-key">[2] RANGED</span>
         <span class="action-label">${proj.name}</span>
-        <span class="action-meta">1 AP · ${proj.baseDamageOverride} DMG · Rng ${proj.range}</span>
+        <span class="action-meta">Action · ${proj.baseDamageOverride} DMG · Rng ${proj.range}</span>
       </button>
-      <button class="action-btn ${this.inputMode === 'melee' ? 'is-active' : ''}" data-act="melee" title="${melee.desc}" ${unit.ap < 1 ? 'disabled' : ''}>
+      <button class="action-btn ${this.inputMode === 'melee' ? 'is-active' : ''}" data-act="melee" title="${melee.desc}" ${!unit.canAct ? 'disabled' : ''}>
         <span class="action-key">[3] MELEE</span>
         <span class="action-label">${melee.name}</span>
-        <span class="action-meta">1 AP · ${melee.baseDamageOverride} DMG · Rng 1</span>
+        <span class="action-meta">Action · ${melee.baseDamageOverride} DMG · Rng 1</span>
       </button>
-      <button class="action-btn" data-act="overwatch" ${unit.ap < 1 || pinned ? 'disabled' : ''}>
+      <button class="action-btn" data-act="overwatch" ${!unit.canAct || pinned ? 'disabled' : ''}>
         <span class="action-key">[4] GUARD</span>
         <span class="action-label">Overwatch</span>
         <span class="action-meta">${pinned ? 'PINNED' : 'Ends Turn'}</span>

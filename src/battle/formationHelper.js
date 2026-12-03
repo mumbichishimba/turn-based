@@ -34,10 +34,14 @@ export const FORMATIONS = Object.freeze({
   ]
 });
 
-// Scratch vectors (module scope — zero per-frame GC allocation)
+// Scratch vectors & cells (module scope — zero per-frame GC allocation)
 const _right = new THREE.Vector3();
 const _desired = new THREE.Vector3();
 const _delta = new THREE.Vector3();
+const _leaderCell = { x: 0, y: 0 };
+const _cell = { x: 0, y: 0 };
+const _targetCell = { x: 0, y: 0 };
+const _claimedSlots = new Set();
 
 /**
  * Smoothly rotates a formation heading vector toward a target XZ direction.
@@ -53,14 +57,7 @@ export function updateSmoothHeading(smoothForward, targetDir, dt, turnRate = 4.0
 
 /**
  * Updates follower world positions smoothly toward their formation slots.
- * Falls back to breadcrumbPos if the slot is blocked or on a different elevation.
- *
- * @param {THREE.Vector3} leaderPos
- * @param {THREE.Vector3} smoothForward - Normalized XZ heading
- * @param {Array} followers - Array of { mesh, breadcrumbPos, speed }
- * @param {Array} slots - Formation offset array (index 0 is leader, 1..N are followers)
- * @param {object} grid - GridManager
- * @param {number} dt
+ * Falls back to breadcrumbPos if the slot is blocked, claimed, or on a different elevation.
  */
 export function updateFormationFollowers(
   leaderPos,
@@ -72,8 +69,11 @@ export function updateFormationFollowers(
   leaderSurfaceId = 'surface_0'
 ) {
   const tileSize = grid.tileSize ?? 2;
-  const leaderCell = grid.worldToGrid(leaderPos);
-  const leaderElev = grid.getCell(leaderCell.x, leaderCell.y, leaderSurfaceId)?.elevation ?? 0;
+  grid.worldToGrid(leaderPos, _leaderCell);
+  const leaderElev = grid.getCell(_leaderCell.x, _leaderCell.y, leaderSurfaceId)?.elevation ?? 0;
+
+  _claimedSlots.clear();
+  _claimedSlots.add(`${_leaderCell.x},${_leaderCell.y}`);
 
   // Perpendicular right vector on XZ plane
   _right.set(-smoothForward.z, 0, smoothForward.x);
@@ -88,16 +88,18 @@ export function updateFormationFollowers(
       .addScaledVector(_right, slot.r * tileSize)
       .addScaledVector(smoothForward, slot.f * tileSize);
 
-    // 2. Validate against GridManager on leader's surface (walkable + not void + same elevation)
-    const cell = grid.worldToGrid(_desired);
-    const tile = grid.getCell(cell.x, cell.y, leaderSurfaceId);
+    // 2. Validate against GridManager on leader's surface + unclaimed check
+    grid.worldToGrid(_desired, _cell);
+    const tile = grid.getCell(_cell.x, _cell.y, leaderSurfaceId);
+    const cellKey = `${_cell.x},${_cell.y}`;
     const slotValid =
       tile &&
       !tile.isVoid &&
       tile.cover === CoverType.NONE &&
-      tile.elevation === leaderElev;
+      tile.elevation === leaderElev &&
+      !_claimedSlots.has(cellKey);
 
-    // 3. Fallback to breadcrumb trail when squeezing past pillars, climbing stairs, or crossing bridges
+    // 3. Fallback to breadcrumb trail when squeezing past pillars, climbing stairs, or slot is claimed
     let targetSurf = leaderSurfaceId;
     if (!slotValid) {
       const bPos = unit.breadcrumb?.pos ?? unit.breadcrumbPos;
@@ -106,11 +108,13 @@ export function updateFormationFollowers(
         _desired.copy(bPos);
         targetSurf = bSurf;
       }
+    } else {
+      _claimedSlots.add(cellKey);
     }
 
     // Match target ground height (unit meshes sit at +0.9 yOffset)
-    const targetCell = grid.worldToGrid(_desired);
-    _desired.y = grid.gridToWorld(targetCell.x, targetCell.y, 0.9, targetSurf).y;
+    grid.worldToGrid(_desired, _targetCell);
+    _desired.y = grid.gridToWorld(_targetCell.x, _targetCell.y, 0.9, targetSurf).y;
 
     // 4. Smoothly steer follower toward target (deadzone avoids micro-jitter)
     _delta.subVectors(_desired, unit.mesh.position);

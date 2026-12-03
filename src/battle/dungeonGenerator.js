@@ -186,9 +186,18 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
   const entry = slots.find((s) => s.role === 'START');
   const exit = slots.find((s) => s.role === 'EXIT');
 
+  let minX = gridSize, minY = gridSize, maxX = 0, maxY = 0;
+  for (const s of slots) {
+    minX = Math.min(minX, s.rect.x);
+    minY = Math.min(minY, s.rect.y);
+    maxX = Math.max(maxX, s.rect.x + s.rect.w - 1);
+    maxY = Math.max(maxY, s.rect.y + s.rect.h - 1);
+  }
+
   return {
     width: gridSize,
     height: gridSize,
+    activeBounds: { minX, maxX, minY, maxY },
     tiles,
     rooms: slots,
     edges,
@@ -368,6 +377,7 @@ function carveSteppedCorridor(tiles, rA, rB, edge) {
         const cell = tiles[y + dy][x];
         cell.cover = CoverType.NONE;
         if (!inA && !inB) {
+          cell.roomId = -2;
           if (isStairBand) {
             cell.isStair = true;
             cell.stairDir = stairDir;
@@ -405,6 +415,7 @@ function carveSteppedCorridor(tiles, rA, rB, edge) {
         const cell = tiles[y][x + dx];
         cell.cover = CoverType.NONE;
         if (!inA && !inB) {
+          cell.roomId = -2;
           if (isStairBand) {
             cell.isStair = true;
             cell.stairDir = stairDir;

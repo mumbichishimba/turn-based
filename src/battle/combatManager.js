@@ -44,6 +44,7 @@ export class CombatManager {
     this.units = [];
     this.pods = []; // { id, enemies: UnitController[], activated: boolean }
     this.timeline = []; // { kind: 'unit'|'rift', at: number, ref: UnitController|string }
+    this.lingeringZones = [];
     this.activeUnit = null;
     this.pendingSkill = null;
     this._riftCounter = 0;
@@ -72,6 +73,7 @@ export class CombatManager {
     this.pods = [];
     this.units = [];
     this.timeline = [];
+    this.clearLingeringZones();
 
     this.dungeonFloor = null;
     this.dungeonState = null;
@@ -657,6 +659,18 @@ export class CombatManager {
         this._emitFloat(pos, `-${dealt}`, 'crit');
         this._log(`${hit.unit.data.name} takes ${dealt} Rift DMG!`, 'enemy');
       }
+      if (riftData?.cells) {
+        this.spawnLingeringZone({
+          cells: riftData.cells,
+          turnsRemaining: 2,
+          ownerId: riftData.source?.id ?? null,
+          ownerSide: 'ENEMY',
+          kind: 'RIFT',
+          tickDamage: 2,
+          applyStatus: null,
+          destroysCoverOnCast: true
+        });
+      }
       this._notifyHud();
       await sleep(320);
       if (!this._checkBattleEnd()) this.advanceATBar();
@@ -679,6 +693,7 @@ export class CombatManager {
     if (bleedDmg > 0) {
       this._emitFloat(this.activeUnit.mesh.position.clone(), `-${bleedDmg} BLEED`, 'damage');
     }
+    this._tickLingeringZonesForUnit(this.activeUnit);
     this.grid.tickBulwarksForOwner(this.activeUnit.id);
 
     if (this.activeUnit.isDead()) {
@@ -807,7 +822,7 @@ export class CombatManager {
           if (action.skillId) {
             await this._executeSkill(unit, SKILLS[action.skillId], action.targetUnit.gridPos, action.targetUnit);
           } else {
-            unit.spendAp(1, 20);
+            unit.spendAction(20);
             const atkDef = action.attackId ? BASIC_ATTACKS[action.attackId] : null;
             await this._resolveAttack(unit, action.targetUnit, {
               ...(atkDef || { damageMult: 1.0 }),
@@ -816,7 +831,7 @@ export class CombatManager {
           }
         }
       } else if (action.type === 'basic_attack') {
-        unit.spendAp(1, 20); // 2C: Basic Attack = +20
+        unit.spendAction(20); // 2C: Basic Attack = +20
         const atkDef = action.attackId ? BASIC_ATTACKS[action.attackId] : null;
         if (atkDef) {
           await this._resolveAttack(unit, action.targetUnit, {
@@ -838,6 +853,8 @@ export class CombatManager {
       } else if (action.type === 'skill') {
         await this._executeSkill(unit, SKILLS[action.skillId], action.targetCell, action.targetUnit);
       } else if (action.type === 'wait') {
+        unit.canMove = false;
+        unit.canAct = false;
         unit.ap = 0; // Minimum floor of 15 enforced in computeNextATDelay()
         this._log(`${unit.data.name} waits.`, 'system');
       }
@@ -850,7 +867,7 @@ export class CombatManager {
     this._notifyHud();
     if (this._checkBattleEnd()) return;
 
-    if (unit.isDead() || unit.ap <= 0) {
+    if (unit.isDead() || (!unit.canMove && !unit.canAct)) {
       this.endActiveUnitTurn();
     } else if (unit.data.faction === Faction.RADIANT) {
       this.state = CombatState.PLAYER_INPUT;
@@ -860,7 +877,7 @@ export class CombatManager {
 
   async _executeMove(unit, path, ignoresOverwatch = false, freeMove = false, apCost = 1) {
     unit.clearSuppressionLink();
-    if (!freeMove) unit.spendAp(apCost, apCost * 15); // 2C: Move = +15 per AP
+    if (!freeMove) unit.spendMove(apCost * 15, apCost >= 2);
     this.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null);
 
     let spottedPods = [];
@@ -970,6 +987,28 @@ export class CombatManager {
                 }
               }
             }
+          }
+          if (skill.id === 'gale_surge') {
+            const aoeCells = [];
+            for (let dx = -rad; dx <= rad; dx++) {
+              for (let dy = -rad; dy <= rad; dy++) {
+                const ax = targetCell.x + dx;
+                const ay = targetCell.y + dy;
+                if (this.grid.inBounds(ax, ay) && !this.grid.cells[ax][ay].isVoid) {
+                  aoeCells.push({ x: ax, y: ay });
+                }
+              }
+            }
+            this.spawnLingeringZone({
+              cells: aoeCells,
+              turnsRemaining: 2,
+              ownerId: unit.id,
+              ownerSide: 'PLAYER',
+              kind: 'HAZARD',
+              tickDamage: 2,
+              applyStatus: StatusType.SHOCKED,
+              destroysCoverOnCast: true
+            });
           }
         } else if (targetUnit) {
           await this._resolveAttack(unit, targetUnit, skill);
@@ -1347,6 +1386,89 @@ export class CombatManager {
     const pos = leaderUnit?.mesh?.position?.clone() || this.grid.gridToWorld(room.mechanism.plateX, room.mechanism.plateY, 1);
     this._emitFloat(pos, 'BRIDGE EXTENDED!', 'shield');
     this._log('Pressure Plate activated — Retractable Bridge extended!', 'player');
+  }
+
+  spawnLingeringZone({
+    cells = [],
+    turnsRemaining = 2,
+    ownerId = null,
+    ownerSide = 'PLAYER',
+    kind = 'HAZARD',
+    tickDamage = 2,
+    applyStatus = null,
+    destroysCoverOnCast = false
+  }) {
+    if (!cells.length) return;
+    if (destroysCoverOnCast) {
+      let shatteredAny = false;
+      for (const c of cells) {
+        if (this.grid.shatterCoverAt(c.x, c.y)) shatteredAny = true;
+      }
+      if (shatteredAny) this._log('Blast shatters Full Cover into Half Cover rubble!', 'system');
+    }
+
+    const colorHex = kind === 'RIFT' ? 0xe879f9 : kind === 'WARD' ? 0x22c55e : 0x38bdf8;
+    const group = new THREE.Group();
+    const geo = new THREE.PlaneGeometry(this.grid.tileSize * 0.88, this.grid.tileSize * 0.88);
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex, transparent: true, opacity: 0.26, side: THREE.DoubleSide, depthWrite: false
+    });
+    for (const c of cells) {
+      const m = new THREE.Mesh(geo, mat);
+      m.rotation.x = -Math.PI / 2;
+      m.position.copy(this.grid.gridToWorld(c.x, c.y, 0.05));
+      group.add(m);
+    }
+    this.grid.vfxGroup.add(group);
+
+    this.lingeringZones.push({
+      id: `zone_${Date.now()}_${this.lingeringZones.length}`,
+      cells,
+      turnsRemaining,
+      ownerId,
+      ownerSide,
+      kind,
+      tickDamage,
+      applyStatus,
+      group,
+      geo,
+      mat
+    });
+  }
+
+  _tickLingeringZonesForUnit(unit) {
+    for (let i = this.lingeringZones.length - 1; i >= 0; i--) {
+      const z = this.lingeringZones[i];
+      if (z.cells.some((c) => c.x === unit.gridPos.x && c.y === unit.gridPos.y)) {
+        const raw = Math.max(1, z.tickDamage - unit.getEffectiveArmor());
+        const dealt = unit.takeDamage(raw, false);
+        this._emitFloat(unit.mesh.position.clone(), `-${dealt} ${z.kind}`, 'crit');
+        if (z.applyStatus && !unit.isDead()) {
+          unit.addStatus(z.applyStatus, 1, 0, null);
+        }
+      }
+
+      const ownerAlive = z.ownerId && this.units.some((u) => u.id === z.ownerId && !u.isDead());
+      const shouldTick = ownerAlive ? z.ownerId === unit.id : unit.data.faction === Faction.RADIANT;
+      if (shouldTick) {
+        z.turnsRemaining -= 1;
+        if (z.turnsRemaining <= 0) {
+          this.grid.vfxGroup.remove(z.group);
+          z.geo.dispose();
+          z.mat.dispose();
+          this.lingeringZones.splice(i, 1);
+        }
+      }
+    }
+  }
+
+  clearLingeringZones() {
+    for (const z of this.lingeringZones) {
+      this.grid.vfxGroup.remove(z.group);
+      z.geo.dispose();
+      z.mat.dispose();
+    }
+    this.lingeringZones.length = 0;
   }
 
   completeDungeonFloor() {

@@ -19,6 +19,8 @@ export class UnitController {
     this.armor = blueprint.armor;
     this.spd = blueprint.spd;
     this.ap = 2;
+    this.canMove = true;
+    this.canAct = true;
 
     // Trails AT-Bar state
     this.at = Math.round(1000 / this.spd);
@@ -74,6 +76,8 @@ export class UnitController {
   // --- Turn Lifecycle (Trails AT-Bar) ---
   onTurnStart() {
     this.ap = 2;
+    this.canMove = true;
+    this.canAct = true;
     this.turnActionDelay = 0;
     this.hasAtCritBonus = false;
     this.hasZeroApAvailable = false;
@@ -105,14 +109,35 @@ export class UnitController {
     return Math.round(Math.max(15, this.turnActionDelay) * (100 / this.spd));
   }
 
+  spendMove(atDelay = 15, isSprint = false) {
+    this.canMove = false;
+    if (isSprint) this.canAct = false;
+    this.ap = Number(this.canMove) + Number(this.canAct);
+    this.turnActionDelay += atDelay;
+  }
+
+  spendAction(atDelay = 20) {
+    this.canAct = false;
+    this.ap = Number(this.canMove) + Number(this.canAct);
+    this.turnActionDelay += atDelay;
+  }
+
   spendAp(cost, atDelay = 15) {
-    this.ap = Math.max(0, this.ap - cost);
+    if (cost >= 2) {
+      this.canMove = false;
+      this.canAct = false;
+    } else if (cost === 1) {
+      if (this.canAct) this.canAct = false;
+      else this.canMove = false;
+    }
+    this.ap = Number(this.canMove) + Number(this.canAct);
     this.turnActionDelay += atDelay;
   }
 
   canUseSkill(skillId) {
     const skill = SKILLS[skillId];
     if (!skill) return false;
+    if (!this.canAct && !this.hasZeroApAvailable) return false;
     const effectiveCost = this.hasZeroApAvailable ? 0 : skill.apCost;
     if (this.ap < effectiveCost) return false;
     if ((this.cooldowns.get(skillId) ?? 0) > 0) return false;

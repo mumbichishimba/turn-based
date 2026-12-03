@@ -18,6 +18,8 @@ export const COMBAT_CONSTANTS = Object.freeze({
   DEFAULT_BASE_CRIT: 8,         // 8% baseline occasional crit
   FLANK_CRIT_BONUS: 15,         // Rewarding without becoming a coin flip
   BASE_CRIT_MULTIPLIER: 1.5,    // Classic Trails 1.5x crit
+  MAX_CRIT_MULTIPLIER: 1.65,    // Guardrail ceiling preventing stacked one-shots
+  AOE_SPLASH_FALLOFF: 0.7,      // Secondary AoE splash targets take 70% damage
   SHOCKED_BONUS_DAMAGE: 2,
   DAMAGE_VARIANCE: 1            // +/- 1 around base for XCOM-style min-max ranges
 });
@@ -109,8 +111,9 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
 
   // --- 3. DAMAGE RANGE ---
   const multiplier = skill?.damageMult ?? skill?.damageMultiplier ?? 1.0;
+  const splashScale = context.isSecondarySplash ? COMBAT_CONSTANTS.AOE_SPLASH_FALLOFF : 1.0;
   const rawUnitBase = skill?.baseDamageOverride ?? attacker.data.baseDamage;
-  const baseRaw = Math.max(1, Math.round(rawUnitBase * multiplier));
+  const baseRaw = Math.max(1, Math.round(rawUnitBase * multiplier * splashScale));
   const variance = baseRaw >= 3 ? COMBAT_CONSTANTS.DAMAGE_VARIANCE : 0;
 
   const isShocked = defender.hasStatus(StatusType.SHOCKED);
@@ -123,6 +126,7 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   if (triggersBonusCrit) {
     critMultiplier += skill.bonusCritDamagePct;
   }
+  critMultiplier = Math.min(critMultiplier, COMBAT_CONSTANTS.MAX_CRIT_MULTIPLIER);
 
   const armorShred = skill?.armorShred ?? 0;
   const effectiveArmor = Math.max(0, defender.getEffectiveArmor() - armorShred);

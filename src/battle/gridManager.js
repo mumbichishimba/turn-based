@@ -160,11 +160,25 @@ export class GridManager {
     );
   }
 
-  worldToGrid(vec3) {
-    return {
-      x: Math.floor(vec3.x / this.tileSize),
-      y: Math.floor(vec3.z / this.tileSize)
-    };
+  worldToGrid(vec3, out = null) {
+    const x = Math.floor(vec3.x / this.tileSize);
+    const y = Math.floor(vec3.z / this.tileSize);
+    if (out) {
+      out.x = x;
+      out.y = y;
+      return out;
+    }
+    return { x, y };
+  }
+
+  shatterCoverAt(x, y, surfaceId = null) {
+    const cell = this.getCell(x, y, surfaceId);
+    if (!cell || cell.cover !== CoverType.FULL) return false;
+    cell.cover = CoverType.HALF;
+    if (this.coverInstanced.half) {
+      this._rebuildCoverInstances();
+    }
+    return true;
   }
 
   isSolid(x, y, surfaceId = null) {
