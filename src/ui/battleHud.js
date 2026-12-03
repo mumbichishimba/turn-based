@@ -81,6 +81,7 @@ export class BattleHUD {
   getMissionOptions() {
     return {
       enemySquad: this.selectedSquad,
+      dungeonGenerator: document.getElementById('opt-dungeon-gen')?.value || 'snap_v2',
       dungeonSize: document.getElementById('opt-dungeon-size')?.value || '3x3',
       roomSize: document.getElementById('opt-room-size')?.value || 'mixed',
       verticality: document.getElementById('opt-verticality')?.value || 'standard',

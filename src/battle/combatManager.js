@@ -6,6 +6,8 @@ import { StatusType } from '../data/statuses.js';
 import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
 import { generateDungeonFloor, generateSingleRoomPreview } from './dungeonGenerator.js';
+import { generateSnapCombatFloor } from '../dungeon/snap/snapFloorAdapter.js';
+import { renderSnapDungeon3D } from '../dungeon/snap/snapRenderer3D.js';
 import { buildAncientFortress } from '../dungeon/ancientFortress.js';
 import { UnitController } from './unitController.js';
 import { resolveAttack } from './damageCalculator.js';
@@ -170,8 +172,11 @@ export class CombatManager {
       const floorTheme = roomType === 'dungeon_floor' ? 'mixed' : roomType;
       const targetRooms =
         this.missionOptions.dungeonSize === '5x5' ? 14 : this.missionOptions.dungeonSize === '4x4' ? 10 : 7;
+      const useSnap = !isPreview && (this.missionOptions.dungeonGenerator || 'snap_v2') === 'snap_v2';
       const floor = isPreview
         ? generateSingleRoomPreview(roomType.slice(8), this.rng)
+        : useSnap
+        ? generateSnapCombatFloor(this.rng, targetRooms, floorTheme, this.missionOptions)
         : generateDungeonFloor(this.rng, targetRooms, floorTheme, this.missionOptions);
       if (typeof window !== 'undefined' && this.missionOptions?.seed) {
         try {
@@ -205,17 +210,24 @@ export class CombatManager {
         }
       }
       if (floor.bounds) this.grid.setActiveBounds(floor.bounds);
-      const gridTheme =
-        floorTheme === 'cliffside_bridge'
-          ? 'cliffside'
-          : floorTheme === 'sunken_orrery'
-          ? 'orrery'
-          : floorTheme === 'relic_sanctum'
-          ? 'sanctum'
-          : 'default';
-      const roomBiomes = new Map(floor.rooms.map((r) => [r.id, r.biome]));
-      this.grid.buildThemedFloor(gridTheme, roomBiomes);
-      buildPortalFrames(this.grid, floor.edges);
+      if (floor.snapDungeon) {
+        const snapRender = renderSnapDungeon3D(floor.snapDungeon);
+        this.snapAnimRefs = snapRender.animRefs;
+        this.grid.buildSnapFloorShell(snapRender);
+      } else {
+        this.snapAnimRefs = null;
+        const gridTheme =
+          floorTheme === 'cliffside_bridge'
+            ? 'cliffside'
+            : floorTheme === 'sunken_orrery'
+            ? 'orrery'
+            : floorTheme === 'relic_sanctum'
+            ? 'sanctum'
+            : 'default';
+        const roomBiomes = new Map(floor.rooms.map((r) => [r.id, r.biome]));
+        this.grid.buildThemedFloor(gridTheme, roomBiomes);
+        buildPortalFrames(this.grid, floor.edges);
+      }
 
       // Signature 3D room props (Orrery Astrolabe, Relic Altar Crystals, & Gatehouse Arch)
       for (const room of floor.rooms) {

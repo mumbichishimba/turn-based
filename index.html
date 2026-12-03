@@ -141,6 +141,13 @@
             <div class="mission-label">3. Dungeon &amp; Room Sizing</div>
             <div class="mission-toggles" style="display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;">
               <label class="mission-toggle">
+                <span><strong>Dungeon Builder</strong></span>
+                <select id="opt-dungeon-gen" class="top-select">
+                  <option value="snap_v2" selected>Snap Dungeon v2 (Cliff Architecture)</option>
+                  <option value="legacy">Legacy Grid</option>
+                </select>
+              </label>
+              <label class="mission-toggle">
                 <span><strong>Floor Size</strong></span>
                 <select id="opt-dungeon-size" class="top-select">
                   <option value="3x3" selected>Compact (3×3 · 72×72)</option>

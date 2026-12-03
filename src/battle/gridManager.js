@@ -946,6 +946,13 @@ export class GridManager {
     this.floorInstanced = inst;
     this.geometryGroup.add(inst);
 
+    this._initFogMeshes();
+
+    // Instanced Platform & Cover Buckets (cuts 100+ draw calls down to 4!)
+    this._initInstancedBuckets();
+  }
+
+  _initFogMeshes() {
     // 3-Stage Fog of War:
     // Stage 0 (UNSEEN): Pitch-black opaque shroud concealing unexplored rooms, walls, and towers
     const unseenGeo = new THREE.BoxGeometry(this.tileSize * 1.01, 9.0, this.tileSize * 1.01);
@@ -980,9 +987,45 @@ export class GridManager {
     this.geometryGroup.add(fogExplored);
 
     this._updateFogOverlay();
+  }
 
-    // Instanced Platform & Cover Buckets (cuts 100+ draw calls down to 4!)
-    this._initInstancedBuckets();
+  /**
+   * Mounts a Snap Dungeon v2 3D architectural group inside geometryGroup while providing
+   * the invisible tactical raycast plane and 3-Stage Fog of War overlays.
+   */
+  buildSnapFloorShell(snapRenderResult) {
+    if (this.floorInstanced) {
+      this.geometryGroup.remove(this.floorInstanced);
+      this.floorInstanced = null;
+    }
+    if (this.abyssPlane) {
+      this.geometryGroup.remove(this.abyssPlane);
+      this.abyssPlane = null;
+    }
+
+    // Deep abyss plane below cliff bases
+    const abyssGeo = new THREE.PlaneGeometry(this.width * this.tileSize * 1.8, this.height * this.tileSize * 1.8);
+    const abyssMat = new THREE.MeshBasicMaterial({ color: 0x070a12 });
+    const abyss = new THREE.Mesh(abyssGeo, abyssMat);
+    abyss.rotation.x = -Math.PI / 2;
+    abyss.position.set(this.width * this.tileSize * 0.5, -10.5, this.height * this.tileSize * 0.5);
+    this.abyssPlane = abyss;
+    this.geometryGroup.add(abyss);
+
+    // Mount Snap Dungeon Cliff-Dungeon 3D architecture
+    if (snapRenderResult?.group) {
+      this.geometryGroup.add(snapRenderResult.group);
+    }
+
+    // Keep invisible raycast collider plane active for tile picking (visible=true required by Three.js Raycaster)
+    if (this.floorMesh) {
+      this.floorMesh.visible = true;
+      this.floorMesh.material.opacity = 0;
+      this.floorMesh.material.transparent = true;
+      this.floorMesh.material.depthWrite = false;
+    }
+
+    this._initFogMeshes();
   }
 
   _initInstancedBuckets() {
