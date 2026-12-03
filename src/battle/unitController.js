@@ -3,7 +3,7 @@ import { StatusEffect, StatusType, NEGATIVE_STATUSES } from '../data/statuses.js
 import { SKILLS } from '../data/skills.js';
 import { Faction } from '../data/units.js';
 import { tweenPromise } from '../utils/rng.js';
-import { SHARED_GEOS, SHARED_MATS } from '../scene/assetCache.js';
+import { SHARED_GEOS, SHARED_MATS, SHARED_TEXTURES } from '../scene/assetCache.js';
 
 export class UnitController {
   constructor(id, blueprint, startCell, grid, scene) {
@@ -308,15 +308,30 @@ export class UnitController {
 
   _createCapsuleMesh(colorHex, faction) {
     const group = new THREE.Group();
-    const geo =
-      this.data.archetype === 'archon_vessel'
-        ? SHARED_GEOS.unitCapsuleArchon
-        : SHARED_GEOS.unitCapsuleStandard;
+    const isEnemy = faction === Faction.MAGITECH_AI;
+    const isArchon = this.data.archetype === 'archon_vessel';
+    const geo = isArchon ? SHARED_GEOS.unitCapsuleArchon : SHARED_GEOS.unitCapsuleStandard;
 
+    let stripeTex = null;
+    if (isEnemy) {
+      if (this.data.archetype === 'aether_fusilier') {
+        stripeTex = SHARED_TEXTURES.enemyStripeHorizontal;
+      } else if (isArchon) {
+        stripeTex = SHARED_TEXTURES.enemyStripeChevron;
+      } else {
+        stripeTex = SHARED_TEXTURES.enemyStripeDiagonal;
+      }
+    }
+
+    this._baseEmissiveIntensity = isEnemy ? 0.24 : 0;
     const mat = new THREE.MeshStandardMaterial({
       color: colorHex,
-      roughness: 0.42,
-      metalness: faction === Faction.MAGITECH_AI ? 0.45 : 0.2
+      map: stripeTex,
+      emissive: isEnemy ? colorHex : 0x000000,
+      emissiveMap: stripeTex,
+      emissiveIntensity: this._baseEmissiveIntensity,
+      roughness: isEnemy ? 0.36 : 0.42,
+      metalness: isEnemy ? 0.45 : 0.2
     });
     const body = new THREE.Mesh(geo, mat);
     body.castShadow = true;
@@ -324,6 +339,14 @@ export class UnitController {
     body.userData.unitId = this.id;
     this._bodyMat = mat;
     group.add(body);
+
+    // Floating dark-metallic hexagonal crown halo for Archon-Vessel elites
+    if (isArchon) {
+      const crown = new THREE.Mesh(SHARED_GEOS.archonCrownRing, SHARED_MATS.archonCrown);
+      crown.rotation.x = Math.PI / 2;
+      crown.position.y = 1.24;
+      group.add(crown);
+    }
 
     // Subtle x-ray silhouette so units remain readable behind y=2..3 towers
     const silMat = new THREE.MeshBasicMaterial({
@@ -339,8 +362,9 @@ export class UnitController {
     this._silMat = silMat;
     group.add(sil);
 
-    const ringMat = faction === Faction.RADIANT ? SHARED_MATS.radiantRing : SHARED_MATS.enemyRing;
-    const ring = new THREE.Mesh(SHARED_GEOS.unitBaseRing, ringMat);
+    const ringGeo = isEnemy ? SHARED_GEOS.enemyBaseRing : SHARED_GEOS.unitBaseRing;
+    const ringMat = isEnemy ? SHARED_MATS.enemyRing : SHARED_MATS.radiantRing;
+    const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = -0.84;
     group.add(ring);
@@ -360,12 +384,14 @@ export class UnitController {
     if (!this._bodyMat) return;
     const orig = this.data.color;
     this._bodyMat.color.setHex(0xffffff);
+    this._bodyMat.emissiveIntensity = 0.85;
     if (this.mesh && !this.isDead()) {
       this.mesh.scale.set(1.12, 0.9, 1.12);
     }
     setTimeout(() => {
       if (!this.isDead() && this._bodyMat) {
         this._bodyMat.color.setHex(orig);
+        this._bodyMat.emissiveIntensity = this._baseEmissiveIntensity ?? 0;
         if (this.mesh) this.mesh.scale.set(1, 1, 1);
       }
     }, 150);
