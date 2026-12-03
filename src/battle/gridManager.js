@@ -65,6 +65,8 @@ export class GridManager {
     this.walkableMeshes = [];
     this.floorInstanced = null;
     this.fogInstanced = null;
+    this.fogUnseenInstanced = null;
+    this.fogExploredInstanced = null;
     this.platformInstanced = null;
     this.bridgeInstanced = null;
     this.coverInstanced = { half: null, full: null, wall: null };
@@ -84,6 +86,8 @@ export class GridManager {
     this.walkableMeshes = [];
     this.floorInstanced = null;
     this.fogInstanced = null;
+    this.fogUnseenInstanced = null;
+    this.fogExploredInstanced = null;
     this._lastFogVis = null;
     this.platformInstanced = null;
     this.bridgeInstanced = null;
@@ -678,9 +682,25 @@ export class GridManager {
 
   setFogEnabled(enabled) {
     this.fogEnabled = Boolean(enabled);
-    if (this.fogInstanced) {
-      this.fogInstanced.visible = this.fogEnabled;
+    if (this.fogUnseenInstanced) {
+      this.fogUnseenInstanced.visible = this.fogEnabled;
     }
+    if (this.fogExploredInstanced) {
+      this.fogExploredInstanced.visible = this.fogEnabled;
+    }
+  }
+
+  getCellVisibility(x, y, surfaceId = null) {
+    const cell = this.getCell(x, y, surfaceId);
+    if (!cell) return VisibilityState.UNSEEN;
+    if (!this.fogEnabled) return VisibilityState.VISIBLE;
+    return cell.visibility;
+  }
+
+  isCellExplored(x, y, surfaceId = null) {
+    if (!this.fogEnabled) return Boolean(this.getCell(x, y, surfaceId));
+    const cell = this.getCell(x, y, surfaceId);
+    return Boolean(cell && cell.visibility >= VisibilityState.EXPLORED);
   }
 
   isCellVisible(x, y, surfaceId = null) {
@@ -926,20 +946,39 @@ export class GridManager {
     this.floorInstanced = inst;
     this.geometryGroup.add(inst);
 
-    // Fog of War 3D shroud InstancedMesh (conceals UNSEEN walls/rooms/towers)
-    const fogGeo = new THREE.BoxGeometry(this.tileSize * 1.01, 9.0, this.tileSize * 1.01);
-    const fogMat = new THREE.MeshBasicMaterial({
-      color: 0x070a12,
+    // 3-Stage Fog of War:
+    // Stage 0 (UNSEEN): Pitch-black opaque shroud concealing unexplored rooms, walls, and towers
+    const unseenGeo = new THREE.BoxGeometry(this.tileSize * 1.01, 9.0, this.tileSize * 1.01);
+    const unseenMat = new THREE.MeshBasicMaterial({
+      color: 0x05070e,
+      transparent: false,
+      opacity: 1.0,
+      depthWrite: true
+    });
+    const fogUnseen = new THREE.InstancedMesh(unseenGeo, unseenMat, this.width * this.height);
+    fogUnseen.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    fogUnseen.visible = this.fogEnabled;
+    fogUnseen.frustumCulled = false;
+    this.fogUnseenInstanced = fogUnseen;
+    this.fogInstanced = fogUnseen;
+    this.geometryGroup.add(fogUnseen);
+
+    // Stage 1 (EXPLORED, not visible): ~52% translucent cool dark-slate veil over explored floor & cover
+    const exploredGeo = new THREE.BoxGeometry(this.tileSize * 1.005, 1.0, this.tileSize * 1.005);
+    const exploredMat = new THREE.MeshBasicMaterial({
+      color: 0x0d1526,
       transparent: true,
-      opacity: 0.94,
+      opacity: 0.52,
       depthWrite: false
     });
-    const fogInst = new THREE.InstancedMesh(fogGeo, fogMat, this.width * this.height);
-    fogInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    fogInst.visible = this.fogEnabled;
-    fogInst.frustumCulled = false;
-    this.fogInstanced = fogInst;
-    this.geometryGroup.add(fogInst);
+    const fogExplored = new THREE.InstancedMesh(exploredGeo, exploredMat, this.width * this.height);
+    fogExplored.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    fogExplored.visible = this.fogEnabled;
+    fogExplored.frustumCulled = false;
+    fogExplored.renderOrder = 3;
+    this.fogExploredInstanced = fogExplored;
+    this.geometryGroup.add(fogExplored);
+
     this._updateFogOverlay();
 
     // Instanced Platform & Cover Buckets (cuts 100+ draw calls down to 4!)
@@ -1179,14 +1218,16 @@ export class GridManager {
   }
 
   _updateFogOverlay() {
-    if (!this.fogInstanced) return;
+    if (!this.fogUnseenInstanced || !this.fogExploredInstanced) return;
     const total = this.width * this.height;
     if (!this._lastFogVis || this._lastFogVis.length !== total) {
       this._lastFogVis = new Int8Array(total).fill(-1);
     }
     let idx = 0;
-    let dirty = false;
+    let dirtyUnseen = false;
+    let dirtyExplored = false;
     _dummy.rotation.set(0, 0, 0);
+
     for (let x = 0; x < this.width; x++) {
       for (let y = 0; y < this.height; y++) {
         const cell = this.cells[x][y];
@@ -1196,30 +1237,57 @@ export class GridManager {
           continue;
         }
         this._lastFogVis[idx] = vis;
-        dirty = true;
-        if (vis === VisibilityState.VISIBLE) {
+        dirtyUnseen = true;
+        dirtyExplored = true;
+
+        const wx = (x + 0.5) * this.tileSize;
+        const wz = (y + 0.5) * this.tileSize;
+        const elevY = this.getElevationY(x, y);
+
+        if (vis === VisibilityState.UNSEEN) {
+          // Stage 0: Pitch-black opaque shroud
+          _dummy.position.set(wx, elevY + 1.4, wz);
+          _dummy.scale.set(1, 1, 1);
+          _dummy.updateMatrix();
+          this.fogUnseenInstanced.setMatrixAt(idx, _dummy.matrix);
+
           _dummy.position.set(0, -100, 0);
           _dummy.scale.setScalar(0.001);
-        } else if (vis === VisibilityState.UNSEEN) {
-          const elevY = this.getElevationY(x, y);
-          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 1.4, (y + 0.5) * this.tileSize);
-          _dummy.scale.set(1, 1, 1);
-        } else {
-          // EXPLORED: thin floor dim only so walls/terrain remain visible
+          _dummy.updateMatrix();
+          this.fogExploredInstanced.setMatrixAt(idx, _dummy.matrix);
+        } else if (vis === VisibilityState.EXPLORED) {
+          // Stage 1: Explored, not currently visible -> ~52% translucent cool dark-slate veil
+          _dummy.position.set(0, -100, 0);
+          _dummy.scale.setScalar(0.001);
+          _dummy.updateMatrix();
+          this.fogUnseenInstanced.setMatrixAt(idx, _dummy.matrix);
+
           if (cell.isVoid) {
             _dummy.position.set(0, -100, 0);
             _dummy.scale.setScalar(0.001);
           } else {
-            const elevY = this.getElevationY(x, y);
-            _dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.04, (y + 0.5) * this.tileSize);
-            _dummy.scale.set(0.98, 0.03, 0.98);
+            let veilHeight = 0.22;
+            if (cell.cover === CoverType.WALL) veilHeight = 2.65;
+            else if (cell.cover === CoverType.FULL) veilHeight = 2.25;
+            else if (cell.cover === CoverType.HALF) veilHeight = 1.15;
+            _dummy.position.set(wx, elevY + veilHeight * 0.5, wz);
+            _dummy.scale.set(1, veilHeight, 1);
           }
+          _dummy.updateMatrix();
+          this.fogExploredInstanced.setMatrixAt(idx, _dummy.matrix);
+        } else {
+          // Stage 2: Explored & Visible -> completely clear
+          _dummy.position.set(0, -100, 0);
+          _dummy.scale.setScalar(0.001);
+          _dummy.updateMatrix();
+          this.fogUnseenInstanced.setMatrixAt(idx, _dummy.matrix);
+          this.fogExploredInstanced.setMatrixAt(idx, _dummy.matrix);
         }
-        _dummy.updateMatrix();
-        this.fogInstanced.setMatrixAt(idx++, _dummy.matrix);
+        idx++;
       }
     }
-    if (dirty) this.fogInstanced.instanceMatrix.needsUpdate = true;
+    if (dirtyUnseen) this.fogUnseenInstanced.instanceMatrix.needsUpdate = true;
+    if (dirtyExplored) this.fogExploredInstanced.instanceMatrix.needsUpdate = true;
   }
 
   _spawnLadderMesh(lower, upper) {

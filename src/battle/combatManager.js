@@ -551,7 +551,7 @@ export class CombatManager {
     const shatterPenalty = anyShattered ? 20 : 0;
     sortedEnemies.forEach((e, idx) => {
       if (e.isDead()) return;
-      e.setVisibleInFoW(true);
+      e.setVisibleInFoW(this.fowDisabled || this.grid.isCellVisible(e.gridPos.x, e.gridPos.y));
       const spdTerm = Math.max(0, Math.round(1000 / e.spd) - 8);
       let at;
       if (opening === 'PREEMPTIVE') {
@@ -738,7 +738,7 @@ export class CombatManager {
       if (pod.enemies.some((e) => this.grid.isCellVisible(e.gridPos.x, e.gridPos.y))) {
         pod.activated = true;
         pod.enemies.forEach((e, idx) => {
-          e.setVisibleInFoW(true);
+          e.setVisibleInFoW(this.fowDisabled || this.grid.isCellVisible(e.gridPos.x, e.gridPos.y));
           this.timeline.push({ kind: 'unit', at: e.at + idx + 4, ref: e });
         });
       }
@@ -1030,6 +1030,8 @@ export class CombatManager {
             spottedPods.push(pod);
           }
         }
+      } else {
+        unit.setVisibleInFoW(this.fowDisabled || this.grid.isCellVisible(step.x, step.y));
       }
 
       if (!ignoresOverwatch) {
@@ -1066,8 +1068,9 @@ export class CombatManager {
 
       for (const enemy of pod.enemies) {
         if (enemy.isDead()) continue;
-        enemy.setVisibleInFoW(true);
-        this._emitFloat(enemy.mesh.position.clone(), 'SPOTTED!', 'crit');
+        const canSee = this.fowDisabled || this.grid.isCellVisible(enemy.gridPos.x, enemy.gridPos.y);
+        enemy.setVisibleInFoW(canSee);
+        if (canSee) this._emitFloat(enemy.mesh.position.clone(), 'SPOTTED!', 'crit');
 
         // Free 1-AP scamper toward best cover
         const coverTile = this.enemyAI._findBestCoverTile(enemy, players, this.grid, 3, 7);
@@ -1488,22 +1491,18 @@ export class CombatManager {
 
   toggleFoW() {
     this.fowDisabled = !this.fowDisabled;
+    this.grid.setFogEnabled(!this.fowDisabled);
     this._refreshVisibility();
     this._notifyHud();
     return this.fowDisabled;
   }
 
   _refreshVisibility() {
-    if (this.fowDisabled) {
-      for (let x = 0; x < this.grid.width; x++) {
-        for (let y = 0; y < this.grid.height; y++) {
-          this.grid.cells[x][y].visibility = 2; // VISIBLE
-        }
-      }
-      this.grid._updateFogOverlay();
+    if (this.fowDisabled || !this.grid.fogEnabled) {
       for (const u of this.units) {
         if (!u.isDead()) u.setVisibleInFoW(true);
       }
+      this.onVisibilityChanged?.();
       return;
     }
 
@@ -1514,6 +1513,7 @@ export class CombatManager {
         u.setVisibleInFoW(this.grid.isCellVisible(u.gridPos.x, u.gridPos.y));
       }
     }
+    this.onVisibilityChanged?.();
   }
 
   _findTriggeredWatcher(movingUnit) {

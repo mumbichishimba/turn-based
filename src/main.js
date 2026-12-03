@@ -213,7 +213,7 @@ function restartBattle(room, opts, wave = 1) {
   freeRoam.setUnits(playerUnits);
   patrolMgr.initPods(pods);
   minimap.setFloor(floor);
-  minimap.render(floor?.playerSpawn, patrolMgr.pods);
+  minimap.render(floor?.playerSpawn, patrolMgr.pods, sceneCtrl.grid);
   enterFreeRoamMode();
 }
 
@@ -548,15 +548,27 @@ function toggleLayerView() {
 btnLayerView?.addEventListener('click', toggleLayerView);
 
 const btnFowToggle = document.getElementById('btn-fow-toggle');
+function renderCombatMinimap() {
+  const focus = combatManager.activeUnit || freeRoam.leader;
+  const pos = focus ? sceneCtrl.grid.worldToGrid(focus.mesh.position) : combatManager.dungeonFloor?.playerSpawn;
+  const pods = gameMode === 'TURN_BASED_COMBAT' ? combatManager.pods : patrolMgr.pods;
+  minimap.render(pos, pods, sceneCtrl.grid);
+}
+combatManager.onVisibilityChanged = () => {
+  renderCombatMinimap();
+};
+
 function toggleFogOfWar() {
   const next = !sceneCtrl.grid.fogEnabled;
   sceneCtrl.grid.setFogEnabled(next);
+  combatManager.fowDisabled = !next;
   minimap.revealAll = !next;
   if (btnFowToggle) {
     btnFowToggle.textContent = next ? 'FoW: On' : 'FoW: Off';
   }
   if (gameMode === 'FREE_ROAM') {
     updateFreeRoamVisibility(true);
+    renderCombatMinimap();
   } else if (gameMode === 'TURN_BASED_COMBAT') {
     combatManager._refreshVisibility();
     sceneCtrl.refreshSpatialOverlays(
@@ -676,7 +688,7 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
           combatManager.activateMechanism(curRoom, freeRoam.leader);
         }
       }
-      minimap.render(lc, patrolMgr.pods);
+      minimap.render(lc, patrolMgr.pods, sceneCtrl.grid);
 
       const ex = combatManager.dungeonFloor.exitCell;
       if ((combatManager.dungeonState?.keys ?? 0) >= 1 && lc.x === ex.x && lc.y === ex.y) {

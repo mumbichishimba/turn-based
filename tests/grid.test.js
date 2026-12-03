@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { GridManager, CoverType, ELEVATION_HEIGHT } from '../src/battle/gridManager.js';
+import { GridManager, CoverType, ELEVATION_HEIGHT, VisibilityState } from '../src/battle/gridManager.js';
 
 function createTestGrid(w = 12, h = 12) {
   const scene = new THREE.Scene();
@@ -105,5 +105,47 @@ describe('GridManager Elevation, Bridges, Knockback & World Collision', () => {
       false,
       'A* should route around +15 cost Rift tile when a clean detour exists'
     );
+  });
+
+  it('maintains 3-stage Fog of War (Unexplored, Explored-not-visible, Visible) with distinct shroud layers', () => {
+    const grid = createTestGrid(24, 24);
+    grid.buildThemedFloor();
+    // Start with all cells UNSEEN
+    assert.equal(grid.getCellVisibility(2, 2), VisibilityState.UNSEEN);
+    assert.equal(grid.isCellExplored(2, 2), false);
+    assert.equal(grid.isCellVisible(2, 2), false);
+
+    // Distinct 3D fog layers: opaque Unseen shroud + translucent Explored veil
+    assert.ok(grid.fogUnseenInstanced, 'fogUnseenInstanced should be created');
+    assert.ok(grid.fogExploredInstanced, 'fogExploredInstanced should be created');
+    assert.equal(grid.fogUnseenInstanced.material.opacity, 1.0);
+    assert.equal(grid.fogUnseenInstanced.material.transparent, false);
+    assert.equal(grid.fogExploredInstanced.material.transparent, true);
+    assert.ok(grid.fogExploredInstanced.material.opacity > 0.4 && grid.fogExploredInstanced.material.opacity < 0.65);
+
+    // Place a player at (2, 2) -> near tiles become VISIBLE, far tile (22, 22) remains UNSEEN
+    const mockPlayer = { isDead: () => false, gridPos: { x: 2, y: 2 }, surfaceId: 'surface_0' };
+    grid.recomputeVisibility([mockPlayer]);
+    assert.equal(grid.getCellVisibility(2, 2), VisibilityState.VISIBLE);
+    assert.equal(grid.isCellVisible(4, 2), true);
+    assert.equal(grid.isCellExplored(4, 2), true);
+    assert.equal(grid.getCellVisibility(22, 22), VisibilityState.UNSEEN);
+
+    // Move player far away to (20, 20) -> previously seen (2, 2) transitions to EXPLORED (not visible)
+    mockPlayer.gridPos = { x: 20, y: 20 };
+    grid.recomputeVisibility([mockPlayer]);
+    assert.equal(grid.getCellVisibility(2, 2), VisibilityState.EXPLORED);
+    assert.equal(grid.isCellExplored(2, 2), true);
+    assert.equal(grid.isCellVisible(2, 2), false);
+    assert.equal(grid.getCellVisibility(20, 20), VisibilityState.VISIBLE);
+    assert.equal(grid.getCellVisibility(2, 22), VisibilityState.UNSEEN);
+
+    // Disabling fog hides both layers without wiping underlying explored state
+    grid.setFogEnabled(false);
+    assert.equal(grid.fogUnseenInstanced.visible, false);
+    assert.equal(grid.fogExploredInstanced.visible, false);
+    assert.equal(grid.isCellVisible(2, 2), true);
+    grid.setFogEnabled(true);
+    assert.equal(grid.getCellVisibility(2, 2), VisibilityState.EXPLORED);
   });
 });
