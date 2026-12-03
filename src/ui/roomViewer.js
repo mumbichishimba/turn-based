@@ -34,7 +34,6 @@ export class RoomViewer {
   }
 
   _bindEvents() {
-    document.getElementById('btn-room-viewer')?.addEventListener('click', () => this.open());
     document.getElementById('btn-close-room-viewer')?.addEventListener('click', () => this.close());
     this.modalEl?.querySelectorAll('.room-filter-btn').forEach((btn) => {
       btn.addEventListener('click', () => {

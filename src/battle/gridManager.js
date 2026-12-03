@@ -84,6 +84,7 @@ export class GridManager {
     this.walkableMeshes = [];
     this.floorInstanced = null;
     this.fogInstanced = null;
+    this._lastFogVis = null;
     this.platformInstanced = null;
     this.bridgeInstanced = null;
     this.coverInstanced = { half: null, full: null, wall: null };
@@ -531,6 +532,14 @@ export class GridManager {
     const aElev = this.getElevation(attacker.x, attacker.y);
     const dElev = this.getElevation(defender.x, defender.y);
     return aElev > dElev ? 15 : 0;
+  }
+
+  getElevationScaledRange(baseRange, fromCell, toCell) {
+    if (baseRange <= 1) return baseRange;
+    const dy = this.getElevation(fromCell.x, fromCell.y) - this.getElevation(toCell.x, toCell.y);
+    if (dy > 0) return baseRange + Math.min(2, dy);
+    if (dy <= -2) return Math.max(2, baseRange - 1);
+    return baseRange;
   }
 
   getBestAdjacentCover(x, y) {
@@ -1155,15 +1164,27 @@ export class GridManager {
 
   _updateFogOverlay() {
     if (!this.fogInstanced) return;
+    const total = this.width * this.height;
+    if (!this._lastFogVis || this._lastFogVis.length !== total) {
+      this._lastFogVis = new Int8Array(total).fill(-1);
+    }
     let idx = 0;
+    let dirty = false;
     _dummy.rotation.set(0, 0, 0);
     for (let x = 0; x < this.width; x++) {
       for (let y = 0; y < this.height; y++) {
         const cell = this.cells[x][y];
-        if (cell.visibility === VisibilityState.VISIBLE) {
+        const vis = cell.visibility;
+        if (this._lastFogVis[idx] === vis) {
+          idx++;
+          continue;
+        }
+        this._lastFogVis[idx] = vis;
+        dirty = true;
+        if (vis === VisibilityState.VISIBLE) {
           _dummy.position.set(0, -100, 0);
           _dummy.scale.setScalar(0.001);
-        } else if (cell.visibility === VisibilityState.UNSEEN) {
+        } else if (vis === VisibilityState.UNSEEN) {
           const elevY = this.getElevationY(x, y);
           _dummy.position.set((x + 0.5) * this.tileSize, elevY + 1.4, (y + 0.5) * this.tileSize);
           _dummy.scale.set(1, 1, 1);
@@ -1182,7 +1203,7 @@ export class GridManager {
         this.fogInstanced.setMatrixAt(idx++, _dummy.matrix);
       }
     }
-    this.fogInstanced.instanceMatrix.needsUpdate = true;
+    if (dirty) this.fogInstanced.instanceMatrix.needsUpdate = true;
   }
 
   _spawnLadderMesh(lower, upper) {

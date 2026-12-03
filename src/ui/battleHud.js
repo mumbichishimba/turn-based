@@ -17,6 +17,7 @@ export class BattleHUD {
 
     this.unitPlatesEl = document.getElementById('unit-plates');
     this.floatingNumbersEl = document.getElementById('floating-numbers');
+    this.ghostBadgesEl = document.getElementById('hud-ghost-badges');
     this.atBarEl = document.getElementById('hud-at-bar');
     this.actionBarEl = document.getElementById('hud-action-bar');
     this.unitCardEl = document.getElementById('hud-unit-card');
@@ -25,7 +26,11 @@ export class BattleHUD {
 
     this.selectRoomType = document.getElementById('select-room-type');
     this.btnSpeed = document.getElementById('btn-speed');
+    this.btnSfxToggle = document.getElementById('btn-sfx-toggle');
     this.seedBadgeEl = document.getElementById('seed-badge');
+    this.relicPillsEl = document.getElementById('hud-relic-pills');
+    this.relicModalEl = document.getElementById('hud-relic-modal');
+    this.relicDraftGridEl = document.getElementById('relic-draft-grid');
 
     this.academyModalEl = document.getElementById('hud-academy-modal');
     this.academyContentEl = document.getElementById('academy-content');
@@ -405,6 +410,65 @@ export class BattleHUD {
       `;
     }
     this.unitPlatesEl.innerHTML = html;
+  }
+
+  showGhostTargetBadges(matches, projectFn) {
+    if (!this.ghostBadgesEl) return;
+    if (!matches || matches.length === 0) {
+      this.ghostBadgesEl.innerHTML = '';
+      return;
+    }
+    this.ghostBadgesEl.innerHTML = matches
+      .map((m) => {
+        const pos = m.unit.mesh.position.clone();
+        pos.y += 2.05;
+        const screen = projectFn(pos);
+        const tag = m.flanked ? 'FLANK' : m.coverLabel;
+        const cls = m.flanked ? 'ghost-badge' : 'ghost-badge is-covered';
+        return `<div class="${cls}" style="left:${screen.x.toFixed(1)}px;top:${screen.y.toFixed(1)}px;">${m.hitChance}% · ${tag}</div>`;
+      })
+      .join('');
+  }
+
+  clearGhostTargetBadges() {
+    if (this.ghostBadgesEl) this.ghostBadgesEl.innerHTML = '';
+  }
+
+  renderRelicPills(relics) {
+    if (!this.relicPillsEl) return;
+    this.relicPillsEl.innerHTML = (relics || [])
+      .map((r) => `<span class="relic-pill" title="${r.desc}">${r.name}</span>`)
+      .join('');
+  }
+
+  showRelicDraft(choices, onPick) {
+    if (!this.relicModalEl || !this.relicDraftGridEl) {
+      onPick?.(null);
+      return;
+    }
+    this.relicDraftGridEl.innerHTML = choices
+      .map(
+        (r) => `
+      <button class="relic-card" data-relic="${r.id}" type="button">
+        <strong>${r.name}</strong>
+        <span class="relic-card-tag">${r.short}</span>
+        <p>${r.desc}</p>
+      </button>`
+      )
+      .join('');
+    this.relicModalEl.hidden = false;
+    this.relicDraftGridEl.querySelectorAll('.relic-card').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.relicModalEl.hidden = true;
+        onPick?.(btn.dataset.relic);
+      });
+    });
+  }
+
+  setSfxMuted(muted) {
+    if (this.btnSfxToggle) {
+      this.btnSfxToggle.textContent = muted ? 'SFX: Off' : 'SFX: On';
+    }
   }
 
   _bindEvents() {

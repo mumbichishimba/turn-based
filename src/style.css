@@ -1064,3 +1064,104 @@ body {
   color: var(--ink-secondary);
   margin: 4px 0 6px;
 }
+
+/* --- Ghost LoS Target Badges --- */
+.hud-ghost-badges {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 18;
+}
+
+.ghost-badge {
+  position: absolute;
+  transform: translate(-50%, -100%);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  white-space: nowrap;
+  background: rgba(11, 16, 24, 0.92);
+  border: 1px solid var(--accent-cyan);
+  color: #e0f2fe;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.ghost-badge.is-covered {
+  border-color: #f59e0b;
+  color: #fef3c7;
+}
+
+/* --- Active Relic Pills & Relic Draft Modal --- */
+.hud-relic-pills {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.relic-pill {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(14, 116, 144, 0.35);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+}
+
+.seed-badge {
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.relic-modal-panel {
+  width: min(560px, 92vw);
+}
+
+.relic-modal-sub {
+  margin: 0 18px 12px;
+  font-size: 0.84rem;
+  color: var(--ink-secondary);
+}
+
+.relic-draft-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 0 18px 18px;
+}
+
+.relic-card {
+  text-align: left;
+  padding: 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(15, 23, 42, 0.86);
+  color: var(--ink-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.relic-card:hover {
+  border-color: var(--accent-cyan);
+  transform: translateY(-2px);
+}
+
+.relic-card-tag {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--accent-cyan);
+  text-transform: uppercase;
+}
+
+.relic-card p {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}

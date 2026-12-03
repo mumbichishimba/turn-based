@@ -43,7 +43,9 @@ export function createSeededRng(seedStr) {
 
 export function getSessionConfig() {
   const params = new URLSearchParams(window.location.search);
-  const seed = params.get('seed') || String(Math.floor(Math.random() * 1_000_000));
+  const hashMatch = window.location.hash?.match(/seed=([^&]+)/i);
+  const hashSeed = hashMatch ? decodeURIComponent(hashMatch[1]) : null;
+  const seed = hashSeed || params.get('seed') || String(Math.floor(Math.random() * 1_000_000));
   const debug = params.get('debug') === '1';
   return { seed, debug, rng: createSeededRng(seed) };
 }

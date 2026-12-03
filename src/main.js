@@ -14,8 +14,9 @@ import { DebugPanel } from './ui/debugPanel.js';
 import { FreeRoamController } from './roam/freeRoamController.js';
 import { PatrolManager } from './roam/patrolManager.js';
 import { Minimap } from './ui/minimap.js';
-import { RoomViewer } from './ui/roomViewer.js';
 import { getSessionConfig } from './utils/rng.js';
+import { soundManager } from './audio/soundManager.js';
+import { getRelicById } from './data/relics.js';
 
 const session = getSessionConfig();
 const canvas = document.getElementById('scene-canvas');
@@ -37,9 +38,46 @@ const hud = new BattleHUD({
   onCancelAction: cancelStagedAction,
   onRoomChange: (room, opts) => restartBattle(room, opts, 1),
   onMissionDeploy: (room, opts) => restartBattle(room, opts, 1),
-  onRedeploy: (room, opts, wave) => restartBattle(room, opts, wave)
+  onRedeploy: (room, opts, wave) => {
+    if (wave > 1) {
+      combatManager.saveSquadRunState();
+      const choices = combatManager.getRelicDraftChoices();
+      if (choices.length > 0) {
+        hud.showRelicDraft(choices, (relicId) => {
+          if (relicId) combatManager.grantRelic(relicId);
+          soundManager.playClick();
+          restartBattle(room, opts, wave);
+        });
+        return;
+      }
+    }
+    restartBattle(room, opts, wave);
+  }
 });
 hud.setSeed(session.seed);
+hud.setSfxMuted(soundManager.muted);
+if (typeof window !== 'undefined' && session.seed) {
+  try {
+    window.history.replaceState(null, '', `#seed=${encodeURIComponent(session.seed)}`);
+  } catch {
+    // Ignore restricted frame hash errors
+  }
+}
+hud.btnSfxToggle?.addEventListener('click', () => {
+  const muted = soundManager.toggleMute();
+  hud.setSfxMuted(muted);
+  if (!muted) soundManager.playClick();
+});
+hud.seedBadgeEl?.addEventListener('click', () => {
+  const url = `${window.location.origin}${window.location.pathname}#seed=${encodeURIComponent(session.seed)}`;
+  navigator.clipboard?.writeText(url).catch(() => {});
+  soundManager.playClick();
+  const prev = hud.seedBadgeEl.textContent;
+  hud.seedBadgeEl.textContent = 'COPIED SEED URL!';
+  setTimeout(() => {
+    if (hud.seedBadgeEl) hud.seedBadgeEl.textContent = prev;
+  }, 1100);
+});
 
 const enemyAI = new EnemyAI();
 const patrolMgr = new PatrolManager(sceneCtrl.grid, sceneCtrl.scene);
@@ -151,9 +189,11 @@ async function triggerCombatFromRoam(encounter) {
 function restartBattle(room, opts, wave = 1) {
   stagedAction = null;
   hud.setStagedAction(null);
+  hud.clearGhostTargetBadges();
   sceneCtrl.clearOverlays();
   sceneCtrl.vfx.reset();
   const { playerUnits, pods, floor } = combatManager.setupRoamArena(room, opts, wave);
+  hud.renderRelicPills(combatManager.runRelics.map(getRelicById).filter(Boolean));
   freeRoam.setUnits(playerUnits);
   patrolMgr.initPods(pods);
   minimap.setFloor(floor);
@@ -347,21 +387,64 @@ function cancelStagedAction() {
 function handleTileHover(cell, pointerPos) {
   sceneCtrl.clearHover();
   hud.hideHoverTip();
+  hud.clearGhostTargetBadges();
   if (!cell || stagedAction) return;
 
   const unit = combatManager.activeUnit;
   if (!unit || unit.data.faction !== Faction.RADIANT || combatManager.state !== CombatState.PLAYER_INPUT) return;
 
   const key = `${cell.x},${cell.y}`;
+  const gridCell = sceneCtrl.grid.getCell(cell.x, cell.y);
+  const elev = sceneCtrl.grid.getElevation(cell.x, cell.y);
+  const elevTag = elev !== 0 ? ` · Elev ${elev > 0 ? '+' : ''}${elev}` : '';
+  const fragileTag = gridCell?.isBridge && gridCell?.isFragileBridge && gridCell?.bridgeIntact ? ' · [Fragile Bridge]' : '';
+  const zone = combatManager.getLingeringZoneAt(cell.x, cell.y);
+  const zoneTag = zone ? ` · ${zone.kind} (${zone.turnsRemaining}T)` : '';
+
   if (inputMode === 'move' && sceneCtrl.cachedReachable.has(key)) {
     const info = sceneCtrl.cachedReachable.get(key);
     const isSprint = info.apCost === 2;
     const path = sceneCtrl.grid.getMovePath(unit.gridPos, cell, unit.getEffectiveMoveRange() * (isSprint ? 2 : 1));
     sceneCtrl.showHoverPath(path, isSprint);
+
+    // Ghost LoS & per-enemy hit/cover badges from hovered destination tile
+    const projAtk = BASIC_ATTACKS[unit.data.basicProjectile];
+    if (projAtk) {
+      const ghostMatches = [];
+      for (const e of combatManager.units) {
+        if (e.isDead() || e.data.faction === Faction.RADIANT) continue;
+        if (!sceneCtrl.grid.isCellVisible(e.gridPos.x, e.gridPos.y)) continue;
+        const dist = Math.abs(e.gridPos.x - cell.x) + Math.abs(e.gridPos.y - cell.y);
+        const effRange = sceneCtrl.grid.getElevationScaledRange(projAtk.range, cell, e.gridPos);
+        if (dist <= effRange && sceneCtrl.grid.hasLineOfSight(cell, e.gridPos)) {
+          const eCov = sceneCtrl.grid.getCoverAgainst(cell, e.gridPos);
+          const prev = calculateAttackPreview(unit, e, projAtk, {
+            cover: eCov,
+            isFlanked: eCov === CoverType.NONE,
+            isMelee: false,
+            hasAtCritBonus: Boolean(unit.hasAtCritBonus),
+            attackerElevation: elev,
+            defenderElevation: sceneCtrl.grid.getElevation(e.gridPos.x, e.gridPos.y)
+          });
+          ghostMatches.push({
+            unit: e,
+            hitChance: prev.hitChance,
+            flanked: eCov === CoverType.NONE,
+            coverLabel: eCov === CoverType.FULL ? 'FULL' : 'HALF'
+          });
+        }
+      }
+      if (ghostMatches.length > 0) {
+        sceneCtrl.showGhostSightlines(cell, ghostMatches);
+        hud.showGhostTargetBadges(ghostMatches, (p) => sceneCtrl.projectToScreen(p));
+      }
+    }
+
     const cov = sceneCtrl.grid.getBestAdjacentCover(cell.x, cell.y);
     const covText = cov === CoverType.FULL ? ' · Full Cover (+40% Def)' : cov === CoverType.HALF ? ' · Half Cover (+20% Def)' : '';
-    if (isSprint) hud.showHoverTip(`SPRINT (2 AP · Ends Turn)${covText}`, pointerPos);
-    else if (covText) hud.showHoverTip(`Move (1 AP)${covText}`, pointerPos);
+    const extraTags = `${covText}${elevTag}${fragileTag}${zoneTag}`;
+    if (isSprint) hud.showHoverTip(`SPRINT (2 AP · Ends Turn)${extraTags}`, pointerPos);
+    else if (extraTags) hud.showHoverTip(`Move (1 AP)${extraTags}`, pointerPos);
     return;
   }
 
@@ -386,13 +469,35 @@ function handleTileHover(cell, pointerPos) {
       });
       const dmgStr = preview.minDamage === preview.maxDamage ? `${preview.minDamage} DMG` : `${preview.minDamage}–${preview.maxDamage} DMG`;
       const prefix = target.movePath ? `Move + ${skill.name} (2 AP) · ` : '';
-      hud.showHoverTip(`${prefix}${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}`, pointerPos);
+
+      // Knockback landing & fall-damage preview for displacement skills
+      let kbTag = '';
+      if (skill?.id === 'shield_bash') {
+        const dx = Math.sign(target.unit.gridPos.x - attackerPos.x);
+        const dy = Math.sign(target.unit.gridPos.y - attackerPos.y);
+        const land = { x: target.unit.gridPos.x + dx, y: target.unit.gridPos.y + dy };
+        const blocked = !sceneCtrl.grid.inBounds(land.x, land.y) || sceneCtrl.grid.isSolid(land.x, land.y);
+        if (blocked) {
+          kbTag = ` · → Wall Slam (+${skill.flatAmount || 2} DMG)`;
+          sceneCtrl.showKnockbackPreview(target.unit.gridPos, true, 0);
+        } else {
+          const dropTiers = Math.max(
+            0,
+            sceneCtrl.grid.getElevation(target.unit.gridPos.x, target.unit.gridPos.y) - sceneCtrl.grid.getElevation(land.x, land.y)
+          );
+          sceneCtrl.showKnockbackPreview(land, false, dropTiers);
+          if (dropTiers >= 2) kbTag = ` · → Drop -${dropTiers} FALL (+15 AT)`;
+          else if (dropTiers === 1) kbTag = ' · → Ledge Drop (-2 FALL)';
+        }
+      }
+
+      hud.showHoverTip(`${prefix}${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}${kbTag}`, pointerPos);
       if (target.movePath) sceneCtrl.showHoverMoveAndTarget(target.movePath, cell);
       else sceneCtrl.showHoverArea(cell, 0);
     } else if (inputMode.startsWith('skill:')) {
       const skill = SKILLS[inputMode.slice(6)];
       sceneCtrl.showHoverArea(cell, skill?.aoeRadius ?? 0);
-      hud.showHoverTip(`${skill.name} (${cell.x}, ${cell.y})`, pointerPos);
+      hud.showHoverTip(`${skill.name} (${cell.x}, ${cell.y})${fragileTag}${zoneTag}`, pointerPos);
     }
   }
 }
@@ -430,10 +535,17 @@ function toggleFogOfWar() {
 }
 btnFowToggle?.addEventListener('click', toggleFogOfWar);
 
-const roomViewer = new RoomViewer((previewRoom) => restartBattle(previewRoom, hud.getMissionOptions(), 1));
+let roomViewer = null;
+document.getElementById('btn-room-viewer')?.addEventListener('click', async () => {
+  if (!roomViewer) {
+    const { RoomViewer } = await import('./ui/roomViewer.js');
+    roomViewer = new RoomViewer((previewRoom) => restartBattle(previewRoom, hud.getMissionOptions(), 1));
+  }
+  roomViewer.open();
+});
 
 window.addEventListener('keydown', (e) => {
-  if (roomViewer.isOpen()) {
+  if (roomViewer?.isOpen()) {
     if (e.key === 'Escape') roomViewer.close();
     return;
   }

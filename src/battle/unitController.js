@@ -185,7 +185,7 @@ export class UnitController {
 
     if (this.isDead()) {
       this.grid.setOccupant(this.gridPos.x, this.gridPos.y, null);
-      this.scene.remove(this.mesh);
+      this._playDeathAnimation();
     }
     return totalApplied;
   }
@@ -199,7 +199,7 @@ export class UnitController {
 
     if (this.isDead()) {
       this.grid.setOccupant(this.gridPos.x, this.gridPos.y, null);
-      this.scene.remove(this.mesh);
+      this._playDeathAnimation();
     }
     return shieldDamage + hpDamage;
   }
@@ -254,9 +254,40 @@ export class UnitController {
     });
   }
 
+  playAttackLunge(targetWorldPos) {
+    if (!this.mesh || !targetWorldPos || this.isDead()) return Promise.resolve();
+    const origin = this.mesh.position.clone();
+    const dir = new THREE.Vector3(targetWorldPos.x - origin.x, 0, targetWorldPos.z - origin.z);
+    if (dir.lengthSq() > 0.001) {
+      dir.normalize();
+      this.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+    }
+    const peak = origin.clone().addScaledVector(dir, 0.42);
+    return tweenPromise(130, (t) => {
+      const k = Math.sin(t * Math.PI);
+      this.mesh.position.lerpVectors(origin, peak, k);
+    }).then(() => {
+      if (!this.isDead()) this.mesh.position.copy(origin);
+    });
+  }
+
+  _playDeathAnimation() {
+    if (!this.mesh) return;
+    const startY = this.mesh.position.y;
+    tweenPromise(240, (t) => {
+      this.mesh.rotation.z = t * (Math.PI * 0.45);
+      this.mesh.position.y = startY - t * 0.45;
+      const s = Math.max(0.01, 1 - t * 0.85);
+      this.mesh.scale.setScalar(s);
+    }).then(() => {
+      this.scene.remove(this.mesh);
+    });
+  }
+
   dispose() {
     this.scene.remove(this.mesh);
     if (this._bodyMat) this._bodyMat.dispose();
+    if (this._silMat) this._silMat.dispose();
   }
 
   _createCapsuleMesh(colorHex, faction) {
@@ -277,6 +308,20 @@ export class UnitController {
     body.userData.unitId = this.id;
     this._bodyMat = mat;
     group.add(body);
+
+    // Subtle x-ray silhouette so units remain readable behind y=2..3 towers
+    const silMat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.2,
+      depthTest: false,
+      depthWrite: false
+    });
+    const sil = new THREE.Mesh(geo, silMat);
+    sil.scale.setScalar(0.94);
+    sil.renderOrder = 2;
+    this._silMat = silMat;
+    group.add(sil);
 
     const ringMat = faction === Faction.RADIANT ? SHARED_MATS.radiantRing : SHARED_MATS.enemyRing;
     const ring = new THREE.Mesh(SHARED_GEOS.unitBaseRing, ringMat);
@@ -299,8 +344,14 @@ export class UnitController {
     if (!this._bodyMat) return;
     const orig = this.data.color;
     this._bodyMat.color.setHex(0xffffff);
+    if (this.mesh && !this.isDead()) {
+      this.mesh.scale.set(1.12, 0.9, 1.12);
+    }
     setTimeout(() => {
-      if (!this.isDead() && this._bodyMat) this._bodyMat.color.setHex(orig);
+      if (!this.isDead() && this._bodyMat) {
+        this._bodyMat.color.setHex(orig);
+        if (this.mesh) this.mesh.scale.set(1, 1, 1);
+      }
     }, 150);
   }
 }

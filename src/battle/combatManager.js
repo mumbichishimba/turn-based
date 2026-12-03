@@ -10,6 +10,8 @@ import { buildAncientFortress } from '../dungeon/ancientFortress.js';
 import { UnitController } from './unitController.js';
 import { resolveAttack } from './damageCalculator.js';
 import { TimeScale } from '../utils/rng.js';
+import { soundManager } from '../audio/soundManager.js';
+import { TACTICAL_RELICS, getRelicById } from '../data/relics.js';
 
 export const CombatState = Object.freeze({
   BATTLE_START: 'BATTLE_START',
@@ -54,6 +56,46 @@ export class CombatManager {
     this.missionOptions = {};
     this.wave = 1;
     this.maxWaves = 3;
+    this.runRelics = [];
+    this.persistedSquadState = null;
+  }
+
+  hasRelic(id) {
+    return this.runRelics.includes(id);
+  }
+
+  getRelicDraftChoices() {
+    const unowned = TACTICAL_RELICS.filter((r) => !this.runRelics.includes(r.id));
+    if (unowned.length <= 2) return unowned;
+    const pool = [...unowned];
+    const picked = [];
+    while (picked.length < 2 && pool.length > 0) {
+      const idx = Math.floor(this.rng() * pool.length);
+      picked.push(pool.splice(idx, 1)[0]);
+    }
+    return picked;
+  }
+
+  grantRelic(id) {
+    const relic = getRelicById(id);
+    if (!relic || this.runRelics.includes(id)) return null;
+    this.runRelics.push(id);
+    this._log(`Tactical Relic acquired: ${relic.name} — ${relic.short}!`, 'player');
+    return relic;
+  }
+
+  saveSquadRunState() {
+    const radiant = this.units.filter((u) => u.data.faction === Faction.RADIANT);
+    this.persistedSquadState = new Map(
+      radiant.map((u) => [u.data.archetype, { hp: u.hp, armor: u.armor }])
+    );
+  }
+
+  getLingeringZoneAt(x, y) {
+    for (const z of this.lingeringZones) {
+      if (z.cells.some((c) => c.x === x && c.y === y)) return z;
+    }
+    return null;
   }
 
   setupRoamArena(roomType = this.roomType, options = this.missionOptions, wave = 1) {
@@ -61,6 +103,10 @@ export class CombatManager {
     this.missionOptions = options || {};
     this.wave = wave;
     this.isBusy = false;
+    if (wave <= 1) {
+      this.runRelics = [];
+      this.persistedSquadState = null;
+    }
 
     for (const u of this.units) u.dispose();
 
@@ -409,6 +455,19 @@ export class CombatManager {
       });
     }
 
+    // Strict roguelike persistence: restore squad HP/armor/dead state across floors (no free heal on Exit)
+    if (this.wave > 1 && this.persistedSquadState) {
+      for (const u of playerUnits) {
+        const saved = this.persistedSquadState.get(u.data.archetype);
+        if (!saved) continue;
+        u.hp = Math.min(u.maxHp, saved.hp);
+        u.armor = saved.armor;
+        if (u.hp <= 0) {
+          this.scene.remove(u.mesh);
+        }
+      }
+    }
+
     // Clear occupancy during Free Roam so units don't block each other's continuous movement
     for (const u of this.units) {
       this.grid.setOccupant(u.gridPos.x, u.gridPos.y, null);
@@ -426,6 +485,9 @@ export class CombatManager {
     }
 
     const players = this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead());
+    if (this.hasRelic('vanguard_plating')) {
+      for (const u of players) u.addShield(2);
+    }
     const participatingPods = [pod, ...extraPods];
     const podEnemies = [];
     for (const p of participatingPods) {
@@ -441,7 +503,8 @@ export class CombatManager {
     await this._snapUnitsToNearestFreeCells([...players, ...podEnemies]);
 
     this.timeline = [];
-    const hasteOffset = this.dungeonState?.hasteNextCombat ? -15 : 0;
+    const relicAtOffset = this.hasRelic('aether_capacitor') ? -10 : 0;
+    const hasteOffset = (this.dungeonState?.hasteNextCombat ? -15 : 0) + relicAtOffset;
     if (this.dungeonState) this.dungeonState.hasteNextCombat = false;
 
     const sortedPlayers = [...players].sort((a, b) => b.spd - a.spd);
@@ -1193,23 +1256,36 @@ export class CombatManager {
       if (kb.ledgeDrop) {
         const pos = victim.mesh.position.clone();
         const dropTiers = kb.dropTiers ?? 1;
-        const dmgAmount = dropTiers >= 2 ? Math.max(2, dropTiers) : 2;
-        const fallDmg = victim.takeDamage(dmgAmount, true);
-        if (dropTiers >= 2) victim.at += 15;
-        if (this.onShake) this.onShake(0.16, 120);
-        this._emitFloat(pos, `-${fallDmg} FALL`, 'crit');
-        this._log(`Ledge drop! ${victim.data.name} takes +${fallDmg} fall DMG.`, 'player');
+        const protectedByBoots =
+          victim.data.faction === Faction.RADIANT && this.hasRelic('grapple_boots') && dropTiers <= 2;
+        if (protectedByBoots) {
+          this._emitFloat(pos, 'GRAPPLE SAFE', 'shield');
+          this._log(`${victim.data.name}'s Grapple Boots negate fall damage!`, 'player');
+        } else {
+          const dmgAmount = dropTiers >= 2 ? Math.max(2, dropTiers) : 2;
+          const fallDmg = victim.takeDamage(dmgAmount, true);
+          if (dropTiers >= 2) victim.at += 15;
+          if (this.onShake) this.onShake(0.16, 120);
+          soundManager.playMelee();
+          this._emitFloat(pos, `-${fallDmg} FALL`, 'crit');
+          this._log(`Ledge drop! ${victim.data.name} takes +${fallDmg} fall DMG.`, 'player');
+        }
       }
     }
   }
 
   async _resolveAttack(attacker, defender, mod = {}) {
     const dist = Math.abs(attacker.gridPos.x - defender.gridPos.x) + Math.abs(attacker.gridPos.y - defender.gridPos.y);
+    if (attacker !== defender) {
+      attacker.playAttackLunge(defender.mesh.position);
+    }
     if (this.vfx && attacker !== defender && !mod.skipProjectile) {
       const boltColor = attacker.data.faction === Faction.RADIANT ? 0x38bdf8 : 0xe879f9;
       if (dist > 1 || mod.isProjectile) {
+        soundManager.playBolt();
         await this.vfx.spawnProjectile(attacker.mesh.position.clone(), defender.mesh.position.clone(), boltColor, 46);
       } else {
+        soundManager.playMelee();
         this.vfx.spawnShockwave(this.grid.gridToWorld(defender.gridPos.x, defender.gridPos.y, 0), boltColor, 1.0, 0.25);
       }
     }
@@ -1234,16 +1310,37 @@ export class CombatManager {
     const atkName = mod.name || (mod.isReactionShot ? 'Overwatch Shot' : dist <= 1 ? 'Melee Strike' : 'Ranged Shot');
 
     if (result.outcome === 'MISS') {
+      soundManager.playMiss();
       this._emitFloat(defPos, 'MISS', 'miss');
       this._log(`${attacker.data.name}'s ${atkName} misses ${defender.data.name} (${result.preview.hitChance}% hit).`, 'miss');
       return false;
     }
 
+    const hadShield = defender.shield > 0;
     if (result.armorShred > 0) defender.shredArmor(result.armorShred);
     if (result.consumedShocked) defender.removeStatus(StatusType.SHOCKED);
 
     defender.applyResolvedDamage(result.shieldDamage, result.hpDamage);
-    if (result.isCrit && this.onShake) this.onShake(0.18, 120);
+    if (hadShield && defender.shield === 0) soundManager.playShieldBreak();
+    if (result.isCrit) {
+      soundManager.playCrit();
+      if (this.onShake) this.onShake(0.18, 120);
+    }
+
+    // Shatter Rounds relic: Radiant basic attacks crack adjacent Full Cover near target
+    if (attacker.data.faction === Faction.RADIANT && this.hasRelic('shatter_rounds') && !mod.effectType) {
+      for (const d of [
+        { x: 1, y: 0 },
+        { x: -1, y: 0 },
+        { x: 0, y: 1 },
+        { x: 0, y: -1 }
+      ]) {
+        if (this.grid.shatterCoverAt(defender.gridPos.x + d.x, defender.gridPos.y + d.y)) {
+          this._log('Shatter Rounds cracks Full Cover into Half Cover!', 'player');
+          break;
+        }
+      }
+    }
 
     const details = [];
     if (result.shieldDamage > 0 && result.hpDamage > 0) {
@@ -1552,10 +1649,17 @@ export class CombatManager {
           collapsedAny = true;
           const fellUnit = collapsed.occupant;
           if (fellUnit && !fellUnit.isDead()) {
-            const dmgAmount = Math.max(2, collapsed.dropTiers ?? 2);
-            const fallDmg = fellUnit.takeDamage(dmgAmount, true);
-            fellUnit.at += 15;
-            this._emitFloat(fellUnit.mesh.position.clone(), `-${fallDmg} FALL`, 'crit');
+            const dropTiers = collapsed.dropTiers ?? 2;
+            const safeBoots =
+              fellUnit.data.faction === Faction.RADIANT && this.hasRelic('grapple_boots') && dropTiers <= 2;
+            if (safeBoots) {
+              this._emitFloat(fellUnit.mesh.position.clone(), 'GRAPPLE SAFE', 'shield');
+            } else {
+              const dmgAmount = Math.max(2, dropTiers);
+              const fallDmg = fellUnit.takeDamage(dmgAmount, true);
+              fellUnit.at += 15;
+              this._emitFloat(fellUnit.mesh.position.clone(), `-${fallDmg} FALL`, 'crit');
+            }
             if (collapsed.underIsVoid) {
               const safeCell = this._findNearestFreeCell(c, fellUnit.surfaceId || 'surface_0', collapsed.underElev);
               if (safeCell) {
@@ -1569,7 +1673,10 @@ export class CombatManager {
         }
       }
       if (shatteredAny) this._log('Blast shatters Full Cover into Half Cover rubble!', 'system');
-      if (collapsedAny) this._log('Fragile bridge collapses!', 'enemy');
+      if (collapsedAny) {
+        soundManager.playBridgeCollapse();
+        this._log('Fragile bridge collapses!', 'enemy');
+      }
     }
 
     const colorHex = kind === 'RIFT' ? 0xe879f9 : kind === 'WARD' ? 0x22c55e : 0x38bdf8;

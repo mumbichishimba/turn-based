@@ -23,6 +23,7 @@
       <!-- World-projected unit HP/status overlays -->
       <div id="unit-plates" class="unit-plates" aria-hidden="true"></div>
       <div id="floating-numbers" class="floating-numbers" aria-hidden="true"></div>
+      <div id="hud-ghost-badges" class="hud-ghost-badges" aria-hidden="true"></div>
 
       <!-- Dungeon Minimap Overlay -->
       <canvas id="minimap-canvas" class="minimap-canvas" width="156" height="156" aria-label="Dungeon Minimap" hidden></canvas>
@@ -34,7 +35,7 @@
       <header class="hud-top-right">
         <div class="top-actions">
           <select id="select-room-type" class="top-select" aria-label="Select Dungeon Floor Theme">
-            <option value="dungeon_floor" selected>Mixed Dungeon (48×48)</option>
+            <option value="dungeon_floor" selected>Mixed Dungeon</option>
             <option value="ancient_fortress">Ancient Fortress (Multi-Level)</option>
             <option value="bsp_arena">BSP Ruins Floor</option>
             <option value="cliffside_bridge">Cliffside Bridge Floor</option>
@@ -43,13 +44,15 @@
           </select>
           <button id="btn-layer-view" class="top-btn" type="button" title="Toggle Overlapping Surface Auto-Fade">Layer: Auto</button>
           <button id="btn-fow-toggle" class="top-btn" type="button" title="Toggle Fog of War [G]">FoW: On</button>
+          <button id="btn-sfx-toggle" class="top-btn" type="button" title="Toggle Procedural SFX">SFX: On</button>
           <button id="btn-speed" class="top-btn" type="button">1× Speed</button>
           <button id="btn-mission-setup" class="top-btn" type="button">Mission Menu</button>
           <button id="btn-room-viewer" class="top-btn" type="button">Rooms</button>
           <button id="btn-academy" class="top-btn" type="button">Academy</button>
           <button id="btn-new-map" class="top-btn" type="button">New Map</button>
         </div>
-        <div id="seed-badge" class="seed-badge"></div>
+        <div id="seed-badge" class="seed-badge" title="Click to copy shareable seed URL"></div>
+        <div id="hud-relic-pills" class="hud-relic-pills"></div>
         <div id="hud-combat-log" class="hud-combat-log" aria-live="polite"></div>
       </header>
 
@@ -224,6 +227,17 @@
               </div>
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- Floor-Clear Tactical Relic Draft Modal -->
+      <div id="hud-relic-modal" class="modal-backdrop" hidden>
+        <div class="modal-panel relic-modal-panel" role="dialog" aria-modal="true" aria-labelledby="relic-modal-title">
+          <div class="modal-header">
+            <h2 id="relic-modal-title">Floor Cleared — Choose a Tactical Relic</h2>
+          </div>
+          <p class="relic-modal-sub">Strict Roguelike: Squad HP carries over to the next floor. Select 1 passive relic for your run:</p>
+          <div id="relic-draft-grid" class="relic-draft-grid"></div>
         </div>
       </div>
 

@@ -376,7 +376,10 @@ export class SceneController {
         if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
         if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
         const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
-        if (dist <= atk.range && (!atk.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
+        const effRange = inputMode === 'projectile'
+          ? this.grid.getElevationScaledRange(atk.range, unit.gridPos, u.gridPos)
+          : atk.range;
+        if (dist <= effRange && (!atk.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
           this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
           this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
         } else if (inputMode === 'melee' && unit.ap >= 2) {
@@ -401,7 +404,8 @@ export class SceneController {
           if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
           if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
           const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
-          if (dist <= skill.range && (!skill.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
+          const effRange = this.grid.getElevationScaledRange(skill.range, unit.gridPos, u.gridPos);
+          if (dist <= effRange && (!skill.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
             this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
             this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
           } else if (skill.range === 1 && unit.ap >= 2) {
@@ -425,7 +429,8 @@ export class SceneController {
         for (let x = 0; x < this.grid.width; x++) {
           for (let y = 0; y < this.grid.height; y++) {
             const dist = Math.abs(x - unit.gridPos.x) + Math.abs(y - unit.gridPos.y);
-            if (dist > skill.range || dist === 0) continue;
+            const effRange = this.grid.getElevationScaledRange(skill.range, unit.gridPos, { x, y });
+            if (dist > effRange || dist === 0) continue;
             if (skill.targetType === TargetType.EMPTY_TILE && this.grid.isSolid(x, y)) continue;
             if (skill.requiresLos && !this.grid.hasLineOfSight(unit.gridPos, { x, y })) continue;
             this.cachedTargets.set(`${x},${y}`, { unit: null, cell: { x, y } });
@@ -471,6 +476,26 @@ export class SceneController {
     this._addTileOverlay(this.hoverGroup, targetCell.x, targetCell.y, this.mats.hoverCursor, this.mats.attackEdge, 0.05);
   }
 
+  showGhostSightlines(fromCell, targets) {
+    if (!targets || targets.length === 0) return;
+    const origin = this.grid.gridToWorld(fromCell.x, fromCell.y, 1.05, fromCell.surfaceId || null);
+    for (const item of targets) {
+      const end = this.grid.gridToWorld(item.unit.gridPos.x, item.unit.gridPos.y, 1.05, item.unit.surfaceId || null);
+      const geo = new THREE.BufferGeometry().setFromPoints([origin, end]);
+      const color = item.flanked ? 0x38bdf8 : 0xf59e0b;
+      const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.72 });
+      const line = new THREE.Line(geo, mat);
+      this.hoverGroup.add(line);
+    }
+  }
+
+  showKnockbackPreview(landingCell, isWallSlam = false, dropTiers = 0) {
+    if (!landingCell || !this.grid.inBounds(landingCell.x, landingCell.y)) return;
+    const fillMat = isWallSlam || dropTiers >= 2 ? this.mats.attackTile : this.mats.sprintPathTile;
+    const edgeMat = isWallSlam || dropTiers >= 2 ? this.mats.attackEdge : this.mats.sprintEdge;
+    this._addTileOverlay(this.hoverGroup, landingCell.x, landingCell.y, fillMat, edgeMat, 0.065);
+  }
+
   update(delta, elapsed) {
     if (this.pointerDirty && !this.raycastLocked) {
       this.pointerDirty = false;
@@ -499,10 +524,24 @@ export class SceneController {
     this.desiredTarget.x = THREE.MathUtils.clamp(this.desiredTarget.x, 0, maxX);
     this.desiredTarget.z = THREE.MathUtils.clamp(this.desiredTarget.z, 0, maxZ);
 
+    // Subtle pitch auto-lift when the focus target sits behind a tall y>=2 tower
+    let pitchLift = 0;
+    const tgtCell = this.grid.worldToGrid(this.desiredTarget);
+    if (this.grid.inBounds(tgtCell.x, tgtCell.y)) {
+      const tgtElev = this.grid.getElevation(tgtCell.x, tgtCell.y);
+      const camStepX = Math.round(Math.sin(this.cameraYaw));
+      const camStepZ = Math.round(Math.cos(this.cameraYaw));
+      const frontX = tgtCell.x + camStepX;
+      const frontY = tgtCell.y + camStepZ;
+      if (this.grid.inBounds(frontX, frontY) && this.grid.getElevation(frontX, frontY) >= tgtElev + 2) {
+        pitchLift = 0.22;
+      }
+    }
+
     const smooth = Math.min(1, delta * 10);
     this.currentRadius = THREE.MathUtils.lerp(this.currentRadius, this.desiredRadius, smooth);
     this.cameraYaw = THREE.MathUtils.lerp(this.cameraYaw, this.desiredYaw, smooth);
-    this.cameraPitch = THREE.MathUtils.lerp(this.cameraPitch, this.desiredPitch, smooth);
+    this.cameraPitch = THREE.MathUtils.lerp(this.cameraPitch, Math.min(1.18, this.desiredPitch + pitchLift), smooth);
     this.cameraTarget.lerp(this.desiredTarget, Math.min(1, delta * 8));
 
     if (this._shakeTime > 0) {

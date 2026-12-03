@@ -3,6 +3,9 @@ import { CARDINAL_DIRS, CoverType } from '../battle/gridManager.js';
 import { updateSmoothHeading, updateFormationFollowers, getPodFormation } from '../battle/formationHelper.js';
 
 const CONE_SLICES = 24;
+const _v2A = new THREE.Vector2();
+const _v2B = new THREE.Vector2();
+const _v3Tmp = new THREE.Vector3();
 
 function isAdjacentToHigherElevation(cell, grid) {
   const elev = grid.getElevation(cell.x, cell.y);
@@ -57,8 +60,8 @@ export function canEnemySeePlayer(enemy, player, grid, patrolFacing) {
   if (dx * dx + dy * dy > maxRange * maxRange) return { visible: false, fillSeconds };
   if (dx * dx + dy * dy < 0.25) return { visible: true, fillSeconds };
 
-  const toPlayer = new THREE.Vector2(dx, dy).normalize();
-  const facing = new THREE.Vector2(patrolFacing.x, patrolFacing.z);
+  const toPlayer = _v2A.set(dx, dy).normalize();
+  const facing = _v2B.set(patrolFacing.x, patrolFacing.z);
   if (facing.lengthSq() < 0.001) facing.set(0, 1);
   else facing.normalize();
 
