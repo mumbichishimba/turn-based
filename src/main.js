@@ -1,3 +1,4 @@
+import { selectMergePods, MERGE_RADIUS_TILES } from './roam/engagement.js';
 import * as THREE from 'three';
 import './style.css';
 import { SKILLS, TargetType } from './data/skills.js';
@@ -176,16 +177,8 @@ async function triggerCombatFromRoam(encounter) {
   encounter.pod.inCombat = true;
 
   // Hard 2-pod active combat cap: merge at most 1 nearest other ALERT pod; disengage any 3rd+
-  const otherAlert = patrolMgr.pods
-    .filter((p) => p !== encounter.pod && !p.defeated && !p.inCombat && p.state === 'ALERT')
-    .sort((a, b) => {
-      if (!leaderPos) return 0;
-      const la = a.units.find((u) => !u.isDead())?.mesh?.position;
-      const lb = b.units.find((u) => !u.isDead())?.mesh?.position;
-      const da = la ? la.distanceToSquared(leaderPos) : Infinity;
-      const db = lb ? lb.distanceToSquared(leaderPos) : Infinity;
-      return da - db;
-    });
+  // Only nearby ALERT pods (those that also noticed the player) join; far-away pods never do.
+  const otherAlert = selectMergePods(patrolMgr.pods, encounter.pod, leaderPos, MERGE_RADIUS_TILES * sceneCtrl.grid.tileSize, 99);
 
   const extraPods = otherAlert.slice(0, 1);
   for (const ep of extraPods) ep.inCombat = true;

@@ -1,3 +1,4 @@
+import { podSpotsPlayers } from '../roam/engagement.js';
 import * as THREE from 'three';
 import { Faction, UNIT_BLUEPRINTS } from '../data/units.js';
 import { SKILLS, EffectType } from '../data/skills.js';
@@ -1027,7 +1028,7 @@ export class CombatManager {
       if (unit.data.faction === Faction.RADIANT) {
         this._refreshVisibility();
         for (const pod of this.pods) {
-          if (!pod.activated && pod.enemies.some((e) => !e.isDead() && this.grid.isCellVisible(e.gridPos.x, e.gridPos.y))) {
+          if (!pod.activated && podSpotsPlayers(pod.enemies, this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead()), (e) => this.grid.isCellVisible(e.gridPos.x, e.gridPos.y))) {
             pod.activated = true;
             spottedPods.push(pod);
           }
