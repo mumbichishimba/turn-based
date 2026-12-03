@@ -27,6 +27,7 @@ let gameMode = 'FREE_ROAM'; // 'FREE_ROAM' | 'TRANSITION_TO_COMBAT' | 'TURN_BASE
 let inputMode = 'move';
 let stagedAction = null;
 let latestPayload = null;
+let meleeApproachDirection = null;
 
 const sceneCtrl = new SceneController(canvas, {
   onTileHover: handleTileHover,
@@ -39,6 +40,7 @@ const hud = new BattleHUD({
   onConfirmAction: commitStagedAction,
   onCancelAction: cancelStagedAction,
   onExportActionLog: () => combatManager.getActionLogExport(),
+  onMeleeDirection: setMeleeApproachDirection,
   onRoomChange: (room, opts) => restartBattle(room, opts, 1),
   onMissionDeploy: (room, opts) => restartBattle(room, opts, 1),
   onRedeploy: (room, opts, wave) => {
@@ -102,7 +104,8 @@ const combatManager = new CombatManager(
       payload.activeUnit,
       inputMode,
       combatManager.units,
-      payload.state === CombatState.PLAYER_INPUT && !stagedAction
+      payload.state === CombatState.PLAYER_INPUT && !stagedAction,
+      meleeApproachDirection
     );
     hud.render(payload);
   },
@@ -129,7 +132,8 @@ const debugPanel = new DebugPanel(
         combatManager.activeUnit,
         inputMode,
         combatManager.units,
-        combatManager.state === CombatState.PLAYER_INPUT
+        combatManager.state === CombatState.PLAYER_INPUT,
+        meleeApproachDirection
       );
     }
   },
@@ -214,7 +218,8 @@ function restartBattle(room, opts, wave = 1) {
 
 function handleActionButton(act) {
   if (combatManager.isBusy) return;
-  if (act === 'move') selectMode('move');
+  if (act.startsWith('melee-direction:')) setMeleeApproachDirection(act.slice(16));
+  else if (act === 'move') selectMode('move');
   else if (act === 'projectile') selectMode('projectile');
   else if (act === 'melee') selectMode('melee');
   else if (act === 'overwatch') triggerOverwatch();
@@ -228,8 +233,17 @@ function selectMode(mode) {
   if (!unit || unit.data.faction !== Faction.RADIANT || combatManager.state !== CombatState.PLAYER_INPUT) return;
   cancelStagedAction();
   inputMode = mode;
+  if (mode !== 'melee') meleeApproachDirection = null;
   hud.setInputMode(mode);
-  sceneCtrl.refreshSpatialOverlays(unit, inputMode, combatManager.units, true);
+  sceneCtrl.refreshSpatialOverlays(unit, inputMode, combatManager.units, true, meleeApproachDirection);
+}
+
+function setMeleeApproachDirection(direction) {
+  meleeApproachDirection = meleeApproachDirection === direction ? null : direction;
+  const unit = combatManager.activeUnit;
+  if (!unit) return;
+  sceneCtrl.refreshSpatialOverlays(unit, 'melee', combatManager.units, true, meleeApproachDirection);
+  hud.setInputMode('melee');
 }
 
 function triggerOverwatch() {
@@ -583,7 +597,8 @@ function toggleFogOfWar() {
       combatManager.activeUnit,
       inputMode,
       combatManager.units,
-      combatManager.state === CombatState.PLAYER_INPUT && !stagedAction
+      combatManager.state === CombatState.PLAYER_INPUT && !stagedAction,
+      meleeApproachDirection
     );
   }
 }

@@ -333,7 +333,7 @@ export class SceneController {
     }
   }
 
-  refreshSpatialOverlays(unit, inputMode, units, isPlayerInput) {
+  refreshSpatialOverlays(unit, inputMode, units, isPlayerInput, meleeDirection = null) {
     this._clearGroup(this.overlayGroup);
     this.cachedReachable.clear();
     this.cachedTargets.clear();
@@ -370,7 +370,7 @@ export class SceneController {
             this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
             this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
           } else {
-            const approach = this.grid.findBestMeleeApproach(unit.gridPos, u.gridPos, moveRange);
+            const approach = this.grid.findDirectionalMeleeApproach(unit.gridPos, u.gridPos, moveRange, meleeDirection);
             if (approach) {
               this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
               this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
@@ -398,7 +398,7 @@ export class SceneController {
           this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
           this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
         } else if (inputMode === 'melee' && unit.ap >= 2) {
-          const approach = this.grid.findBestMeleeApproach(unit.gridPos, u.gridPos, moveRange);
+          const approach = this.grid.findDirectionalMeleeApproach(unit.gridPos, u.gridPos, moveRange, meleeDirection);
           if (approach) {
             this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
             this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
@@ -425,7 +425,7 @@ export class SceneController {
             this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
             this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
           } else if (skill.range === 1 && unit.ap >= 2) {
-            const approach = this.grid.findBestMeleeApproach(unit.gridPos, u.gridPos, moveRange);
+            const approach = this.grid.findDirectionalMeleeApproach(unit.gridPos, u.gridPos, moveRange, meleeDirection);
             if (approach) {
               this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
               this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);

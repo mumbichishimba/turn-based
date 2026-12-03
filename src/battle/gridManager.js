@@ -533,6 +533,62 @@ export class GridManager {
     return best;
   }
 
+  getMeleeApproaches(origin, targetPos, moveRange) {
+    const approaches = [];
+    for (const dir of CARDINAL_DIRS) {
+      const nx = targetPos.x + dir.x;
+      const ny = targetPos.y + dir.y;
+      if (!this.inBounds(nx, ny) || this.isSolid(nx, ny)) continue;
+      if (!this.canStep(nx, ny, targetPos.x, targetPos.y)) continue;
+      const path = this.getMovePath(origin, { x: nx, y: ny }, moveRange);
+      if (path.length <= 1) continue;
+      approaches.push({
+        direction: dir,
+        cell: { x: nx, y: ny },
+        path,
+        cover: this.getBestAdjacentCover(nx, ny)
+      });
+    }
+    return approaches;
+  }
+
+  findDirectionalMeleeApproach(origin, targetPos, moveRange, preferredDirection) {
+    const approaches = this.getMeleeApproaches(origin, targetPos, moveRange);
+    if (preferredDirection) {
+      const selected = approaches.find((approach) => {
+        const directionName =
+          approach.direction.y < 0 ? 'N'
+          : approach.direction.y > 0 ? 'S'
+          : approach.direction.x < 0 ? 'W'
+          : 'E';
+        return directionName === preferredDirection;
+      });
+      if (selected) return selected;
+    }
+    return approaches.sort((a, b) =>
+      a.path.length - b.path.length ||
+      b.cover - a.cover
+    )[0] || null;
+  }
+
+  getCoverFacingThreat(position, threat) {
+    const dx = Math.sign(threat.x - position.x);
+    const dy = Math.sign(threat.y - position.y);
+    let best = CoverType.NONE;
+
+    for (const dir of [{ x: dx, y: 0 }, { x: 0, y: dy }]) {
+      if (dir.x === 0 && dir.y === 0) continue;
+      const tx = position.x + dir.x;
+      const ty = position.y + dir.y;
+      if (!this.inBounds(tx, ty)) continue;
+      if (this.getElevation(tx, ty) < this.getElevation(position.x, position.y)) continue;
+      const cover = this.cells[tx][ty].cover;
+      const effective = cover === CoverType.WALL ? CoverType.FULL : cover;
+      if (effective > best) best = effective;
+    }
+    return best;
+  }
+
   // --- Cover, Flanking, High Ground & Bresenham LoS ---
   getElevationAimBonus(attacker, defender) {
     const aElev = this.getElevation(attacker.x, attacker.y);

@@ -16,6 +16,7 @@ export class BattleHUD {
     this.onSpeedToggle = callbacks.onSpeedToggle || null;
     this.onRedeploy = callbacks.onRedeploy || null;
     this.onExportActionLog = callbacks.onExportActionLog || null;
+    this.onMeleeDirection = callbacks.onMeleeDirection || null;
     this.onRoomChange = callbacks.onRoomChange || null;
     this.onMissionDeploy = callbacks.onMissionDeploy || null;
 
@@ -61,6 +62,7 @@ export class BattleHUD {
     this.inputMode = 'move';
     this.stagedAction = null;
     this.latestPayload = null;
+    this.meleeDirection = null;
 
     this._bindEvents();
   }
@@ -71,6 +73,7 @@ export class BattleHUD {
 
   setInputMode(mode) {
     this.inputMode = mode;
+    if (mode !== 'melee') this.meleeDirection = null;
     if (this.latestPayload) {
       this.renderActionBar(this.latestPayload.activeUnit, this.latestPayload.state);
     }
@@ -367,6 +370,15 @@ export class BattleHUD {
         <span class="action-label">${melee.name}</span>
         <span class="action-meta">Action · ${melee.baseDamageOverride} DMG · Rng 1</span>
       </button>
+      ${this.inputMode === 'melee' ? `
+      <div class="melee-direction-controls" aria-label="Melee approach direction">
+        <span class="action-key">ATTACK FROM</span>
+        ${['N', 'E', 'S', 'W'].map((direction) => `
+          <button class="action-btn melee-direction-btn ${this.meleeDirection === direction ? 'is-active' : ''}" data-act="melee-direction:${direction}" type="button">
+            <span class="action-label">${direction}</span>
+          </button>`).join('')}
+      </div>
+      ` : ''}
       <button class="action-btn" data-act="overwatch" ${!unit.canAct || pinned ? 'disabled' : ''}>
         <span class="action-key">[4] OW</span>
         <span class="action-label">Overwatch</span>
@@ -399,7 +411,14 @@ export class BattleHUD {
     `;
 
     this.actionBarEl.querySelectorAll('.action-btn').forEach((btn) => {
-      btn.addEventListener('click', () => this.onActionSelected?.(btn.dataset.act));
+      btn.addEventListener('click', () => {
+        if (btn.dataset.act?.startsWith('melee-direction:')) {
+          const direction = btn.dataset.act.slice(16);
+          this.meleeDirection = this.meleeDirection === direction ? null : direction;
+        }
+        this.onActionSelected?.(btn.dataset.act);
+        if (btn.dataset.act?.startsWith('melee-direction:')) this.renderActionBar(unit, state);
+      });
     });
     gsap.fromTo(this.actionBarEl.querySelectorAll('.action-btn'), {
       opacity: 0,

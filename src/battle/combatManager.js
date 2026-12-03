@@ -593,7 +593,10 @@ export class CombatManager {
 
       for (const c of reachable) {
         if (this.grid.isSolid(c.x, c.y, c.surfaceId)) continue;
-        const directional = this.grid.getCoverAgainst(c, enemyAnchor);
+        const directional = this.grid.getCoverFacingThreat(
+          { x: c.x, y: c.y },
+          enemyAnchor
+        );
         const adjacent = this.grid.getBestAdjacentCover(c.x, c.y);
         const coverScore = directional * 10 + adjacent * 3;
         if (coverScore <= 0) continue;

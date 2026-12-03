@@ -11,6 +11,33 @@ function createTestGrid(w = 12, h = 12) {
 }
 
 describe('GridManager Elevation, Bridges, Knockback & World Collision', () => {
+  it('finds cover facing toward a threat and supports directional melee approaches', () => {
+    const grid = createTestGrid();
+    grid.cells[4][5].cover = CoverType.FULL;
+    grid.cells[6][5].cover = CoverType.HALF;
+
+    assert.equal(
+      grid.getCoverFacingThreat({ x: 5, y: 5 }, { x: 3, y: 5 }),
+      CoverType.FULL
+    );
+
+    const approaches = grid.getMeleeApproaches(
+      { x: 5, y: 5 },
+      { x: 5, y: 7 },
+      4
+    );
+    assert.ok(approaches.some((approach) =>
+      approach.direction.x === 0 && approach.direction.y === -1
+    ));
+    const southApproach = grid.findDirectionalMeleeApproach(
+      { x: 5, y: 5 },
+      { x: 5, y: 7 },
+      4,
+      'S'
+    );
+    assert.equal(southApproach?.direction.y, 1);
+  });
+
   it('enforces |Δy| <= 1 on stairs and blocks sheer 2-tier cliffs in canStep', () => {
     const grid = createTestGrid();
     grid.cells[2][2].elevation = 0;
