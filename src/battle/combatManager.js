@@ -1130,6 +1130,7 @@ export class CombatManager {
             }
           }
           if (skill.id === 'gale_surge') {
+            const rad = skill.aoeRadius;
             const aoeCells = [];
             for (let dx = -rad; dx <= rad; dx++) {
               for (let dy = -rad; dy <= rad; dy++) {
