@@ -293,6 +293,21 @@ export class SceneController {
     this.cachedTargets.clear();
   }
 
+  showReachableCells(cells) {
+    this._clearGroup(this.overlayGroup);
+    for (const cell of cells) {
+      this._addTileOverlay(
+        this.overlayGroup,
+        cell.x,
+        cell.y,
+        this.mats.moveTile,
+        this.mats.moveEdge,
+        0.03,
+        cell.surfaceId || 'surface_0'
+      );
+    }
+  }
+
   clearHover() {
     this._clearGroup(this.hoverGroup);
   }
@@ -488,9 +503,25 @@ export class SceneController {
   showHoverMoveAndTarget(path, targetCell) {
     this._clearGroup(this.hoverGroup);
     for (let i = 1; i < path.length; i++) {
-      this._addTileOverlay(this.hoverGroup, path[i].x, path[i].y, this.mats.pathTile, null, 0.045);
+      this._addTileOverlay(
+        this.hoverGroup,
+        path[i].x,
+        path[i].y,
+        this.mats.pathTile,
+        null,
+        0.045,
+        path[i].surfaceId || 'surface_0'
+      );
     }
-    this._addTileOverlay(this.hoverGroup, targetCell.x, targetCell.y, this.mats.hoverCursor, this.mats.attackEdge, 0.05);
+    this._addTileOverlay(
+      this.hoverGroup,
+      targetCell.x,
+      targetCell.y,
+      this.mats.hoverCursor,
+      this.mats.attackEdge,
+      0.05,
+      targetCell.surfaceId || 'surface_0'
+    );
   }
 
   showGhostSightlines(fromCell, targets) {

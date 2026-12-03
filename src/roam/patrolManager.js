@@ -78,12 +78,14 @@ export class PatrolManager {
     this.scene = scene;
     this.pods = [];
     this._visionAccum = 0;
+    this.setupMode = false;
     this.visualGroup = new THREE.Group();
     this.scene.add(this.visualGroup);
   }
 
   initPods(pods) {
     this.clearVisuals();
+    this.setupMode = false;
     this.pods = pods.map((pod) => {
       const lead = pod.enemies[0];
       const waypoints = pod.waypoints?.length >= 2 ? pod.waypoints : this._buildPatrolWaypoints(lead.gridPos);
@@ -125,6 +127,8 @@ export class PatrolManager {
         lastSeenPos: null,
         coneMesh: cone,
         subConeMesh: subCone,
+        unitCones: new Map(),
+        unitFacing: new Map(),
         isPointInFront: (pt) => {
           const toPt = _v3Tmp.set(pt.x - lead.mesh.position.x, 0, pt.z - lead.mesh.position.z);
           if (toPt.lengthSq() < 0.01) return true;
@@ -132,8 +136,139 @@ export class PatrolManager {
           return toPt.dot(podObj.patrolFacing) > 0.2;
         }
       };
+      for (const unit of pod.enemies) {
+        const unitCone = this._createVisionCone(7, 70, 0.2);
+        unitCone.visible = false;
+        this.visualGroup.add(unitCone);
+        podObj.unitCones.set(unit, unitCone);
+        podObj.unitFacing.set(unit, initDir.clone());
+      }
       return podObj;
     });
+  }
+
+  canStartAmbushSetup() {
+    const activePods = this.pods.filter((pod) => !pod.defeated && !pod.inCombat &&
+      pod.units.some((unit) => !unit.isDead()));
+    return activePods.length > 0 && activePods.every((pod) => pod.state === 'PATROL');
+  }
+
+  setAmbushSetup(enabled) {
+    this.setupMode = enabled;
+    if (enabled) {
+      for (const surface of this.grid.surfaceRegistry.surfaces.values()) {
+        for (const cell of surface.cells.values()) cell.occupant = null;
+      }
+    }
+    for (const pod of this.pods) {
+      const lead = pod.units.find((unit) => !unit.isDead());
+      if (lead) this._updateConeVisual(pod, lead, true);
+    }
+  }
+
+  getSetupEnemies() {
+    return this.pods.flatMap((pod) => pod.units.filter((unit) => !unit.isDead()));
+  }
+
+  refreshAmbushVision() {
+    if (!this.setupMode) return;
+    for (const pod of this.pods) {
+      for (const unit of pod.units) {
+        if (unit.isDead()) continue;
+        const cell = this.grid.worldToGrid(unit.mesh.position);
+        unit.setVisibleInFoW(this.grid.isCellVisible(cell.x, cell.y, unit.surfaceId));
+      }
+      const lead = pod.units.find((unit) => !unit.isDead());
+      if (lead) this._updateConeVisual(pod, lead, true);
+    }
+  }
+
+  async advanceAmbushTurn(playerUnits) {
+    if (!this.setupMode) return null;
+    const players = playerUnits.filter((unit) => !unit.isDead());
+    const playerCells = new Set(players.map((unit) => this._unitCellKey(unit)));
+    const reservedEnemyCells = new Set(this.getSetupEnemies().map((unit) => this._unitCellKey(unit)));
+
+    for (const pod of this.pods) {
+      if (pod.defeated || pod.inCombat || pod.state !== 'PATROL') continue;
+      const lead = pod.units.find((unit) => !unit.isDead());
+      if (!lead || pod.waypoints.length < 2) continue;
+
+      const leadCell = this.grid.worldToGrid(lead.mesh.position);
+      const waypoint = pod.waypoints[pod.wpIndex];
+      if (leadCell.x === waypoint.x && leadCell.y === waypoint.y) this._advanceWaypoint(pod);
+      const target = pod.waypoints[pod.wpIndex];
+
+      for (const enemy of pod.units) {
+        if (enemy.isDead()) continue;
+        const start = this.grid.worldToGrid(enemy.mesh.position);
+        const startSurface = enemy.surfaceId || 'surface_0';
+        const startKey = `${startSurface}:${start.x},${start.y}`;
+        reservedEnemyCells.delete(startKey);
+        const targetSurface = target.surfaceId || startSurface;
+        const path = this.grid.getMovePath(
+          { ...start, surfaceId: startSurface },
+          { x: target.x, y: target.y, surfaceId: targetSurface }
+        );
+        let next = path.length > 1 ? path[1] : null;
+        const isBlocked = (cell) => {
+          const key = `${cell.surfaceId || startSurface}:${cell.x},${cell.y}`;
+          return playerCells.has(key) || reservedEnemyCells.has(key);
+        };
+        if (!next || isBlocked(next)) {
+          const alternatives = this.grid.getReachableCells(
+            { ...start, surfaceId: startSurface },
+            1
+          ).filter((cell) => !isBlocked(cell));
+          alternatives.sort((a, b) => {
+            const da = Math.abs(target.x - a.x) + Math.abs(target.y - a.y);
+            const db = Math.abs(target.x - b.x) + Math.abs(target.y - b.y);
+            return da - db;
+          });
+          next = alternatives[0] || null;
+        }
+
+        if (next) {
+          const direction = new THREE.Vector3(next.x - start.x, 0, next.y - start.y);
+          if (direction.lengthSq() > 0) {
+            direction.normalize();
+            pod.unitFacing.get(enemy)?.copy(direction);
+            enemy.mesh.rotation.y = Math.atan2(direction.x, direction.z);
+          }
+          await enemy.tweenToCell(next, 120);
+          enemy.gridPos = { x: next.x, y: next.y };
+          enemy.surfaceId = next.surfaceId || startSurface;
+        }
+        reservedEnemyCells.add(this._unitCellKey(enemy));
+      }
+    }
+
+    for (const pod of this.pods) {
+      if (pod.defeated || pod.inCombat || pod.state !== 'PATROL') continue;
+      for (const enemy of pod.units) {
+        if (enemy.isDead()) continue;
+        const facing = pod.unitFacing.get(enemy) || pod.patrolFacing;
+        for (const player of players) {
+          if (!canEnemySeePlayer(enemy, player, this.grid, facing).visible) continue;
+          pod.state = 'ALERT';
+          pod.lastSeenPos = player.mesh.position.clone();
+          pod.alertMeter = 1;
+          this._updateConeVisual(pod, enemy, true);
+          return { pod, striker: player, opening: 'STANDARD' };
+        }
+      }
+    }
+
+    for (const pod of this.pods) {
+      const lead = pod.units.find((unit) => !unit.isDead());
+      if (lead) this._updateConeVisual(pod, lead, true);
+    }
+    return null;
+  }
+
+  _unitCellKey(unit) {
+    const cell = this.grid.worldToGrid(unit.mesh.position);
+    return `${unit.surfaceId || 'surface_0'}:${cell.x},${cell.y}`;
   }
 
   disengagePod(pod) {
@@ -161,6 +296,7 @@ export class PatrolManager {
   }
 
   update(dt, leader, leaderFacing, onEncounter, isSprinting = false) {
+    if (this.setupMode) return;
     if (!leader || leader.isDead()) return;
 
     this._visionAccum += dt;
@@ -548,6 +684,40 @@ export class PatrolManager {
   }
 
   _updateConeVisual(pod, lead, rebuildGeometry = true) {
+    if (this.setupMode) {
+      pod.coneMesh.visible = false;
+      pod.subConeMesh.visible = false;
+      for (const unit of pod.units) {
+        const cone = pod.unitCones.get(unit);
+        if (!cone || unit.isDead() || pod.inCombat) {
+          if (cone) cone.visible = false;
+          continue;
+        }
+        const surfId = unit.surfaceId || 'surface_0';
+        const cell = this.grid.worldToGrid(unit.mesh.position);
+        if (!this.grid.isCellVisible(cell.x, cell.y, surfId)) {
+          cone.visible = false;
+          continue;
+        }
+        const elev = this.grid.getElevation(cell.x, cell.y, surfId);
+        const y = this.grid.getElevationY(cell.x, cell.y, surfId) + 0.06;
+        cone.material.color.setHex(pod.state === 'ALERT' ? 0xef4444 : 0xf59e0b);
+        cone.visible = true;
+        cone.position.set(unit.mesh.position.x, y, unit.mesh.position.z);
+        if (rebuildGeometry) {
+          this._updateClippedConeGeometry(
+            cone,
+            unit.mesh.position,
+            pod.unitFacing.get(unit) || pod.patrolFacing,
+            elev,
+            surfId
+          );
+        }
+      }
+      return;
+    }
+
+    for (const cone of pod.unitCones.values()) cone.visible = false;
     const surfId = lead.surfaceId || 'surface_0';
     const cell = this.grid.worldToGrid(lead.mesh.position);
     if (!this.grid.isCellVisible(cell.x, cell.y, surfId)) {

@@ -517,6 +517,93 @@ body {
   cursor: not-allowed;
 }
 
+.hud-action-bar.is-ambush-setup {
+  width: min(820px, calc(100vw - 32px));
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ambush-setup-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ambush-setup-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--accent-cyan);
+}
+
+.ambush-setup-heading span:last-child {
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+}
+
+.ambush-unit-roster {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 6px;
+}
+
+.ambush-unit-btn {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: rgba(24, 34, 50, 0.78);
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ambush-unit-btn.is-selected {
+  border-color: var(--accent-cyan);
+  background: rgba(14, 116, 144, 0.35);
+}
+
+.ambush-unit-btn.is-acted {
+  opacity: 0.58;
+}
+
+.ambush-unit-btn:disabled {
+  cursor: default;
+}
+
+.ambush-unit-index,
+.ambush-unit-status {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  color: var(--ink-secondary);
+}
+
+.ambush-unit-name {
+  overflow: hidden;
+  font-size: 0.76rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ambush-setup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ambush-setup-actions .action-btn {
+  min-width: 112px;
+}
+
 .action-key {
   font-family: var(--font-mono);
   font-size: 0.62rem;
@@ -978,6 +1065,14 @@ body {
   .action-btn {
     min-width: 68px;
     padding: 6px 8px;
+  }
+  .hud-action-bar.is-ambush-setup {
+    bottom: 8px;
+    max-height: 48vh;
+    overflow-y: auto;
+  }
+  .ambush-unit-roster {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

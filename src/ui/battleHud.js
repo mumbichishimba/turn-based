@@ -176,7 +176,16 @@ export class BattleHUD {
     }, gsapDuration(160));
   }
 
-  renderFreeRoam(leader, wave = 1, maxWaves = 3, onFieldStrike = null, dungeonState = null) {
+  renderFreeRoam(
+    leader,
+    wave = 1,
+    maxWaves = 3,
+    onFieldStrike = null,
+    dungeonState = null,
+    onStartAmbush = null,
+    setupAvailable = false
+  ) {
+    this.actionBarEl.classList.remove('is-ambush-setup');
     const keyBadge = dungeonState ? ` · Keys ${dungeonState.keys}/2` : '';
     const buffBadge = dungeonState?.hasteNextCombat ? ' · Haste' : '';
     this.atBarEl.innerHTML = `<div class="at-header">FREE ROAM · Floor ${wave}/${maxWaves}${keyBadge}${buffBadge}</div>`;
@@ -191,8 +200,69 @@ export class BattleHUD {
         <span class="action-key">[SPC / F]</span>
         <span class="action-label" id="field-strike-label">Field Strike</span>
       </button>
+      <button id="btn-start-ambush" class="action-btn" type="button" ${setupAvailable ? '' : 'disabled'}>
+        <span class="action-key">[P]</span>
+        <span class="action-label">Tactical Setup</span>
+      </button>
     `;
     document.getElementById('btn-field-strike')?.addEventListener('click', () => onFieldStrike?.());
+    document.getElementById('btn-start-ambush')?.addEventListener('click', () => onStartAmbush?.());
+  }
+
+  renderAmbushSetup({ units, selectedUnit, round, actedIds, busy, onSelect, onHold, onCancel, onCommit, onNextRound }) {
+    this.actionBarEl.classList.add('is-ambush-setup');
+    this.atBarEl.innerHTML = `<div class="at-header">AMBUSH SETUP · CYCLE ${round}</div>`;
+    this.renderUnitCard(selectedUnit);
+    const allActed = units.filter((unit) => !unit.isDead()).every((unit) => actedIds.has(unit.id));
+    const roster = units.map((unit, index) => {
+      const acted = unit.isDead() || actedIds.has(unit.id);
+      const selected = unit === selectedUnit;
+      return `
+        <button class="ambush-unit-btn${selected ? ' is-selected' : ''}${acted ? ' is-acted' : ''}" type="button"
+          data-unit-index="${index}" ${acted || busy ? 'disabled' : ''}>
+          <span class="ambush-unit-index">${index + 1}</span>
+          <span class="ambush-unit-name">${unit.data.name}</span>
+          <span class="ambush-unit-status">${unit.isDead() ? 'DOWN' : acted ? 'SET' : 'READY'}</span>
+        </button>
+      `;
+    }).join('');
+    this.actionBarEl.innerHTML = `
+      <div class="ambush-setup-panel">
+        <div class="ambush-setup-heading">
+          <span>SETUP · CYCLE ${round}</span>
+          <span>Move each living squad member; patrols advance after every action.</span>
+        </div>
+        <div class="ambush-unit-roster">${roster}</div>
+        <div class="ambush-setup-actions">
+          <button id="btn-ambush-hold" class="action-btn" type="button" ${busy || !selectedUnit || actedIds.has(selectedUnit.id) ? 'disabled' : ''}>
+            <span class="action-key">[H]</span><span class="action-label">Hold Position</span>
+          </button>
+          <button id="btn-ambush-cancel" class="action-btn" type="button" ${busy ? 'disabled' : ''}>
+            <span class="action-label">Cancel Setup</span>
+          </button>
+          ${allActed
+            ? `<button id="btn-ambush-next" class="action-btn" type="button" ${busy ? 'disabled' : ''}>
+                <span class="action-label">Next Cycle</span>
+              </button>
+              <button id="btn-ambush-commit" class="action-btn is-primary" type="button" ${busy ? 'disabled' : ''}>
+                <span class="action-label">Begin Ambush</span>
+              </button>`
+            : ''}
+        </div>
+      </div>
+    `;
+    this.actionBarEl.querySelectorAll('[data-unit-index]').forEach((button) => {
+      button.addEventListener('click', () => onSelect?.(Number(button.dataset.unitIndex)));
+    });
+    document.getElementById('btn-ambush-hold')?.addEventListener('click', () => onHold?.());
+    document.getElementById('btn-ambush-cancel')?.addEventListener('click', () => onCancel?.());
+    document.getElementById('btn-ambush-next')?.addEventListener('click', () => onNextRound?.());
+    document.getElementById('btn-ambush-commit')?.addEventListener('click', () => onCommit?.());
+  }
+
+  updateAmbushSetupAvailability(available) {
+    const button = document.getElementById('btn-start-ambush');
+    if (button) button.disabled = !available;
   }
 
   updateFreeRoamStrikeReady(targetUnit) {

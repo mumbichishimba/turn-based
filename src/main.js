@@ -23,11 +23,12 @@ import { getRelicById } from './data/relics.js';
 const session = getSessionConfig();
 const canvas = document.getElementById('scene-canvas');
 
-let gameMode = 'FREE_ROAM'; // 'FREE_ROAM' | 'TRANSITION_TO_COMBAT' | 'TURN_BASED_COMBAT'
+let gameMode = 'FREE_ROAM'; // 'FREE_ROAM' | 'AMBUSH_SETUP' | 'TRANSITION_TO_COMBAT' | 'TURN_BASED_COMBAT'
 let inputMode = 'move';
 let stagedAction = null;
 let latestPayload = null;
 let meleeApproachDirection = null;
+let ambushTurnBusy = false;
 
 const sceneCtrl = new SceneController(canvas, {
   onTileHover: handleTileHover,
@@ -143,13 +144,131 @@ const debugPanel = new DebugPanel(
 if (session.debug) debugPanel.show();
 
 function refreshFreeRoamHud() {
+  if (gameMode === 'AMBUSH_SETUP') {
+    const setup = freeRoam.ambushSetup;
+    if (!setup) return;
+    hud.renderAmbushSetup({
+      units: combatManager.units.filter((unit) => unit.data.faction === Faction.RADIANT),
+      selectedUnit: freeRoam.ambushUnit,
+      round: setup.round,
+      actedIds: setup.actedIds,
+      busy: ambushTurnBusy || setup.busy,
+      onSelect: (index) => {
+        freeRoam.selectAmbushUnit(index);
+        refreshFreeRoamHud();
+      },
+      onHold: () => runAmbushAction(() => freeRoam.holdAmbushUnit()),
+      onCancel: cancelAmbushSetup,
+      onCommit: commitAmbushSetup,
+      onNextRound: () => {
+        if (freeRoam.beginNextAmbushRound()) refreshFreeRoamHud();
+      }
+    });
+    updateAmbushMovePreview();
+    return;
+  }
+
   hud.renderFreeRoam(
     freeRoam.leader,
     combatManager.wave,
     combatManager.maxWaves,
     () => freeRoam.attemptFieldStrike(patrolMgr.pods),
-    combatManager.dungeonState
+    combatManager.dungeonState,
+    startAmbushSetup,
+    patrolMgr.canStartAmbushSetup()
   );
+}
+
+function refreshAmbushVisibility() {
+  const players = combatManager.units.filter((unit) =>
+    unit.data.faction === Faction.RADIANT && !unit.isDead()
+  );
+  sceneCtrl.grid.recomputeVisibility(players);
+  patrolMgr.refreshAmbushVision();
+  const focus = freeRoam.ambushUnit || freeRoam.leader;
+  const cell = focus ? sceneCtrl.grid.worldToGrid(focus.mesh.position) : null;
+  minimap.render(cell, patrolMgr.pods, sceneCtrl.grid);
+}
+
+function updateAmbushMovePreview() {
+  sceneCtrl.clearOverlays();
+  const unit = freeRoam.ambushUnit;
+  if (!unit || !freeRoam.ambushSetup || freeRoam.ambushSetup.actedIds.has(unit.id)) return;
+  sceneCtrl.showReachableCells(freeRoam.getAmbushMoveOptions(patrolMgr.getSetupEnemies()));
+}
+
+function startAmbushSetup() {
+  if (gameMode !== 'FREE_ROAM' || !patrolMgr.canStartAmbushSetup()) return;
+  if (!freeRoam.beginAmbushSetup()) return;
+  gameMode = 'AMBUSH_SETUP';
+  ambushTurnBusy = false;
+  sceneCtrl.panKeysEnabled = true;
+  sceneCtrl.clearOverlays();
+  patrolMgr.setAmbushSetup(true);
+  refreshAmbushVisibility();
+  refreshFreeRoamHud();
+}
+
+function cancelAmbushSetup() {
+  if (gameMode !== 'AMBUSH_SETUP' || ambushTurnBusy) return;
+  freeRoam.cancelAmbushSetup();
+  patrolMgr.setAmbushSetup(false);
+  gameMode = 'FREE_ROAM';
+  sceneCtrl.panKeysEnabled = false;
+  sceneCtrl.clearOverlays();
+  updateFreeRoamVisibility(true);
+  refreshFreeRoamHud();
+}
+
+async function runAmbushAction(action) {
+  if (gameMode !== 'AMBUSH_SETUP' || ambushTurnBusy) return;
+  ambushTurnBusy = true;
+  refreshFreeRoamHud();
+  try {
+    const actedUnit = await action();
+    if (!actedUnit) return;
+    refreshAmbushVisibility();
+    const encounter = await patrolMgr.advanceAmbushTurn(
+      combatManager.units.filter((unit) => unit.data.faction === Faction.RADIANT)
+    );
+    if (encounter) {
+      const lastMovingUnit = combatManager.units.find((unit) =>
+        unit.id === freeRoam.ambushSetup?.lastMovedUnitId
+      );
+      await triggerCombatFromRoam({ ...encounter, striker: lastMovingUnit || freeRoam.ambushUnit || encounter.striker });
+      return;
+    }
+    refreshAmbushVisibility();
+  } finally {
+    ambushTurnBusy = false;
+    if (gameMode === 'AMBUSH_SETUP') refreshFreeRoamHud();
+  }
+}
+
+function commitAmbushSetup() {
+  if (
+    gameMode !== 'AMBUSH_SETUP' ||
+    ambushTurnBusy ||
+    !freeRoam.isAmbushRoundComplete()
+  ) return;
+  const setup = freeRoam.ambushSetup;
+  const striker = combatManager.units.find((unit) => unit.id === setup.lastMovedUnitId) ||
+    freeRoam.ambushUnit ||
+    freeRoam.leader;
+  const availablePods = patrolMgr.pods.filter((pod) =>
+    !pod.defeated && !pod.inCombat && pod.state === 'PATROL' &&
+    pod.units.some((unit) => !unit.isDead())
+  );
+  if (!striker || availablePods.length === 0) return;
+  const pod = availablePods.reduce((nearest, candidate) => {
+    const candidateDistance = Math.min(...candidate.units.filter((unit) => !unit.isDead()).map((unit) =>
+      unit.mesh.position.distanceTo(striker.mesh.position)
+    ));
+    if (!nearest || candidateDistance < nearest.distance) return { pod: candidate, distance: candidateDistance };
+    return nearest;
+  }, null)?.pod;
+  if (!pod) return;
+  triggerCombatFromRoam({ pod, opening: 'AMBUSH', struckEnemy: null, striker });
 }
 
 let _lastFoWCellKey = '';
@@ -165,6 +284,7 @@ function updateFreeRoamVisibility(force = false) {
 }
 
 function enterFreeRoamMode() {
+  patrolMgr.setAmbushSetup(false);
   gameMode = 'FREE_ROAM';
   sceneCtrl.panKeysEnabled = false;
   sceneCtrl.clearOverlays();
@@ -175,10 +295,11 @@ function enterFreeRoamMode() {
 }
 
 async function triggerCombatFromRoam(encounter) {
-  if (gameMode !== 'FREE_ROAM') return;
+  if (gameMode !== 'FREE_ROAM' && gameMode !== 'AMBUSH_SETUP') return;
   gameMode = 'TRANSITION_TO_COMBAT';
-  const leaderPos = freeRoam.leader?.mesh?.position;
+  const leaderPos = encounter.striker?.mesh?.position || freeRoam.leader?.mesh?.position;
   freeRoam.exitFreeRoam();
+  patrolMgr.setAmbushSetup(false);
   encounter.pod.inCombat = true;
 
   // Hard 2-pod active combat cap: merge at most 1 nearest other ALERT pod; disengage any 3rd+
@@ -362,6 +483,15 @@ function buildCandidateAction(cell) {
 }
 
 function handleTileClick(cell) {
+  if (gameMode === 'AMBUSH_SETUP') {
+    if (ambushTurnBusy) return;
+    runAmbushAction(() => freeRoam.moveAmbushUnit(
+      { x: cell.x, y: cell.y, surfaceId: cell.surfaceId || freeRoam.ambushUnit?.surfaceId },
+      patrolMgr.getSetupEnemies()
+    ));
+    return;
+  }
+
   if (gameMode === 'FREE_ROAM') {
     // Check if clicking near a patrolling enemy to Field Strike
     for (const pod of patrolMgr.pods) {
@@ -422,6 +552,24 @@ function handleTileHover(cell, pointerPos) {
   hud.hideHoverTip();
   hud.clearGhostTargetBadges();
   if (!cell || stagedAction) return;
+
+  if (gameMode === 'AMBUSH_SETUP') {
+    const unit = freeRoam.ambushUnit;
+    if (!unit || ambushTurnBusy || freeRoam.ambushSetup.actedIds.has(unit.id)) return;
+    const options = freeRoam.getAmbushMoveOptions(patrolMgr.getSetupEnemies());
+    if (!options.some((candidate) =>
+      candidate.x === cell.x &&
+      candidate.y === cell.y &&
+      (candidate.surfaceId || 'surface_0') === (cell.surfaceId || unit.surfaceId || 'surface_0')
+    )) return;
+    const start = {
+      ...sceneCtrl.grid.worldToGrid(unit.mesh.position),
+      surfaceId: unit.surfaceId || 'surface_0'
+    };
+    const path = sceneCtrl.grid.getMovePath(start, cell, unit.getEffectiveMoveRange());
+    if (path.length > 1) sceneCtrl.showHoverMoveAndTarget(path, cell);
+    return;
+  }
 
   if (gameMode === 'FREE_ROAM') {
     // Free-roam: preview the click-to-move route from the leader to the hovered tile
@@ -588,7 +736,9 @@ function toggleFogOfWar() {
   if (btnFowToggle) {
     btnFowToggle.textContent = next ? 'FoW: On' : 'FoW: Off';
   }
-  if (gameMode === 'FREE_ROAM') {
+  if (gameMode === 'AMBUSH_SETUP') {
+    refreshAmbushVisibility();
+  } else if (gameMode === 'FREE_ROAM') {
     updateFreeRoamVisibility(true);
     renderCombatMinimap();
   } else if (gameMode === 'TURN_BASED_COMBAT') {
@@ -634,6 +784,17 @@ window.addEventListener('keydown', (e) => {
   if (k === 'l') { toggleLayerView(); return; }
   if (k === 'g') { toggleFogOfWar(); return; }
 
+  if (gameMode === 'AMBUSH_SETUP') {
+    if (e.key === 'Escape') cancelAmbushSetup();
+    else if (e.key === 'Enter' && freeRoam.isAmbushRoundComplete()) commitAmbushSetup();
+    else if (e.key.toLowerCase() === 'h') runAmbushAction(() => freeRoam.holdAmbushUnit());
+    else if (e.key >= '1' && e.key <= '4') {
+      freeRoam.selectAmbushUnit(Number(e.key) - 1);
+      refreshFreeRoamHud();
+    }
+    return;
+  }
+
   if (gameMode === 'FREE_ROAM') {
     if (e.key >= '1' && e.key <= '4') {
       freeRoam.setLeader(Number(e.key) - 1);
@@ -641,6 +802,8 @@ window.addEventListener('keydown', (e) => {
     } else if (e.key === ' ' || k === 'f') {
       e.preventDefault();
       freeRoam.attemptFieldStrike(patrolMgr.pods);
+    } else if (k === 'p') {
+      startAmbushSetup();
     }
     return;
   }
@@ -685,6 +848,7 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
     updateFreeRoamVisibility();
     patrolMgr.update(delta, freeRoam.leader, freeRoam.leaderFacing, triggerCombatFromRoam, freeRoam.isSprinting);
     hud.updateFreeRoamStrikeReady(freeRoam.strikeTarget);
+    hud.updateAmbushSetupAvailability(patrolMgr.canStartAmbushSetup());
 
     if (combatManager.dungeonFloor && freeRoam.leader) {
       const lc = sceneCtrl.grid.worldToGrid(freeRoam.leader.mesh.position);
@@ -719,13 +883,26 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
         combatManager.completeDungeonFloor();
       }
     }
+  } else if (gameMode === 'AMBUSH_SETUP') {
+    hud.updateAmbushSetupAvailability(false);
   }
 
-  const focusUnit = gameMode === 'FREE_ROAM' ? freeRoam.leader : combatManager.activeUnit;
+  const focusUnit = gameMode === 'FREE_ROAM'
+    ? freeRoam.leader
+    : gameMode === 'AMBUSH_SETUP'
+    ? freeRoam.ambushUnit || freeRoam.leader
+    : combatManager.activeUnit;
   if (focusUnit) {
     const fc = sceneCtrl.grid.worldToGrid(focusUnit.mesh.position);
     const fElev = sceneCtrl.grid.getElevation(fc.x, fc.y, focusUnit.surfaceId);
     sceneCtrl.grid.updateSurfaceFade(focusUnit.mesh.position, fElev, sceneCtrl.layerViewMode || 'auto');
+    if (gameMode === 'AMBUSH_SETUP') {
+      sceneCtrl.desiredTarget.set(
+        focusUnit.mesh.position.x,
+        focusUnit.mesh.position.y - 0.9,
+        focusUnit.mesh.position.z
+      );
+    }
   }
 
   sceneCtrl.update(delta, elapsed);
@@ -733,7 +910,7 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
     combatManager.units,
     sceneCtrl.grid,
     (p) => sceneCtrl.projectToScreen(p),
-    gameMode === 'FREE_ROAM' ? patrolMgr.pods : null
+    gameMode === 'FREE_ROAM' || gameMode === 'AMBUSH_SETUP' ? patrolMgr.pods : null
   );
   debugPanel.updatePerf();
 });

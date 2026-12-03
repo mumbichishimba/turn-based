@@ -10,7 +10,7 @@
 | Dungeon Builder | `src/battle/dungeonGenerator.js`, `src/battle/roomSpecs.js`, `src/battle/adaptedRoomElements.js` | `generateDungeonFloor`, `generateSingleRoomPreview`, `ROOM_ARCHETYPES` (45 total), `buildValidatedGraph`, single-edge portals, `ensureRoomInternalTraversal` |
 | Legacy/Alt Builders | `src/battle/bspGenerator.js`, `src/dungeon/ancientFortress.js`, `src/dungeon/navigation/surfaceRegistry.js` | BSP single-room generator, scripted fortress layout, `SurfaceRegistry` (`STOREY_HEIGHT = 2.2`) for multi-surface stacking |
 | Combat Math & AI | `src/battle/damageCalculator.js`, `src/battle/enemyAI.js`, `src/battle/unitController.js`, `src/battle/formationHelper.js`, `src/battle/vfxManager.js` | Distance-scaled damage/aim, tactical Enemy AI, unit meshes (striped enemies, hex rings, Archon halo), follow formations, projectiles/VFX |
-| Free Roam | `src/roam/freeRoamController.js`, `src/roam/patrolManager.js` | Continuous WASD/click-to-move leader control, breadcrumbs/follower formation, enemy patrol vision cones & chase/search AI |
+| Free Roam | `src/roam/freeRoamController.js`, `src/roam/patrolManager.js` | Continuous leader control and patrol AI; discrete ambush setup with individual squad moves, enemy patrol turns, detection, and per-enemy vision cones |
 | Game Data | `src/data/units.js`, `src/data/skills.js`, `src/data/basicAttacks.js`, `src/data/statuses.js`, `src/data/relics.js` | Pure immutable configs for Radiant squad, Magitech-AI enemies, skills, attacks, status types, and passive relics |
 | Scene & Assets | `src/scene/sceneController.js`, `src/scene/roomBuilder3D.js`, `src/scene/assetCache.js` | Camera orbit/pan/pitch auto-lift, floor/stair/bridge raycasting, portal arch frames, shared geometries/textures & `disposeGroup` |
 | UI / Audio / Utils | `src/ui/battleHud.js`, `src/ui/minimap.js`, `src/ui/roomViewer.js`, `src/ui/debugPanel.js`, `src/audio/soundManager.js`, `src/utils/rng.js` | HUD cards/action bar/modals, 3-stage FoW minimap, interactive 3D Room Type Viewer, F9 perf overlay, Web Audio SFX, seeded RNG & `TimeScale` |
@@ -20,12 +20,14 @@
 ## Game Loop & Modes (`src/main.js`)
 
 ```text
-  FREE_ROAM ──(enemy spots squad / field strike)──▶ TRANSITION_TO_COMBAT ──▶ TURN_BASED_COMBAT
-       ▲                                                                            │
-       └───────────────(pod defeated; rooms/exit remain)────────────────────────────┘
+FREE_ROAM ──(spot / strike)──────────────────────────────▶ TRANSITION_TO_COMBAT ──▶ TURN_BASED_COMBAT
+FREE_ROAM ──(P: setup)──▶ AMBUSH_SETUP ──(commit / detection)───────────────────────▶ TURN_BASED_COMBAT
+                              └──(cancel)──▶ FREE_ROAM
+TURN_BASED_COMBAT ──(pod defeated; rooms/exit remain)──▶ FREE_ROAM
 ```
 
-- **Mode variable:** `gameMode` (`'FREE_ROAM' | 'TRANSITION_TO_COMBAT' | 'TURN_BASED_COMBAT'`) in `src/main.js`.
+- **Mode variable:** `gameMode` (`'FREE_ROAM' | 'AMBUSH_SETUP' | 'TRANSITION_TO_COMBAT' | 'TURN_BASED_COMBAT'`) in `src/main.js`.
+- **Ambush setup:** Each living Radiant unit moves or holds once per cycle. Every action advances each patrol enemy one step; detection interrupts setup into a standard encounter. Once all squad members act, start the ambush or continue into another cycle. The patrol manager draws individual enemy cones during setup.
 - **Hover behavior:** `SceneController.raycastFloor()` feeds `handleTileHover(cell, pointerPos)`:
   - In `FREE_ROAM`, previews the A\* click-to-move path (`sceneCtrl.showHoverMoveAndTarget`) across explored tiles.
   - In `TURN_BASED_COMBAT`, previews move path, Ghost LoS + per-enemy hit/cover badges, AoE targets, and knockback landing/wall-slam warnings.
@@ -50,5 +52,6 @@
 ## Controls Quick Reference
 
 - **Global:** `Q` / `E` rotate camera · `G` toggle Fog of War · `L` toggle overlap layer fade · `F9` Debug/Perf panel · `Esc` close modal / cancel action.
-- **Free Roam:** `WASD` move (`Shift` sprint) · Left-click walk (hover previews path) · `1–4` switch party leader · `Space` / `F` Field Strike ambush.
+- **Free Roam:** `WASD` move (`Shift` sprint) · Left-click walk (hover previews path) · `1–4` switch party leader · `Space` / `F` Field Strike · `P` tactical setup.
+- **Ambush Setup:** Left-click a reachable tile to move the selected squad member · `1–4` select a unit · `H` hold position · `Enter` begin ambush after all living units act · `Esc` cancel.
 - **Turn-Based Combat:** `1` Move · `2` Projectile · `3` Melee · `4` Overwatch · `H` Hunker/Guard · `5–8` Skills `0..3` · `Space` confirm staged action or Wait.

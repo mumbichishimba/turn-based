@@ -28,6 +28,7 @@ export class FreeRoamController {
     this.leaderFacing = new THREE.Vector3(0, 0, -1);
     this.smoothForward = new THREE.Vector3(0, 0, -1);
     this.formation = FORMATIONS.PLAYER_DIAMOND;
+    this.ambushSetup = null;
 
     this.visualGroup = new THREE.Group();
     this.visualGroup.visible = false;
@@ -97,6 +98,7 @@ export class FreeRoamController {
 
   exitFreeRoam() {
     this.active = false;
+    this.ambushSetup = null;
     this.isSprinting = false;
     this.strikeTarget = null;
     this.clickWaypoints = [];
@@ -104,6 +106,163 @@ export class FreeRoamController {
     this.targetReticle.visible = false;
     this.visualGroup.visible = false;
     this._syncLeaderHighlight();
+  }
+
+  beginAmbushSetup() {
+    if (!this.active || this.ambushSetup) return false;
+    const firstAvailable = this.units.findIndex((unit) => !unit.isDead());
+    if (firstAvailable < 0) return false;
+    this.ambushSetup = {
+      round: 1,
+      selectedIndex: firstAvailable,
+      actedIds: new Set(),
+      busy: false
+    };
+    this.clickWaypoints = [];
+    this.destMarker.visible = false;
+    this.targetReticle.visible = false;
+    this._syncAmbushSelection();
+    return true;
+  }
+
+  cancelAmbushSetup() {
+    if (!this.ambushSetup) return false;
+    this.ambushSetup = null;
+    this._syncLeaderHighlight();
+    return true;
+  }
+
+  selectAmbushUnit(index) {
+    if (!this.ambushSetup || this.ambushSetup.busy) return false;
+    const unit = this.units[index];
+    if (!unit || unit.isDead() || this.ambushSetup.actedIds.has(unit.id)) return false;
+    this.ambushSetup.selectedIndex = index;
+    this._syncAmbushSelection();
+    return true;
+  }
+
+  get ambushUnit() {
+    return this.ambushSetup ? this.units[this.ambushSetup.selectedIndex] || null : null;
+  }
+
+  getAmbushMoveOptions(blockingUnits = []) {
+    const unit = this.ambushUnit;
+    if (!unit || unit.isDead() || this.ambushSetup.actedIds.has(unit.id)) return [];
+    const origin = this.grid.worldToGrid(unit.mesh.position);
+    const start = { ...origin, surfaceId: unit.surfaceId || 'surface_0' };
+    const blocked = new Set(
+      [...this.units, ...blockingUnits]
+        .filter((other) => other !== unit && !other.isDead())
+        .map((other) => {
+          const pos = this.grid.worldToGrid(other.mesh.position);
+          return `${other.surfaceId || 'surface_0'}:${pos.x},${pos.y}`;
+        })
+    );
+    return this.grid.getReachableCells(start, unit.getEffectiveMoveRange())
+      .filter((cell) => {
+        const surfaceId = cell.surfaceId || start.surfaceId;
+        if (
+          this.grid.isCellExplored &&
+          !this.grid.isCellExplored(cell.x, cell.y, surfaceId)
+        ) return false;
+        if (blocked.has(`${surfaceId}:${cell.x},${cell.y}`)) return false;
+        const path = this.grid.getMovePath(start, cell, unit.getEffectiveMoveRange());
+        return path.length > 1 && path.slice(1).every((step) =>
+          !blocked.has(`${step.surfaceId || start.surfaceId}:${step.x},${step.y}`)
+        );
+      });
+  }
+
+  async moveAmbushUnit(targetCell, blockingUnits = []) {
+    const unit = this.ambushUnit;
+    if (
+      !this.ambushSetup ||
+      this.ambushSetup.busy ||
+      !unit ||
+      unit.isDead() ||
+      this.ambushSetup.actedIds.has(unit.id)
+    ) return false;
+
+    const options = this.getAmbushMoveOptions(blockingUnits);
+    if (!options.some((cell) => cell.x === targetCell.x && cell.y === targetCell.y &&
+      (cell.surfaceId || 'surface_0') === (targetCell.surfaceId || unit.surfaceId || 'surface_0'))) return false;
+
+    const origin = this.grid.worldToGrid(unit.mesh.position);
+    const path = this.grid.getMovePath(
+      { ...origin, surfaceId: unit.surfaceId || 'surface_0' },
+      targetCell,
+      unit.getEffectiveMoveRange()
+    );
+    if (path.length <= 1) return false;
+
+    this.ambushSetup.busy = true;
+    const dx = targetCell.x - origin.x;
+    const dy = targetCell.y - origin.y;
+    if (unit === this.leader) this.leaderFacing.set(dx, 0, dy).normalize();
+    if (dx !== 0 || dy !== 0) unit.mesh.rotation.y = Math.atan2(dx, dy);
+    try {
+      for (let i = 1; i < path.length; i++) {
+        await unit.tweenToCell(path[i], 110);
+        unit.gridPos = { x: path[i].x, y: path[i].y };
+        unit.surfaceId = path[i].surfaceId || unit.surfaceId;
+      }
+      this.ambushSetup.actedIds.add(unit.id);
+      this.ambushSetup.lastMovedUnitId = unit.id;
+      this._selectNextAmbushUnit();
+      this._syncAmbushSelection();
+      return true;
+    } finally {
+      if (this.ambushSetup) this.ambushSetup.busy = false;
+    }
+  }
+
+  holdAmbushUnit() {
+    const unit = this.ambushUnit;
+    if (
+      !this.ambushSetup ||
+      this.ambushSetup.busy ||
+      !unit ||
+      unit.isDead() ||
+      this.ambushSetup.actedIds.has(unit.id)
+    ) return null;
+    this.ambushSetup.actedIds.add(unit.id);
+    this.ambushSetup.lastMovedUnitId = unit.id;
+    this._selectNextAmbushUnit();
+    this._syncAmbushSelection();
+    return unit;
+  }
+
+  _selectNextAmbushUnit() {
+    const count = this.units.length;
+    for (let offset = 1; offset <= count; offset++) {
+      const index = (this.ambushSetup.selectedIndex + offset) % count;
+      const unit = this.units[index];
+      if (!unit.isDead() && !this.ambushSetup.actedIds.has(unit.id)) {
+        this.ambushSetup.selectedIndex = index;
+        return;
+      }
+    }
+  }
+
+  isAmbushRoundComplete() {
+    return Boolean(this.ambushSetup) &&
+      this.units.filter((unit) => !unit.isDead()).every((unit) => this.ambushSetup.actedIds.has(unit.id));
+  }
+
+  beginNextAmbushRound() {
+    if (!this.isAmbushRoundComplete() || this.ambushSetup.busy) return false;
+    this.ambushSetup.round += 1;
+    this.ambushSetup.actedIds.clear();
+    this.ambushSetup.selectedIndex = this.units.findIndex((unit) => !unit.isDead());
+    this._syncAmbushSelection();
+    return true;
+  }
+
+  _syncAmbushSelection() {
+    if (!this.ambushSetup) return;
+    this.units.forEach((unit, index) => {
+      unit.setActiveHighlight(index === this.ambushSetup.selectedIndex && !unit.isDead());
+    });
   }
 
   setLeader(index) {
@@ -137,6 +296,7 @@ export class FreeRoamController {
   }
 
   update(dt, keysPressed, pods = []) {
+    if (this.ambushSetup) return;
     if (!this.active || !this.leader) return;
     this._pulseTime += dt;
 

@@ -24,7 +24,7 @@
 
 | File | Focus |
 | :--- | :--- |
-| [architecture.md](./knowledge/architecture.md) | Module map, game-mode loop (`FREE_ROAM` / `TURN_BASED_COMBAT`), coordinate systems, 3D rendering, keybindings |
+| [architecture.md](./knowledge/architecture.md) | Module map, game-mode loop (`FREE_ROAM` / `AMBUSH_SETUP` / `TURN_BASED_COMBAT`), coordinate systems, 3D rendering, keybindings |
 | [dungeon_and_grid.md](./knowledge/dungeon_and_grid.md) | Legacy macro-slot dungeon layout, progression graph, all **45 room archetypes** (21 core + 24 adapted), stairs/bridges/traversal, 3-stage Fog of War & minimap |
 | [combat_and_data.md](./knowledge/combat_and_data.md) | Radiant & Magitech-AI units, 2-AP / AT timeline, combat math, AoE zones & elemental overlaps, 15 statuses, AI, patrol states & relics |
 | [decisions_and_pitfalls.md](./knowledge/decisions_and_pitfalls.md) | Architectural history, non-obvious invariants checklist, automated test coverage & how to add rooms safely |
