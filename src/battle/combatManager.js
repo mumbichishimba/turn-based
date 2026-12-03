@@ -1170,10 +1170,11 @@ export class CombatManager {
 
     const result = resolveAttack(attacker, defender, mod, context, this.rng);
     const defPos = defender.mesh.position.clone();
+    const atkName = mod.name || (mod.isReactionShot ? 'Overwatch Shot' : dist <= 1 ? 'Melee Strike' : 'Ranged Shot');
 
     if (result.outcome === 'MISS') {
       this._emitFloat(defPos, 'MISS', 'miss');
-      this._log(`${attacker.data.name} misses ${defender.data.name} (${result.preview.hitChance}%).`, 'system');
+      this._log(`${attacker.data.name}'s ${atkName} misses ${defender.data.name} (${result.preview.hitChance}% hit).`, 'miss');
       return false;
     }
 
@@ -1183,14 +1184,28 @@ export class CombatManager {
     defender.applyResolvedDamage(result.shieldDamage, result.hpDamage);
     if (result.isCrit && this.onShake) this.onShake(0.18, 120);
 
-    this._emitFloat(defPos, result.isCrit ? `CRIT -${result.totalDamage}!` : `-${result.totalDamage}`, result.isCrit ? 'crit' : 'damage');
-    this._log(
-      `${attacker.data.name} hits ${defender.data.name} for ${result.totalDamage} DMG${result.isCrit ? ' (CRIT!)' : ''}.`,
-      attacker.data.faction === Faction.RADIANT ? 'player' : 'enemy'
-    );
-
+    const details = [];
+    if (result.shieldDamage > 0 && result.hpDamage > 0) {
+      details.push(`${result.shieldDamage} Shield, ${result.hpDamage} HP`);
+    } else if (result.shieldDamage > 0) {
+      details.push(`${result.shieldDamage} Shield`);
+    } else {
+      details.push(`${result.hpDamage} HP`);
+    }
+    if (result.armorShred > 0) details.push(`-${result.armorShred} Armor`);
     if (!defender.isDead() && mod.applyStatus) {
       defender.addStatus(mod.applyStatus, mod.statusDuration ?? 1, mod.statusMagnitude ?? 0, attacker);
+      details.push(`+${mod.applyStatus}`);
+    }
+
+    this._emitFloat(defPos, result.isCrit ? `CRIT -${result.totalDamage}!` : `-${result.totalDamage}`, result.isCrit ? 'crit' : 'damage');
+    this._log(
+      `${attacker.data.name}'s ${atkName} ${result.isCrit ? 'CRIT-hits' : 'hits'} ${defender.data.name} for ${result.totalDamage} DMG (${details.join(', ')}).`,
+      result.isCrit ? 'crit' : (attacker.data.faction === Faction.RADIANT ? 'player' : 'enemy')
+    );
+
+    if (defender.isDead()) {
+      this._log(`${defender.data.name} is defeated by ${attacker.data.name}!`, 'kill');
     }
 
     if (!defender.isDead() && dist === 1 && defender.hasStatus(StatusType.AEGIS_STANCE)) {
@@ -1200,6 +1215,9 @@ export class CombatManager {
       const counterDmg = attacker.takeDamage(counterBase, false);
       this._emitFloat(atkPos, `-${counterDmg} COUNTER`, 'crit');
       this._log(`${defender.data.name} auto-counters ${attacker.data.name} for ${counterDmg} DMG!`, 'player');
+      if (attacker.isDead()) {
+        this._log(`${attacker.data.name} is defeated by ${defender.data.name}'s counter!`, 'kill');
+      }
     }
     return true;
   }

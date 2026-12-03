@@ -362,8 +362,10 @@ body {
   display: flex;
   flex-direction: column;
   gap: 3px;
-  width: 280px;
-  pointer-events: none;
+  width: 330px;
+  max-height: 185px;
+  overflow-y: auto;
+  pointer-events: auto;
 }
 
 .log-line {
@@ -372,7 +374,7 @@ body {
   padding: 4px 8px;
   border-radius: 4px;
   background: rgba(11, 16, 24, 0.78);
-  border-left: 2px solid var(--ink-muted);
+  border-left: 3px solid var(--ink-muted);
   color: var(--ink-secondary);
 }
 
@@ -389,6 +391,25 @@ body {
 .log-line.rift {
   border-left-color: var(--accent-magenta);
   color: #fae8ff;
+}
+
+.log-line.crit {
+  border-left-color: #f59e0b;
+  color: #fef3c7;
+  font-weight: 600;
+}
+
+.log-line.miss {
+  border-left-color: #64748b;
+  color: #94a3b8;
+  font-style: italic;
+}
+
+.log-line.kill {
+  border-left-color: #ef4444;
+  background: rgba(127, 29, 29, 0.52);
+  color: #fecaca;
+  font-weight: 700;
 }
 
 /* --- Hover Tactical Tooltip --- */
@@ -937,8 +958,8 @@ body {
 }
 
 .room-viewer-panel {
-  width: min(740px, 92vw);
-  max-height: 84vh;
+  width: min(860px, 94vw);
+  max-height: 86vh;
   display: flex;
   flex-direction: column;
 }

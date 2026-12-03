@@ -350,7 +350,7 @@ export class BattleHUD {
 
   renderCombatLog(logs) {
     this.combatLogEl.innerHTML = logs
-      .slice(0, 5)
+      .slice(0, 12)
       .map((l) => `<div class="log-line ${l.tone}">${l.text}</div>`)
       .join('');
   }
