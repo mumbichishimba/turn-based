@@ -1,0 +1,54 @@
+# Architecture & Runtime Overview
+
+## Directory & Module Map
+
+| Area | File(s) | Responsibility |
+| :--- | :--- | :--- |
+| Entry & Loop | `src/main.js`, `index.html`, `src/style.css` | Initializes WebGL scene, HUD, free roam & combat state machine (`gameMode`), input/keybindings, hover/click routing, Room Viewer |
+| Battle Core | `src/battle/combatManager.js` | `CombatManager`, `CombatState`, arena setup, AT turn timeline, AP/skills/basic attacks, lingering AoE zones & overlaps, wave carryover |
+| Grid & 3D World | `src/battle/gridManager.js` | `GridManager`, `CoverType`, `VisibilityState`, `ELEVATION_HEIGHT`, A\* movement, LoS, fragile bridges, knockback, instanced floor/cover/fog meshes |
+| Dungeon Builder | `src/battle/dungeonGenerator.js`, `src/battle/roomSpecs.js`, `src/battle/adaptedRoomElements.js` | `generateDungeonFloor`, `generateSingleRoomPreview`, `ROOM_ARCHETYPES` (45 total), `buildValidatedGraph`, single-edge portals, `ensureRoomInternalTraversal` |
+| Legacy/Alt Builders | `src/battle/bspGenerator.js`, `src/dungeon/ancientFortress.js`, `src/dungeon/navigation/surfaceRegistry.js` | BSP single-room generator, scripted fortress layout, `SurfaceRegistry` (`STOREY_HEIGHT = 2.2`) for multi-surface stacking |
+| Combat Math & AI | `src/battle/damageCalculator.js`, `src/battle/enemyAI.js`, `src/battle/unitController.js`, `src/battle/formationHelper.js`, `src/battle/vfxManager.js` | Distance-scaled damage/aim, tactical Enemy AI, unit meshes (striped enemies, hex rings, Archon halo), follow formations, projectiles/VFX |
+| Free Roam | `src/roam/freeRoamController.js`, `src/roam/patrolManager.js` | Continuous WASD/click-to-move leader control, breadcrumbs/follower formation, enemy patrol vision cones & chase/search AI |
+| Game Data | `src/data/units.js`, `src/data/skills.js`, `src/data/basicAttacks.js`, `src/data/statuses.js`, `src/data/relics.js` | Pure immutable configs for Radiant squad, Magitech-AI enemies, skills, attacks, status types, and passive relics |
+| Scene & Assets | `src/scene/sceneController.js`, `src/scene/roomBuilder3D.js`, `src/scene/assetCache.js` | Camera orbit/pan/pitch auto-lift, floor/stair/bridge raycasting, portal arch frames, shared geometries/textures & `disposeGroup` |
+| UI / Audio / Utils | `src/ui/battleHud.js`, `src/ui/minimap.js`, `src/ui/roomViewer.js`, `src/ui/debugPanel.js`, `src/audio/soundManager.js`, `src/utils/rng.js` | HUD cards/action bar/modals, 3-stage FoW minimap, interactive 3D Room Type Viewer, F9 perf overlay, Web Audio SFX, seeded RNG & `TimeScale` |
+
+---
+
+## Game Loop & Modes (`src/main.js`)
+
+```text
+  FREE_ROAM ──(enemy spots squad / field strike)──▶ TRANSITION_TO_COMBAT ──▶ TURN_BASED_COMBAT
+       ▲                                                                            │
+       └───────────────(pod defeated; rooms/exit remain)────────────────────────────┘
+```
+
+- **Mode variable:** `gameMode` (`'FREE_ROAM' | 'TRANSITION_TO_COMBAT' | 'TURN_BASED_COMBAT'`) in `src/main.js`.
+- **Hover behavior:** `SceneController.raycastFloor()` feeds `handleTileHover(cell, pointerPos)`:
+  - In `FREE_ROAM`, previews the A\* click-to-move path (`sceneCtrl.showHoverMoveAndTarget`) across explored tiles.
+  - In `TURN_BASED_COMBAT`, previews move path, Ghost LoS + per-enemy hit/cover badges, AoE targets, and knockback landing/wall-slam warnings.
+- **Shareable Seeds:** `setupRoamArena` syncs active seeds to `window.location.hash` (`#seed=...`), read by `getSessionConfig()`.
+
+---
+
+## Coordinate Systems & 3D Rendering
+
+- **Scale constants:** `tileSize = 2`, `ELEVATION_HEIGHT = 2.2` (`gridManager.js`), `STOREY_HEIGHT = 2.2` (`surfaceRegistry.js`).
+- **Grid indexing asymmetry (critical):**
+  - Floor generator `floor.tiles[y][x]` is **row-major** (`[row/z][col/x]`).
+  - `GridManager.cells[x][y]` is **column-major** (`[col/x][row/z]`).
+  - World position mapping: `wx = (x + 0.5) * tileSize`, `wz = (y + 0.5) * tileSize`, `wy = getElevationY(x, y, surfaceId) + yOffset`.
+- **Instanced Geometry (`GridManager`):**
+  - `floorInstanced` (non-void tiles; `-1` tiles drop by `-ELEVATION_HEIGHT`), `platformInstanced` (`elevation > 0` plinths including stairs, plus retaining plinths next to `-1` trenches), `bridgeInstanced` (sturdy & fragile bridges), `coverInstanced.{half, full, wall}`, and dual Fog of War meshes (`fogUnseenInstanced`, `fogExploredInstanced`).
+- **Walkable Raycast Targets (`grid.walkableMeshes`):** Invisible base `floorMesh` (`visible: false` / ground plane), `platformInstanced`, `bridgeInstanced`, and individual inclined stair `ramp` meshes (`userData.gridCell`).
+- **Camera:** 90° snap rotation (`Q`/`E`), WASD/arrow panning in combat, zoom (`20..82`), plus automatic pitch lift when `desiredTarget` sits behind tall (`y >= 2`) structures.
+
+---
+
+## Controls Quick Reference
+
+- **Global:** `Q` / `E` rotate camera · `G` toggle Fog of War · `L` toggle overlap layer fade · `F9` Debug/Perf panel · `Esc` close modal / cancel action.
+- **Free Roam:** `WASD` move (`Shift` sprint) · Left-click walk (hover previews path) · `1–4` switch party leader · `Space` / `F` Field Strike ambush.
+- **Turn-Based Combat:** `1` Move · `2` Projectile · `3` Melee · `4` Overwatch · `H` Hunker/Guard · `5–8` Skills `0..3` · `Space` confirm staged action or Wait.
