@@ -642,7 +642,7 @@ function stampCombatArchetype(tiles, slot, arch, rng) {
       tiles[cy][bx].bridgeIntact = true;
     }
     setCoverSafe(tiles, slot, cx, cy + 2, CoverType.HALF);
-  } else if (archetype === 'citadel_bastion') {
+  } else if (arch === 'citadel_bastion') {
     // Multi-tier keep (-1..3): North rampart (elev 2), West/East watchtowers (elev 3),
     // connecting bridges (elev 2), stepped 0->1->2 grand stair, and sunken Aether pit (elev -1)
     const rampartMaxY = Math.max(y + 3, cy - 1);
