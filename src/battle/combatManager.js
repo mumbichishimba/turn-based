@@ -304,19 +304,39 @@ export class CombatManager {
       });
 
       let enemyIdx = 0;
+      const podSpawnOffsets = [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 0, y: 1 },
+        { x: -1, y: 0 },
+        { x: 0, y: -1 }
+      ];
       floor.pods.forEach((podSpec, podIdx) => {
-        const groupKeys =
-          podSpec.role === 'ANTECHAMBER'
-            ? ['striker_shell', 'aether_fusilier', 'archon_vessel']
-            : podSpec.role === 'BONUS'
-            ? ['striker_shell', 'aether_fusilier']
-            : podIdx % 2 === 0
-            ? ['striker_shell', 'aether_fusilier']
-            : ['striker_shell', 'archon_vessel'];
+        let groupKeys;
+        if (podSpec.role === 'ANTECHAMBER') {
+          groupKeys =
+            this.rng() < 0.5
+              ? ['striker_shell', 'aether_fusilier', 'archon_vessel', 'striker_shell', 'aether_fusilier']
+              : ['striker_shell', 'aether_fusilier', 'archon_vessel', 'striker_shell'];
+        } else if (podSpec.role === 'BONUS') {
+          groupKeys = ['striker_shell', 'aether_fusilier', 'archon_vessel'];
+        } else {
+          const count = 3 + Math.floor(this.rng() * 3); // 3 to 5 enemies
+          const pool = ['striker_shell', 'aether_fusilier', 'archon_vessel'];
+          groupKeys = [
+            'striker_shell',
+            podIdx % 2 === 0 ? 'aether_fusilier' : 'archon_vessel',
+            podIdx % 2 === 0 ? 'archon_vessel' : 'aether_fusilier'
+          ];
+          while (groupKeys.length < count) {
+            groupKeys.push(pool[Math.floor(this.rng() * pool.length)]);
+          }
+        }
         const podUnits = [];
         const wp0 = podSpec.waypoints[0];
         groupKeys.forEach((key, kIdx) => {
-          const spawn = { x: wp0.x + (kIdx === 1 ? 1 : 0), y: wp0.y + (kIdx === 2 ? 1 : 0) };
+          const off = podSpawnOffsets[kIdx % podSpawnOffsets.length];
+          const spawn = { x: wp0.x + off.x, y: wp0.y + off.y };
           const safeSpawn =
             this.grid.isSolid(spawn.x, spawn.y) || !this.grid.canStep(wp0.x, wp0.y, spawn.x, spawn.y) ? wp0 : spawn;
           const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], safeSpawn, this.grid, this.scene);
@@ -423,19 +443,28 @@ export class CombatManager {
     const hasteOffset = this.dungeonState?.hasteNextCombat ? -15 : 0;
     if (this.dungeonState) this.dungeonState.hasteNextCombat = false;
 
+    const sortedPlayers = [...players].sort((a, b) => b.spd - a.spd);
+    const sortedEnemies = [...podEnemies].sort((a, b) => b.spd - a.spd);
+
     if (opening === 'PREEMPTIVE') {
-      // Lead character goes very first, followed by the rest of the Radiant squad
       const orderedPlayers = [
         ...(striker && !striker.isDead() ? [striker] : []),
-        ...players.filter((u) => u !== striker)
+        ...sortedPlayers.filter((u) => u !== striker)
       ];
       orderedPlayers.forEach((u, idx) => {
-        this.timeline.push({ kind: 'unit', at: idx, ref: u });
+        const at = idx === 0 ? 0 : idx === 1 ? 4 : 13 + (idx - 2) * 8;
+        this.timeline.push({ kind: 'unit', at, ref: u });
+      });
+    } else if (opening === 'AMBUSH') {
+      sortedPlayers.forEach((u, idx) => {
+        const spdTerm = Math.max(0, Math.round(1000 / u.spd) - 8);
+        const at = Math.max(0, 8 + idx * 8 + spdTerm + hasteOffset);
+        this.timeline.push({ kind: 'unit', at, ref: u });
       });
     } else {
-      players.forEach((u, idx) => {
-        const baseAT = Math.round(1000 / u.spd) + idx + hasteOffset;
-        const at = Math.max(0, opening === 'AMBUSH' ? baseAT + 15 : baseAT);
+      sortedPlayers.forEach((u, idx) => {
+        const spdTerm = Math.max(0, Math.round(1000 / u.spd) - 8);
+        const at = Math.max(0, idx * 8 + spdTerm + hasteOffset);
         this.timeline.push({ kind: 'unit', at, ref: u });
       });
     }
@@ -449,17 +478,20 @@ export class CombatManager {
       }
     }
 
-    const shatterPenalty = podObj?.shattered ? 20 : 0;
-    podEnemies.forEach((e, idx) => {
+    const anyShattered = participatingPods.some((p) => this.pods.find((po) => po.id === p.id)?.shattered);
+    const shatterPenalty = anyShattered ? 20 : 0;
+    sortedEnemies.forEach((e, idx) => {
       if (e.isDead()) return;
       e.setVisibleInFoW(true);
-      const baseAT = Math.round(1000 / e.spd) + idx + shatterPenalty;
-      const at =
-        opening === 'PREEMPTIVE'
-          ? baseAT + 35
-          : opening === 'AMBUSH'
-          ? Math.max(0, baseAT - 15)
-          : baseAT;
+      const spdTerm = Math.max(0, Math.round(1000 / e.spd) - 8);
+      let at;
+      if (opening === 'PREEMPTIVE') {
+        at = 9 + idx * 8 + spdTerm + shatterPenalty;
+      } else if (opening === 'AMBUSH') {
+        at = (idx < 2 ? idx * 4 : 12 + (idx - 2) * 8) + spdTerm + shatterPenalty;
+      } else {
+        at = 3 + idx * 7 + spdTerm + shatterPenalty;
+      }
       this.timeline.push({ kind: 'unit', at, ref: e });
     });
 
