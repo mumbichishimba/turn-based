@@ -38,21 +38,21 @@ export const SKILLS = Object.freeze({
   },
   pinning_shot: {
     id: 'pinning_shot', name: 'Pinning Shot', apCost: 1, cooldown: 2, atDelay: 10,
-    targetType: TargetType.ENEMY, range: 8, aoeRadius: 0, requiresLos: true,
+    targetType: TargetType.ENEMY, range: 8, rangeProfile: 'long', aoeRadius: 0, requiresLos: true,
     effectType: EffectType.DAMAGE, damageMult: 0.75,
     applyStatus: StatusType.PINNED, statusDuration: 1,
     desc: '75% dmg + Pinned (-2 Move, no Overwatch)'
   },
   radiant_execution: {
     id: 'radiant_execution', name: 'Radiant Execution', apCost: 2, cooldown: 3, atDelay: 22,
-    targetType: TargetType.ENEMY, range: 8, aoeRadius: 0, requiresLos: true,
+    targetType: TargetType.ENEMY, range: 8, rangeProfile: 'long', aoeRadius: 0, requiresLos: true,
     effectType: EffectType.DAMAGE, damageMult: 1.25, armorShred: 1, ignoresHalfCover: true,
     bonusCritDamagePct: 0.5, bonusVsStatus: StatusType.SHOCKED,
     desc: '125% dmg, shreds 1 Armor, ignores Half Cover, 2.0x crit vs Flanked/Shocked'
   },
   arc_bolt: {
     id: 'arc_bolt', name: 'Arc Bolt', apCost: 1, cooldown: 2, atDelay: 12,
-    targetType: TargetType.ENEMY, range: 6, aoeRadius: 0, requiresLos: true,
+    targetType: TargetType.ENEMY, range: 6, rangeProfile: 'medium', aoeRadius: 0, requiresLos: true,
     effectType: EffectType.CHAIN, damageMult: 1.0, chainTargets: 1, chainRadius: 2,
     applyStatus: StatusType.SHOCKED, statusDuration: 1,
     desc: 'Chains to 1 enemy within 2 tiles + Shocked'

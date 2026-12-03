@@ -4,7 +4,7 @@ export const BASIC_ATTACKS = Object.freeze({
   // --- Knight ---
   aether_javelin: {
     id: 'aether_javelin', name: 'Aether Javelin', apCost: 1, cooldown: 0, atDelay: 20,
-    targetType: TargetType.ENEMY, range: 4, isMelee: false, requiresLos: true,
+    targetType: TargetType.ENEMY, range: 4, rangeProfile: 'short', isMelee: false, requiresLos: true,
     effectType: EffectType.DAMAGE, baseDamageOverride: 3,
     desc: 'Short-range thrown energy spear (3 DMG)'
   },
@@ -18,7 +18,7 @@ export const BASIC_ATTACKS = Object.freeze({
   // --- Ranger ---
   long_rifle_shot: {
     id: 'long_rifle_shot', name: 'Long-Rifle Shot', apCost: 1, cooldown: 0, atDelay: 20,
-    targetType: TargetType.ENEMY, range: 8, isMelee: false, requiresLos: true,
+    targetType: TargetType.ENEMY, range: 8, rangeProfile: 'long', isMelee: false, requiresLos: true,
     effectType: EffectType.DAMAGE, baseDamageOverride: 4,
     desc: 'Long-range precision shot (4 DMG)'
   },
@@ -32,7 +32,7 @@ export const BASIC_ATTACKS = Object.freeze({
   // --- Stormcaller ---
   volt_lance: {
     id: 'volt_lance', name: 'Volt Lance', apCost: 1, cooldown: 0, atDelay: 20,
-    targetType: TargetType.ENEMY, range: 6, isMelee: false, requiresLos: true,
+    targetType: TargetType.ENEMY, range: 6, rangeProfile: 'medium', isMelee: false, requiresLos: true,
     effectType: EffectType.DAMAGE, baseDamageOverride: 4,
     desc: 'Mid-range arcane-lightning bolt (4 DMG)'
   },
@@ -46,7 +46,7 @@ export const BASIC_ATTACKS = Object.freeze({
   // --- Lithomancer ---
   ferro_carbine: {
     id: 'ferro_carbine', name: 'Ferro-Carbine', apCost: 1, cooldown: 0, atDelay: 20,
-    targetType: TargetType.ENEMY, range: 5, isMelee: false, requiresLos: true,
+    targetType: TargetType.ENEMY, range: 5, rangeProfile: 'short', isMelee: false, requiresLos: true,
     effectType: EffectType.DAMAGE, baseDamageOverride: 4,
     desc: 'Sturdy mid-range magnetic slug rifle (4 DMG)'
   },

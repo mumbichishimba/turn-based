@@ -440,7 +440,8 @@ function handleTileHover(cell, pointerPos) {
             isMelee: false,
             hasAtCritBonus: Boolean(unit.hasAtCritBonus),
             attackerElevation: elev,
-            defenderElevation: sceneCtrl.grid.getElevation(e.gridPos.x, e.gridPos.y)
+            defenderElevation: sceneCtrl.grid.getElevation(e.gridPos.x, e.gridPos.y),
+            distance: dist
           });
           ghostMatches.push({
             unit: e,
@@ -481,10 +482,19 @@ function handleTileHover(cell, pointerPos) {
         isMelee: Boolean(skill?.isMelee) || (dist <= 1 && inputMode !== 'projectile'),
         hasAtCritBonus: Boolean(unit.hasAtCritBonus),
         attackerElevation: sceneCtrl.grid.getElevation(attackerPos.x, attackerPos.y),
-        defenderElevation: sceneCtrl.grid.getElevation(target.unit.gridPos.x, target.unit.gridPos.y)
+        defenderElevation: sceneCtrl.grid.getElevation(target.unit.gridPos.x, target.unit.gridPos.y),
+        distance: dist
       });
       const dmgStr = preview.minDamage === preview.maxDamage ? `${preview.minDamage} DMG` : `${preview.minDamage}–${preview.maxDamage} DMG`;
       const prefix = target.movePath ? `Move + ${skill.name} (2 AP) · ` : '';
+
+      let distTag = '';
+      if (preview.distanceLabel && (preview.distanceAimMod !== 0 || preview.distanceDamageMod !== 0)) {
+        const parts = [];
+        if (preview.distanceAimMod !== 0) parts.push(`${preview.distanceAimMod > 0 ? '+' : ''}${preview.distanceAimMod}%`);
+        if (preview.distanceDamageMod !== 0) parts.push(`${preview.distanceDamageMod > 0 ? '+' : ''}${preview.distanceDamageMod} DMG`);
+        distTag = ` · ${preview.distanceLabel} (${parts.join(' / ')})`;
+      }
 
       // Knockback landing & fall-damage preview for displacement skills
       let kbTag = '';
@@ -507,7 +517,7 @@ function handleTileHover(cell, pointerPos) {
         }
       }
 
-      hud.showHoverTip(`${prefix}${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}${kbTag}`, pointerPos);
+      hud.showHoverTip(`${prefix}${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}${distTag}${kbTag}`, pointerPos);
       if (target.movePath) sceneCtrl.showHoverMoveAndTarget(target.movePath, cell);
       else sceneCtrl.showHoverArea(cell, 0);
     } else if (inputMode.startsWith('skill:')) {

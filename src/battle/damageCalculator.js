@@ -36,6 +36,40 @@ function applyMitigation(rawDamage, effectiveArmor, hasAegis, ignoreArmor = fals
   return dmg;
 }
 
+export function getDistanceModifiers(distance, profile = 'medium') {
+  if (distance == null || distance <= 0) {
+    return { aimMod: 0, damageMod: 0, label: '' };
+  }
+
+  if (profile === 'short') {
+    if (distance <= 2) return { aimMod: 10, damageMod: 1, label: 'Close Range' };
+    if (distance >= 5) {
+      const aimMod = -Math.min(15, (distance - 4) * 5);
+      return { aimMod, damageMod: 0, label: 'Long Range' };
+    }
+    return { aimMod: 0, damageMod: 0, label: '' };
+  }
+
+  if (profile === 'long') {
+    if (distance <= 2) return { aimMod: -15, damageMod: 0, label: 'Point-Blank' };
+    if (distance >= 4 && distance <= 7) return { aimMod: 5, damageMod: 0, label: 'Optimal Range' };
+    if (distance >= 9) {
+      const aimMod = -Math.min(10, (distance - 8) * 5);
+      return { aimMod, damageMod: 0, label: 'Extreme Range' };
+    }
+    return { aimMod: 0, damageMod: 0, label: '' };
+  }
+
+  // 'medium'
+  if (distance <= 2) return { aimMod: 5, damageMod: 0, label: 'Close Range' };
+  if (distance >= 6) {
+    const aimMod = -Math.min(15, (distance - 5) * 5);
+    const damageMod = distance >= 8 ? -1 : 0;
+    return { aimMod, damageMod, label: distance >= 8 ? 'Extreme Range' : 'Long Range' };
+  }
+  return { aimMod: 0, damageMod: 0, label: '' };
+}
+
 /**
  * Pure preview calculation for the HUD (zero side effects).
  */
@@ -47,7 +81,8 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     isReactionShot = false,
     hasAtCritBonus = false,
     attackerElevation = 0,
-    defenderElevation = 0
+    defenderElevation = 0,
+    distance = null
   } = context;
 
   const aimBreakdown = [];
@@ -56,6 +91,10 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   // --- 1. HIT CHANCE ---
   let hitChance = attacker.data.aim ?? attacker.data.baseAim ?? 75;
   aimBreakdown.push({ label: 'Base Aim', value: hitChance });
+
+  let distanceAimMod = 0;
+  let distanceDamageMod = 0;
+  let distanceLabel = '';
 
   if (!isMelee) {
     const ignoresHalf = Boolean(skill?.ignoresHalfCover);
@@ -78,6 +117,19 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     } else if (elevDiff < 0) {
       hitChance -= 10;
       aimBreakdown.push({ label: 'Low Ground', value: -10 });
+    }
+
+    if (distance != null) {
+      const baseRange = skill?.range ?? attacker.data.attackRange ?? 6;
+      const profile = skill?.rangeProfile || (baseRange <= 5 ? 'short' : baseRange >= 8 ? 'long' : 'medium');
+      const distMods = getDistanceModifiers(distance, profile);
+      distanceAimMod = distMods.aimMod;
+      distanceDamageMod = distMods.damageMod;
+      distanceLabel = distMods.label;
+      if (distanceAimMod !== 0) {
+        hitChance += distanceAimMod;
+        aimBreakdown.push({ label: distanceLabel, value: distanceAimMod });
+      }
     }
   }
 
@@ -121,7 +173,10 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   const multiplier = skill?.damageMult ?? skill?.damageMultiplier ?? 1.0;
   const splashScale = context.isSecondarySplash ? COMBAT_CONSTANTS.AOE_SPLASH_FALLOFF : 1.0;
   const rawUnitBase = skill?.baseDamageOverride ?? attacker.data.baseDamage;
-  const baseRaw = Math.max(1, Math.round(rawUnitBase * multiplier * splashScale) + (skill?.flatBonusDamage ?? 0));
+  const baseRaw = Math.max(
+    1,
+    Math.round(rawUnitBase * multiplier * splashScale) + (skill?.flatBonusDamage ?? 0) + distanceDamageMod
+  );
   const variance = baseRaw >= 3 ? COMBAT_CONSTANTS.DAMAGE_VARIANCE : 0;
 
   const isShocked = defender.hasStatus(StatusType.SHOCKED);
@@ -171,6 +226,9 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     maxDamage,
     minCritDamage,
     maxCritDamage,
+    distanceAimMod,
+    distanceDamageMod,
+    distanceLabel,
     isFlanked,
     cover,
     aimBreakdown,

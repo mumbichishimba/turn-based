@@ -158,4 +158,48 @@ describe('Damage Matrix & Combat Math', () => {
     assert.equal(critRes.shieldDamage, 2);
     assert.equal(critRes.hpDamage, critRes.totalDamage - 2);
   });
+
+  it('applies short, medium, and long projectile distance accuracy/damage curves and ignores melee', () => {
+    const striker = makeUnit('striker_shell');
+
+    // Short profile (Aether Javelin: base aim 85, raw 3)
+    const knight = makeUnit('knight');
+    const shortClose = calculateAttackPreview(knight, striker, BASIC_ATTACKS.aether_javelin, { distance: 2 });
+    const shortMid = calculateAttackPreview(knight, striker, BASIC_ATTACKS.aether_javelin, { distance: 4 });
+    const shortFar = calculateAttackPreview(knight, striker, BASIC_ATTACKS.aether_javelin, { distance: 6 });
+    assert.equal(shortClose.hitChance, 95);
+    assert.equal(shortClose.baseRaw, 4); // +1 close-range DMG
+    assert.equal(shortMid.hitChance, 85);
+    assert.equal(shortMid.baseRaw, 3);
+    assert.equal(shortFar.hitChance, 75);
+
+    // Medium profile (Volt Lance: base aim 80, raw 4)
+    const storm = makeUnit('stormcaller');
+    const medClose = calculateAttackPreview(storm, striker, BASIC_ATTACKS.volt_lance, { distance: 2 });
+    const medOpt = calculateAttackPreview(storm, striker, BASIC_ATTACKS.volt_lance, { distance: 4 });
+    const medFar = calculateAttackPreview(storm, striker, BASIC_ATTACKS.volt_lance, { distance: 7 });
+    const medExtreme = calculateAttackPreview(storm, striker, BASIC_ATTACKS.volt_lance, { distance: 8 });
+    assert.equal(medClose.hitChance, 85);
+    assert.equal(medOpt.hitChance, 80);
+    assert.equal(medFar.hitChance, 70);
+    assert.equal(medExtreme.hitChance, 65);
+    assert.equal(medExtreme.baseRaw, 3); // -1 extreme-range DMG
+
+    // Long profile (Long-Rifle Shot: base aim 80, raw 4)
+    const ranger = makeUnit('ranger');
+    const longPointBlank = calculateAttackPreview(ranger, striker, BASIC_ATTACKS.long_rifle_shot, { distance: 2 });
+    const longOptimal = calculateAttackPreview(ranger, striker, BASIC_ATTACKS.long_rifle_shot, { distance: 5 });
+    const longEdge = calculateAttackPreview(ranger, striker, BASIC_ATTACKS.long_rifle_shot, { distance: 8 });
+    const longExtreme = calculateAttackPreview(ranger, striker, BASIC_ATTACKS.long_rifle_shot, { distance: 9 });
+    assert.equal(longPointBlank.hitChance, 65); // -15% Point-Blank
+    assert.equal(longOptimal.hitChance, 85);    // +5% Optimal Range
+    assert.equal(longEdge.hitChance, 80);
+    assert.equal(longExtreme.hitChance, 75);    // -5% Extreme Range
+
+    // Melee ignores distance completely
+    const melee = calculateAttackPreview(knight, striker, BASIC_ATTACKS.radiant_halberd, { isMelee: true, distance: 1 });
+    assert.equal(melee.hitChance, 85);
+    assert.equal(melee.distanceAimMod, 0);
+    assert.equal(melee.distanceDamageMod, 0);
+  });
 });

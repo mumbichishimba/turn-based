@@ -1305,7 +1305,8 @@ export class CombatManager {
       isSecondarySplash: Boolean(mod.isSecondarySplash),
       hasAtCritBonus: Boolean(attacker.hasAtCritBonus),
       attackerElevation: this.grid.getElevation(attacker.gridPos.x, attacker.gridPos.y),
-      defenderElevation: this.grid.getElevation(defender.gridPos.x, defender.gridPos.y)
+      defenderElevation: this.grid.getElevation(defender.gridPos.x, defender.gridPos.y),
+      distance: dist
     };
     attacker.hasAtCritBonus = false; // Consumed on first attack
 
