@@ -257,7 +257,7 @@ export class BattleHUD {
       <div class="ambush-setup-panel">
         <div class="ambush-setup-heading">
           <span>SETUP · CYCLE ${round}</span>
-          <span>Move each living squad member; patrols advance after every action.</span>
+          <span>Move or hold each squad member; click an enemy or press F to attack and enter combat.</span>
         </div>
         <div class="ambush-unit-roster">${roster}</div>
         <div class="ambush-setup-actions">

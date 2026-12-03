@@ -485,6 +485,20 @@ function buildCandidateAction(cell) {
 function handleTileClick(cell) {
   if (gameMode === 'AMBUSH_SETUP') {
     if (ambushTurnBusy) return;
+    for (const pod of patrolMgr.pods) {
+      if (pod.defeated || pod.inCombat) continue;
+      for (const enemy of pod.units) {
+        if (enemy.isDead()) continue;
+        const enemyCell = sceneCtrl.grid.worldToGrid(enemy.mesh.position);
+        if (
+          enemyCell.x === cell.x &&
+          enemyCell.y === cell.y &&
+          (enemy.surfaceId || 'surface_0') === (cell.surfaceId || 'surface_0')
+        ) {
+          if (freeRoam.attemptAmbushStrike(patrolMgr.pods, enemy)) return;
+        }
+      }
+    }
     runAmbushAction(() => freeRoam.moveAmbushUnit(
       { x: cell.x, y: cell.y, surfaceId: cell.surfaceId || freeRoam.ambushUnit?.surfaceId },
       patrolMgr.getSetupEnemies()
@@ -788,6 +802,7 @@ window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') cancelAmbushSetup();
     else if (e.key === 'Enter' && freeRoam.isAmbushRoundComplete()) commitAmbushSetup();
     else if (e.key.toLowerCase() === 'h') runAmbushAction(() => freeRoam.holdAmbushUnit());
+    else if (k === 'f') freeRoam.attemptAmbushStrike(patrolMgr.pods);
     else if (e.key >= '1' && e.key <= '4') {
       freeRoam.selectAmbushUnit(Number(e.key) - 1);
       refreshFreeRoamHud();

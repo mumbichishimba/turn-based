@@ -232,6 +232,18 @@ export class FreeRoamController {
     return unit;
   }
 
+  attemptAmbushStrike(pods, preferredEnemy = null) {
+    const attacker = this.ambushUnit;
+    if (
+      !this.ambushSetup ||
+      this.ambushSetup.busy ||
+      !attacker ||
+      attacker.isDead() ||
+      this.ambushSetup.actedIds.has(attacker.id)
+    ) return false;
+    return this.attemptFieldStrike(pods, preferredEnemy, attacker);
+  }
+
   _selectNextAmbushUnit() {
     const count = this.units.length;
     for (let offset = 1; offset <= count; offset++) {
@@ -336,13 +348,13 @@ export class FreeRoamController {
     this.sceneCtrl.desiredTarget.z = this.leader.mesh.position.z;
   }
 
-  _getStrikeRangeTiles() {
-    return this.leader?.data?.archetype === 'knight' ? 2.2 : 4.5;
+  _getStrikeRangeTiles(attacker = this.leader) {
+    return attacker?.data?.archetype === 'knight' ? 2.2 : 4.5;
   }
 
-  findBestFieldStrikeTarget(pods, preferredEnemy = null) {
-    if (!this.active || !this.leader) return null;
-    const maxWorldDist = this._getStrikeRangeTiles() * this.grid.tileSize;
+  findBestFieldStrikeTarget(pods, preferredEnemy = null, attacker = this.leader) {
+    if (!this.active || !attacker || attacker.isDead()) return null;
+    const maxWorldDist = this._getStrikeRangeTiles(attacker) * this.grid.tileSize;
 
     let bestTarget = null;
     let bestPod = null;
@@ -353,14 +365,14 @@ export class FreeRoamController {
       for (const enemy of pod.units) {
         if (enemy.isDead()) continue;
         if (preferredEnemy && enemy !== preferredEnemy) continue;
-        const dx = enemy.mesh.position.x - this.leader.mesh.position.x;
-        const dz = enemy.mesh.position.z - this.leader.mesh.position.z;
+        const dx = enemy.mesh.position.x - attacker.mesh.position.x;
+        const dz = enemy.mesh.position.z - attacker.mesh.position.z;
         const horizDist = Math.hypot(dx, dz);
         if (horizDist > maxWorldDist) continue;
 
-        const leaderCell = this.grid.worldToGrid(this.leader.mesh.position);
+        const attackerCell = this.grid.worldToGrid(attacker.mesh.position);
         const enemyCell = this.grid.worldToGrid(enemy.mesh.position);
-        if (!this.grid.hasLineOfSight(leaderCell, enemyCell)) continue;
+        if (!this.grid.hasLineOfSight(attackerCell, enemyCell)) continue;
 
         if (horizDist < bestDist) {
           bestDist = horizDist;
@@ -400,24 +412,24 @@ export class FreeRoamController {
     }
   }
 
-  attemptFieldStrike(pods, preferredEnemy = null) {
-    const match = this.findBestFieldStrikeTarget(pods, preferredEnemy);
+  attemptFieldStrike(pods, preferredEnemy = null, attacker = this.leader) {
+    const match = this.findBestFieldStrikeTarget(pods, preferredEnemy, attacker);
     if (!match) return false;
 
     const { enemy: bestTarget, pod: bestPod } = match;
-    this.vfx?.spawnBolt(this.leader.mesh.position.clone(), bestTarget.mesh.position.clone(), 0x38bdf8, false, 0.25);
+    this.vfx?.spawnBolt(attacker.mesh.position.clone(), bestTarget.mesh.position.clone(), 0x38bdf8, false, 0.25);
     this.vfx?.spawnShockwave(bestTarget.mesh.position, 0x38bdf8, 1.5, 0.28);
     bestTarget.flashHit?.();
     this.sceneCtrl.shake?.(0.28, 120);
 
-    const isPreemptive = bestPod.state !== 'ALERT' || !bestPod.isPointInFront(this.leader.mesh.position);
+    const isPreemptive = bestPod.state !== 'ALERT' || !bestPod.isPointInFront(attacker.mesh.position);
 
     this.exitFreeRoam();
     this.onTriggerCombat({
       pod: bestPod,
       opening: isPreemptive ? 'PREEMPTIVE' : 'STANDARD',
       struckEnemy: bestTarget,
-      striker: this.leader
+      striker: attacker
     });
     return true;
   }

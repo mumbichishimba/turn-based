@@ -27,7 +27,7 @@ TURN_BASED_COMBAT ──(pod defeated; rooms/exit remain)──▶ FREE_ROAM
 ```
 
 - **Mode variable:** `gameMode` (`'FREE_ROAM' | 'AMBUSH_SETUP' | 'TRANSITION_TO_COMBAT' | 'TURN_BASED_COMBAT'`) in `src/main.js`.
-- **Ambush setup:** Each living Radiant unit moves or holds once per cycle. Every action advances each patrol enemy one step; detection interrupts setup into a standard encounter. Once all squad members act, start the ambush or continue into another cycle. The patrol manager draws individual enemy cones during setup.
+- **Ambush setup:** Each living Radiant unit moves or holds once per cycle. Every move/hold advances each patrol enemy one step; detection interrupts setup into a standard encounter. Clicking an enemy or pressing `F` with a valid target triggers a field strike and immediately enters combat. Once all squad members act, start the ambush or continue into another cycle. The patrol manager draws individual enemy cones during setup.
 - **Hover behavior:** `SceneController.raycastFloor()` feeds `handleTileHover(cell, pointerPos)`:
   - In `FREE_ROAM`, previews the A\* click-to-move path (`sceneCtrl.showHoverMoveAndTarget`) across explored tiles.
   - In `TURN_BASED_COMBAT`, previews move path, Ghost LoS + per-enemy hit/cover badges, AoE targets, and knockback landing/wall-slam warnings.
@@ -53,5 +53,5 @@ TURN_BASED_COMBAT ──(pod defeated; rooms/exit remain)──▶ FREE_ROAM
 
 - **Global:** `Q` / `E` rotate camera · `G` toggle Fog of War · `L` toggle overlap layer fade · `F9` Debug/Perf panel · `Esc` close modal / cancel action.
 - **Free Roam:** `WASD` move (`Shift` sprint) · Left-click walk (hover previews path) · `1–4` switch party leader · `Space` / `F` Field Strike · `P` tactical setup.
-- **Ambush Setup:** Left-click a reachable tile to move the selected squad member · `1–4` select a unit · `H` hold position · `Enter` begin ambush after all living units act · `Esc` cancel.
+- **Ambush Setup:** Left-click a reachable tile to move the selected squad member · click an enemy or press `F` to attack and enter combat · `1–4` select a unit · `H` hold position · `Enter` begin ambush after all living units act · `Esc` cancel.
 - **Turn-Based Combat:** `1` Move · `2` Projectile · `3` Melee · `4` Overwatch · `H` Hunker/Guard · `5–8` Skills `0..3` · `Space` confirm staged action or Wait.

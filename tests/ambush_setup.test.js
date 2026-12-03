@@ -80,6 +80,68 @@ test('ambush setup lets each living unit act once and blocks occupied destinatio
   assert.equal(controller.isAmbushRoundComplete(), false);
 });
 
+test('ambush strikes use the selected unit and immediately trigger combat', () => {
+  const grid = makePathGrid();
+  grid.tileSize = 1;
+  const units = [makeUnit('first', 0), makeUnit('second', 2)];
+  const encounters = [];
+  const controller = new FreeRoamController(
+    grid,
+    units,
+    { scene: new THREE.Scene(), shake() {} },
+    null,
+    (encounter) => encounters.push(encounter)
+  );
+  const enemy = makeUnit('enemy', 3);
+  const pod = {
+    units: [enemy],
+    defeated: false,
+    inCombat: false,
+    state: 'PATROL',
+    isPointInFront: () => false
+  };
+  controller.enterFreeRoam();
+  assert.equal(controller.beginAmbushSetup(), true);
+  assert.equal(controller.selectAmbushUnit(1), true);
+
+  assert.equal(controller.attemptAmbushStrike([pod]), true);
+
+  assert.equal(encounters.length, 1);
+  assert.equal(encounters[0].opening, 'PREEMPTIVE');
+  assert.equal(encounters[0].struckEnemy, enemy);
+  assert.equal(encounters[0].striker, units[1]);
+  assert.equal(controller.ambushSetup, null);
+});
+
+test('ambush strike outside field-strike range does not end setup', () => {
+  const grid = makePathGrid();
+  grid.tileSize = 1;
+  const unit = makeUnit('player', 0);
+  const encounters = [];
+  const controller = new FreeRoamController(
+    grid,
+    [unit],
+    { scene: new THREE.Scene() },
+    null,
+    (encounter) => encounters.push(encounter)
+  );
+  const enemy = makeUnit('enemy', 8);
+  const pod = {
+    units: [enemy],
+    defeated: false,
+    inCombat: false,
+    state: 'PATROL',
+    isPointInFront: () => false
+  };
+  controller.enterFreeRoam();
+  assert.equal(controller.beginAmbushSetup(), true);
+
+  assert.equal(controller.attemptAmbushStrike([pod], enemy), false);
+
+  assert.equal(controller.ambushSetup !== null, true);
+  assert.equal(encounters.length, 0);
+});
+
 test('patrol setup advances each enemy once before interrupting on detection', async () => {
   const grid = makePathGrid();
   const lead = makeUnit('lead', 1, 1);

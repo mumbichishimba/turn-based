@@ -60,7 +60,7 @@ Active zones in `combatManager.lingeringZones` (`CONSECRATED`, `TOXIC_MIRE`, `BL
 ## Enemy AI, Stealth Patrol & Relics
 
 - **Tactical AI (`src/battle/enemyAI.js`):** Evaluates high-ground advantage, cover safety, flanking, fragile bridges, and actively routes units out of pending Archon `TELEGRAPH_RIFT` zones before acting.
-- **Stealth Free-Roam (`src/roam/patrolManager.js`):** Pods cycle `PATROL` -> `SUSPICIOUS` -> `ALERT` (chasing leader) -> `SEARCH` -> `RETURN`. Tactical setup pauses continuous roam and advances every patrol unit one step after each squad move/hold; visible enemies get individual vision cones. Detection interrupts into a standard encounter, while a manual commit starts an `AMBUSH` opening. Nearby `ALERT` chasing pods merge into the encounter (`b9d3c7c`).
+- **Stealth Free-Roam (`src/roam/patrolManager.js`):** Pods cycle `PATROL` -> `SUSPICIOUS` -> `ALERT` (chasing leader) -> `SEARCH` -> `RETURN`. Tactical setup pauses continuous roam and advances every patrol unit one step after each squad move/hold; visible enemies get individual vision cones. Detection interrupts into a standard encounter, an in-range field strike immediately starts combat (preemptively if the patrol is unaware or flanked), and a manual commit starts an `AMBUSH` opening. Nearby `ALERT` chasing pods merge into the encounter (`b9d3c7c`).
 - **Tactical Relics (`src/data/relics.js`):**
   - `grapple_boots`: Prevents pit/ledge fall damage (`GRAPPLE SAFE`) and boosts mobility.
   - `shatter_rounds`: Extra armor shredding / cover destruction on attacks.
