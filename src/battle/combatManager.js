@@ -125,6 +125,13 @@ export class CombatManager {
       const floor = isPreview
         ? generateSingleRoomPreview(roomType.slice(8), this.rng)
         : generateDungeonFloor(this.rng, targetRooms, floorTheme, this.missionOptions);
+      if (typeof window !== 'undefined' && this.missionOptions?.seed) {
+        try {
+          window.history.replaceState(null, '', `#seed=${encodeURIComponent(this.missionOptions.seed)}`);
+        } catch {
+          // Ignore hash update errors in restricted frames
+        }
+      }
       this.dungeonFloor = floor;
       this.grid.initialize(floor.width, floor.height);
 
@@ -884,6 +891,8 @@ export class CombatManager {
   async _executeMove(unit, path, ignoresOverwatch = false, freeMove = false, apCost = 1) {
     unit.clearSuppressionLink();
     if (!freeMove) unit.spendMove(apCost * 15, apCost >= 2);
+    const startElev = this.grid.getElevation(unit.gridPos.x, unit.gridPos.y);
+    unit._justDropped = false;
     this.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null);
 
     let spottedPods = [];
@@ -915,6 +924,8 @@ export class CombatManager {
 
     if (!unit.isDead()) {
       this.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, unit);
+      const endElev = this.grid.getElevation(unit.gridPos.x, unit.gridPos.y);
+      if (endElev < startElev) unit._justDropped = true;
     }
 
     // 3C: Run Pod Scamper & AT-Bar Injection after player finishes move
@@ -1168,7 +1179,10 @@ export class CombatManager {
     };
     attacker.hasAtCritBonus = false; // Consumed on first attack
 
-    const result = resolveAttack(attacker, defender, mod, context, this.rng);
+    const isDropStrike = Boolean(attacker._justDropped && dist <= 1 && !mod.isProjectile);
+    attacker._justDropped = false;
+    const effectiveMod = isDropStrike ? { ...mod, flatBonusDamage: (mod.flatBonusDamage || 0) + 1 } : mod;
+    const result = resolveAttack(attacker, defender, effectiveMod, context, this.rng);
     const defPos = defender.mesh.position.clone();
     const atkName = mod.name || (mod.isReactionShot ? 'Overwatch Shot' : dist <= 1 ? 'Melee Strike' : 'Ranged Shot');
 
@@ -1435,6 +1449,52 @@ export class CombatManager {
     destroysCoverOnCast = false
   }) {
     if (!cells.length) return;
+    // Sunken Basin (y = -1) Hazard Pooling: flood connected sunken tiles up to 6 extra tiles
+    const seenKeys = new Set(cells.map((c) => `${c.x},${c.y}`));
+    const poolQueue = [];
+    for (const c of cells) {
+      if (this.grid.getElevation(c.x, c.y) === -1) poolQueue.push(c);
+      for (const d of [
+        { x: 1, y: 0 },
+        { x: -1, y: 0 },
+        { x: 0, y: 1 },
+        { x: 0, y: -1 }
+      ]) {
+        const nx = c.x + d.x;
+        const ny = c.y + d.y;
+        const k = `${nx},${ny}`;
+        if (this.grid.inBounds(nx, ny) && !seenKeys.has(k) && this.grid.getElevation(nx, ny) === -1) {
+          seenKeys.add(k);
+          poolQueue.push({ x: nx, y: ny });
+        }
+      }
+    }
+    const pooled = [];
+    while (poolQueue.length > 0 && pooled.length < 6) {
+      const cur = poolQueue.shift();
+      if (!cells.some((c) => c.x === cur.x && c.y === cur.y)) {
+        pooled.push(cur);
+      }
+      for (const d of [
+        { x: 1, y: 0 },
+        { x: -1, y: 0 },
+        { x: 0, y: 1 },
+        { x: 0, y: -1 }
+      ]) {
+        const nx = cur.x + d.x;
+        const ny = cur.y + d.y;
+        const k = `${nx},${ny}`;
+        if (this.grid.inBounds(nx, ny) && !seenKeys.has(k) && this.grid.getElevation(nx, ny) === -1) {
+          seenKeys.add(k);
+          poolQueue.push({ x: nx, y: ny });
+        }
+      }
+    }
+    if (pooled.length > 0) {
+      cells = [...cells, ...pooled];
+      this._log(`Hazard pools across ${pooled.length} sunken basin tile${pooled.length === 1 ? '' : 's'}!`, 'rift');
+    }
+
     if (destroysCoverOnCast) {
       let shatteredAny = false;
       let collapsedAny = false;

@@ -419,7 +419,10 @@ export class GridManager {
             continue;
           }
         }
-        neighbors.push({ x: nx, y: ny, surfaceId: curr.surfaceId, cost: 1 });
+        let stepCost = 1;
+        if (this.isInRift(nx, ny)) stepCost += 15;
+        if (nCell.isBridge && nCell.isFragileBridge && nCell.bridgeIntact) stepCost += 10;
+        neighbors.push({ x: nx, y: ny, surfaceId: curr.surfaceId, cost: stepCost });
       }
 
       // Expand registered vertical connectors (stairs, ramps, bridges, one-way drops)
@@ -899,7 +902,11 @@ export class GridManager {
       inst.setMatrixAt(idx, _dummy.matrix);
       const rid = cell.roomId;
       const biome = roomBiomes && rid >= 0 ? roomBiomes.get(rid) : null;
-      tintColor.setHex(biomeTints[biome] ?? 0xffffff);
+      if (cell.elevation === -1 && !cell.isStair) {
+        tintColor.setHex(0x64748b);
+      } else {
+        tintColor.setHex(biomeTints[biome] ?? 0xffffff);
+      }
       inst.setColorAt(idx, tintColor);
     });
     inst.instanceMatrix.needsUpdate = true;
@@ -932,7 +939,7 @@ export class GridManager {
     const maxCells = this.width * this.height;
 
     const platGeo = new THREE.BoxGeometry(this.tileSize * 0.99, ELEVATION_HEIGHT, this.tileSize * 0.99);
-    const platMat = new THREE.MeshStandardMaterial({ color: 0x2d3342, roughness: 0.8, metalness: 0.18 });
+    const platMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, metalness: 0.16 });
     const platInst = new THREE.InstancedMesh(platGeo, platMat, maxCells);
     platInst.castShadow = true;
     platInst.receiveShadow = true;
@@ -943,7 +950,7 @@ export class GridManager {
     this.geometryGroup.add(platInst);
 
     const bridgeGeo = new THREE.BoxGeometry(this.tileSize * 0.98, 0.28, this.tileSize * 0.98);
-    const bridgeMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.65, metalness: 0.28 });
+    const bridgeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65, metalness: 0.28 });
     const bridgeInst = new THREE.InstancedMesh(bridgeGeo, bridgeMat, maxCells);
     bridgeInst.castShadow = true;
     bridgeInst.receiveShadow = true;
@@ -985,6 +992,7 @@ export class GridManager {
     if (!this.platformInstanced) return;
     let count = 0;
     let bCount = 0;
+    const tierColor = new THREE.Color();
     for (let x = 0; x < this.width; x++) {
       for (let y = 0; y < this.height; y++) {
         const cell = this.cells[x][y];
@@ -997,6 +1005,8 @@ export class GridManager {
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(1, 1, 1);
           _dummy.updateMatrix();
+          tierColor.setHex(cell.isFragileBridge ? 0x927858 : 0x64748b);
+          this.bridgeInstanced.setColorAt(bCount, tierColor);
           this.bridgeInstanced.setMatrixAt(bCount++, _dummy.matrix);
         } else if (cell.elevation > 0 && !cell.isStair) {
           const tiers = cell.elevation + 1; // Full-depth plinth down to y = -1
@@ -1008,6 +1018,8 @@ export class GridManager {
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(1, tiers, 1);
           _dummy.updateMatrix();
+          tierColor.setHex(cell.elevation >= 3 ? 0x94a3b8 : cell.elevation === 2 ? 0x64748b : 0x475569);
+          this.platformInstanced.setColorAt(count, tierColor);
           this.platformInstanced.setMatrixAt(count++, _dummy.matrix);
         } else if (cell.elevation === 0 && !cell.isVoid && !cell.isStair) {
           // Retaining wall plinth when bordering a sunken (-1) trench
@@ -1025,6 +1037,8 @@ export class GridManager {
             _dummy.rotation.set(0, 0, 0);
             _dummy.scale.set(1, 1, 1);
             _dummy.updateMatrix();
+            tierColor.setHex(0x334155);
+            this.platformInstanced.setColorAt(count, tierColor);
             this.platformInstanced.setMatrixAt(count++, _dummy.matrix);
           }
         }
@@ -1032,10 +1046,12 @@ export class GridManager {
     }
     this.platformInstanced.count = count;
     this.platformInstanced.instanceMatrix.needsUpdate = true;
+    if (this.platformInstanced.instanceColor) this.platformInstanced.instanceColor.needsUpdate = true;
     this.platformInstanced.computeBoundingSphere();
     if (this.bridgeInstanced) {
       this.bridgeInstanced.count = bCount;
       this.bridgeInstanced.instanceMatrix.needsUpdate = true;
+      if (this.bridgeInstanced.instanceColor) this.bridgeInstanced.instanceColor.needsUpdate = true;
       this.bridgeInstanced.computeBoundingSphere();
     }
   }

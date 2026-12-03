@@ -83,7 +83,7 @@ export class EnemyAI {
   // 2. Aether-Fusilier: Takes cover, locks down high-threat targets with Suppressive Beam or Arcane Mark
   _thinkFusilier(unit, players, grid) {
     const visible = players.filter(
-      (p) => this._manhattan(unit.gridPos, p.gridPos) <= unit.data.attackRange && grid.hasLineOfSight(unit.gridPos, p.gridPos)
+      (p) => this._manhattan(unit.gridPos, p.gridPos) <= this._getEffectiveRange(unit, p.gridPos, grid) && grid.hasLineOfSight(unit.gridPos, p.gridPos)
     );
 
     // 1. Escape Danger (Telegraphed Rift) or Take Cover if flanked
@@ -219,7 +219,7 @@ export class EnemyAI {
 
     // 3. Void Pulse (Basic Attack, 1 AP)
     const inRange = players.filter(
-      (p) => this._manhattan(unit.gridPos, p.gridPos) <= unit.data.attackRange && grid.hasLineOfSight(unit.gridPos, p.gridPos)
+      (p) => this._manhattan(unit.gridPos, p.gridPos) <= this._getEffectiveRange(unit, p.gridPos, grid) && grid.hasLineOfSight(unit.gridPos, p.gridPos)
     );
     if (inRange.length > 0) {
       const target = [...inRange].sort(
@@ -237,6 +237,14 @@ export class EnemyAI {
     return { type: 'wait' };
   }
 
+  _getEffectiveRange(unit, targetCell, grid) {
+    const base = unit.data.attackRange;
+    const dy = grid.getElevation(unit.gridPos.x, unit.gridPos.y) - grid.getElevation(targetCell.x, targetCell.y);
+    if (dy > 0) return base + Math.min(2, dy);
+    if (dy <= -2) return Math.max(2, base - 1);
+    return base;
+  }
+
   // --- Shared Positioning & Target Scoring ---
   _scoreTarget(attacker, target, grid, isMelee) {
     let score = (target.maxHp - target.hp) * 2;
@@ -244,6 +252,10 @@ export class EnemyAI {
     if (isLethal) score += 50;
     if (target.hasStatus(StatusType.MARKED)) score += 20;
     if (grid.isFlanked(attacker.gridPos, target.gridPos)) score += 15;
+    const aElev = grid.getElevation(attacker.gridPos.x, attacker.gridPos.y);
+    const tElev = grid.getElevation(target.gridPos.x, target.gridPos.y);
+    if (aElev > tElev) score += 10;
+    if (tElev === -1) score += 8;
     if (isMelee && target.hasStatus(StatusType.AEGIS_STANCE) && !isLethal) score -= 30;
     return score;
   }
@@ -252,6 +264,7 @@ export class EnemyAI {
     const candidates = grid.getReachableCells(unit.gridPos, unit.getEffectiveMoveRange());
     let bestTile = null;
     let bestScore = -Infinity;
+    const isRanged = minDist >= 3;
 
     for (const c of candidates) {
       let score = 0;
@@ -260,6 +273,17 @@ export class EnemyAI {
       const nearestDist = Math.min(...players.map((p) => this._manhattan(c, p.gridPos)));
       if (nearestDist >= minDist && nearestDist <= maxDist) score += 20;
       else score -= Math.abs(nearestDist - maxDist) * 3;
+
+      // Vertical High Ground & Sunken / Fragile Bridge Awareness
+      const elev = grid.getElevation(c.x, c.y);
+      if (isRanged) {
+        if (elev > 0) score += elev * 14;
+        else if (elev < 0) score -= 15;
+      } else if (elev < 0) {
+        score -= 8;
+      }
+      const cell = grid.getCell(c.x, c.y);
+      if (cell?.isBridge && cell?.isFragileBridge && cell?.bridgeIntact) score -= 12;
 
       // Rift Avoidance (P_rift)
       if (grid.isInRift(c.x, c.y)) score -= 100;
@@ -280,7 +304,10 @@ export class EnemyAI {
         if (cov === CoverType.FULL) score += 15;
         else if (cov === CoverType.HALF) score += 8;
 
-        if (grid.hasLineOfSight(c, p.gridPos) && this._manhattan(c, p.gridPos) <= unit.data.attackRange) {
+        const effRange = elev > grid.getElevation(p.gridPos.x, p.gridPos.y)
+          ? unit.data.attackRange + Math.min(2, elev - grid.getElevation(p.gridPos.x, p.gridPos.y))
+          : unit.data.attackRange;
+        if (grid.hasLineOfSight(c, p.gridPos) && this._manhattan(c, p.gridPos) <= effRange) {
           score += 10;
         }
         if (grid.isFlanked(c, p.gridPos)) {

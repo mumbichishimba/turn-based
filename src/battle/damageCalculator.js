@@ -121,7 +121,7 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   const multiplier = skill?.damageMult ?? skill?.damageMultiplier ?? 1.0;
   const splashScale = context.isSecondarySplash ? COMBAT_CONSTANTS.AOE_SPLASH_FALLOFF : 1.0;
   const rawUnitBase = skill?.baseDamageOverride ?? attacker.data.baseDamage;
-  const baseRaw = Math.max(1, Math.round(rawUnitBase * multiplier * splashScale));
+  const baseRaw = Math.max(1, Math.round(rawUnitBase * multiplier * splashScale) + (skill?.flatBonusDamage ?? 0));
   const variance = baseRaw >= 3 ? COMBAT_CONSTANTS.DAMAGE_VARIANCE : 0;
 
   const isShocked = defender.hasStatus(StatusType.SHOCKED);
