@@ -414,6 +414,19 @@ function handleTileHover(cell, pointerPos) {
   hud.clearGhostTargetBadges();
   if (!cell || stagedAction) return;
 
+  if (gameMode === 'FREE_ROAM') {
+    // Free-roam: preview the click-to-move route from the leader to the hovered tile
+    const leader = freeRoam.leader;
+    if (!leader || !sceneCtrl.grid.isCellExplored(cell.x, cell.y)) return;
+    const startCell = {
+      ...sceneCtrl.grid.worldToGrid(leader.mesh.position),
+      surfaceId: leader.surfaceId || 'surface_0'
+    };
+    const path = sceneCtrl.grid.getMovePath(startCell, cell);
+    if (path.length > 1) sceneCtrl.showHoverMoveAndTarget(path, cell);
+    return;
+  }
+
   const unit = combatManager.activeUnit;
   if (!unit || unit.data.faction !== Faction.RADIANT || combatManager.state !== CombatState.PLAYER_INPUT) return;
 
