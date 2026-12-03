@@ -276,7 +276,7 @@ export class CombatManager {
         color: 0xef4444, transparent: true, opacity: 0.55, side: THREE.DoubleSide
       });
       const sealGeo = new THREE.BoxGeometry(this.grid.tileSize * 0.92, 2.4, this.grid.tileSize * 0.35);
-      for (const sc of floor.sealCells) {
+      for (const sc of floor.sealCells || []) {
         this.grid.cells[sc.x][sc.y].cover = CoverType.WALL;
         const sm = new THREE.Mesh(sealGeo, sealMat);
         sm.position.copy(this.grid.gridToWorld(sc.x, sc.y, 1.2));
@@ -357,7 +357,8 @@ export class CombatManager {
       const spawnOffsets = [{ x: 0, y: 0 }, { x: -1, y: 0 }, { x: 1, y: 0 }, { x: 0, y: 1 }];
       playerRoster.forEach((key, idx) => {
         const off = spawnOffsets[idx];
-        const sp = { x: floor.playerSpawn.x + off.x, y: floor.playerSpawn.y + off.y };
+        const cand = { x: floor.playerSpawn.x + off.x, y: floor.playerSpawn.y + off.y };
+        const sp = !this.grid.inBounds(cand.x, cand.y) || this.grid.isSolid(cand.x, cand.y) ? floor.playerSpawn : cand;
         const u = new UnitController(`p_${idx}`, UNIT_BLUEPRINTS[key], sp, this.grid, this.scene);
         if (this.missionOptions.acceleratedAT) {
           u.spd = Math.round(u.spd * 1.2);
@@ -1658,7 +1659,7 @@ export class CombatManager {
     if (keys === 1) {
       sealMat.color.setHex(0xf59e0b);
       sealMat.opacity = 0.28;
-      for (const sc of this.dungeonFloor.sealCells) {
+      for (const sc of this.dungeonFloor.sealCells || []) {
         this.grid.cells[sc.x][sc.y].cover = CoverType.NONE;
       }
       this.grid._rebuildCoverInstances();
@@ -1666,7 +1667,7 @@ export class CombatManager {
     } else if (keys >= 2) {
       sealMat.color.setHex(0x38bdf8);
       sealMat.opacity = 0.18;
-      for (const sc of this.dungeonFloor.sealCells) {
+      for (const sc of this.dungeonFloor.sealCells || []) {
         this.grid.cells[sc.x][sc.y].cover = CoverType.NONE;
       }
       this.grid._rebuildCoverInstances();

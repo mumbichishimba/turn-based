@@ -82,4 +82,22 @@ describe('Snap Dungeon v2 Room Catalog, Builder, 3D Renderer & Tactical Adapter'
 
     snapRender.dispose();
   });
+
+  it('runs CombatManager.setupRoamArena end-to-end with Snap Dungeon v2 without runtime errors', async () => {
+    const { CombatManager } = await import('../src/battle/combatManager.js');
+    const scene = new THREE.Scene();
+    const grid = new GridManager(scene, 2);
+    const vfx = { reset: () => {}, spawnImpact: () => {}, spawnBolt: () => {} };
+    const cm = new CombatManager(grid, null, scene, () => {}, vfx);
+    const res = cm.setupRoamArena('dungeon_floor', {
+      dungeonGenerator: 'snap_v2',
+      dungeonSize: '3x3',
+      seed: 'e2e-snap-01'
+    }, 1);
+
+    assert.equal(res.playerUnits.length, 4, 'Should spawn all 4 Radiant squad units');
+    assert.ok(res.pods.length >= 2, 'Should spawn enemy pods');
+    assert.ok(Array.isArray(res.floor.sealCells), 'floor.sealCells should be an array');
+    assert.equal(res.floor.generator, 'snap_v2');
+  });
 });

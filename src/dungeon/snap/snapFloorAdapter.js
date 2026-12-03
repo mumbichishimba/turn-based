@@ -476,6 +476,7 @@ export function generateSnapCombatFloor(rng = Math.random, targetRooms = 7, them
     rooms,
     edges,
     pods,
+    sealCells: [],
     playerSpawn,
     exitCell,
     theme,
