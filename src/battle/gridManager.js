@@ -276,6 +276,87 @@ export class GridManager {
     return a.elevation === b.elevation;
   }
 
+  canMoveWorldPos(fromPos, toPos, unit = null, radius = this.tileSize * 0.24) {
+    const fromCell = this.worldToGrid(fromPos);
+    const toCell = this.worldToGrid(toPos);
+    const curSurf = unit?.surfaceId || 'surface_0';
+    const targetCell = this.getCell(toCell.x, toCell.y, curSurf);
+
+    let switchedSurface = false;
+    if (fromCell.x !== toCell.x || fromCell.y !== toCell.y) {
+      if (targetCell && !targetCell.isVoid && targetCell.cover === CoverType.NONE) {
+        if (curSurf === 'surface_0' && !this.canStep(fromCell.x, fromCell.y, toCell.x, toCell.y)) {
+          return false;
+        }
+      } else {
+        const conns = this.surfaceRegistry.getConnectorsFrom(fromCell.x, fromCell.y, curSurf);
+        let foundConn = false;
+        for (const c of conns) {
+          if (c.toCell.x === toCell.x && c.toCell.y === toCell.y && !this.isSolid(toCell.x, toCell.y, c.toSurfaceId)) {
+            if (unit) unit.surfaceId = c.toSurfaceId;
+            foundConn = true;
+            switchedSurface = true;
+            break;
+          }
+        }
+        if (!foundConn) return false;
+      }
+    } else if (!targetCell || targetCell.isVoid || targetCell.cover !== CoverType.NONE) {
+      return false;
+    }
+
+    if (switchedSurface || radius <= 0) return true;
+
+    const ts = this.tileSize;
+    const r2 = radius * radius;
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oz = -1; oz <= 1; oz++) {
+        if (ox === 0 && oz === 0) continue;
+        const nx = toCell.x + ox;
+        const ny = toCell.y + oz;
+        const nc = this.getCell(nx, ny, curSurf);
+        const blocked =
+          !nc ||
+          nc.isVoid ||
+          nc.cover !== CoverType.NONE ||
+          (curSurf === 'surface_0' && !this.canStep(toCell.x, toCell.y, nx, ny));
+        if (!blocked) continue;
+
+        const minX = nx * ts;
+        const maxX = minX + ts;
+        const minZ = ny * ts;
+        const maxZ = minZ + ts;
+        const cx = Math.max(minX, Math.min(toPos.x, maxX));
+        const cz = Math.max(minZ, Math.min(toPos.z, maxZ));
+        const dx = toPos.x - cx;
+        const dz = toPos.z - cz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < r2) {
+          const fdx = fromPos.x - cx;
+          const fdz = fromPos.z - cz;
+          if (d2 < fdx * fdx + fdz * fdz) return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  moveWorldWithCollision(pos, dx, dz, unit = null, radius = this.tileSize * 0.24) {
+    let movedX = false;
+    let movedZ = false;
+    const tryPos = new THREE.Vector3(pos.x + dx, pos.y, pos.z);
+    if (Math.abs(dx) > 1e-6 && this.canMoveWorldPos(pos, tryPos, unit, radius)) {
+      pos.x = tryPos.x;
+      movedX = true;
+    }
+    tryPos.set(pos.x, pos.y, pos.z + dz);
+    if (Math.abs(dz) > 1e-6 && this.canMoveWorldPos(pos, tryPos, unit, radius)) {
+      pos.z = tryPos.z;
+      movedZ = true;
+    }
+    return movedX || movedZ;
+  }
+
   // --- A* Pathfinding (Surface-Aware + Multi-Level Vertical Connectors) ---
   getMovePath(start, goal, maxSteps = Infinity) {
     const startSurf = start.surfaceId || 'surface_0';

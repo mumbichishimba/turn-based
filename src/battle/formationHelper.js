@@ -112,22 +112,50 @@ export function updateFormationFollowers(
       _claimedSlots.add(cellKey);
     }
 
-    // Match target ground height (unit meshes sit at +0.9 yOffset)
-    grid.worldToGrid(_desired, _targetCell);
-    _desired.y = grid.gridToWorld(_targetCell.x, _targetCell.y, 0.9, targetSurf).y;
-
-    // 4. Smoothly steer follower toward target (deadzone avoids micro-jitter)
-    _delta.subVectors(_desired, unit.mesh.position);
+    // 4. Smoothly steer follower toward target with collision detection
+    _delta.set(_desired.x - unit.mesh.position.x, 0, _desired.z - unit.mesh.position.z);
     const dist = _delta.length();
     if (dist > 0.08) {
       const step = Math.min(dist, unit.speed * dt);
-      unit.mesh.position.addScaledVector(_delta, step / dist);
+      const stepX = (_delta.x / dist) * step;
+      const stepZ = (_delta.z / dist) * step;
+      const moved = grid.moveWorldWithCollision(
+        unit.mesh.position,
+        stepX,
+        stepZ,
+        unit.unitRef ?? null,
+        tileSize * 0.2
+      );
+
+      if (!moved && slotValid) {
+        const bPos = unit.breadcrumb?.pos ?? unit.breadcrumbPos;
+        if (bPos) {
+          _delta.set(bPos.x - unit.mesh.position.x, 0, bPos.z - unit.mesh.position.z);
+          const bDist = _delta.length();
+          if (bDist > 0.08) {
+            const bStep = Math.min(bDist, unit.speed * dt);
+            grid.moveWorldWithCollision(
+              unit.mesh.position,
+              (_delta.x / bDist) * bStep,
+              (_delta.z / bDist) * bStep,
+              unit.unitRef ?? null,
+              tileSize * 0.2
+            );
+          }
+        }
+      }
 
       // Face movement direction on XZ
       if (_delta.x * _delta.x + _delta.z * _delta.z > 0.0004) {
         unit.mesh.rotation.y = Math.atan2(_delta.x, _delta.z);
       }
     }
+
+    // Match actual current ground height (unit meshes sit at +0.9 yOffset)
+    const curSurf = unit.unitRef?.surfaceId || targetSurf;
+    grid.worldToGrid(unit.mesh.position, _targetCell);
+    const targetY = grid.getElevationY(_targetCell.x, _targetCell.y, curSurf) + 0.9;
+    unit.mesh.position.y += (targetY - unit.mesh.position.y) * 0.25;
   }
 }
 

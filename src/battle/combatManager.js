@@ -308,7 +308,8 @@ export class CombatManager {
         const wp0 = podSpec.waypoints[0];
         groupKeys.forEach((key, kIdx) => {
           const spawn = { x: wp0.x + (kIdx === 1 ? 1 : 0), y: wp0.y + (kIdx === 2 ? 1 : 0) };
-          const safeSpawn = this.grid.isSolid(spawn.x, spawn.y) ? wp0 : spawn;
+          const safeSpawn =
+            this.grid.isSolid(spawn.x, spawn.y) || !this.grid.canStep(wp0.x, wp0.y, spawn.x, spawn.y) ? wp0 : spawn;
           const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], safeSpawn, this.grid, this.scene);
           if (this.missionOptions.fortifiedEnemies) u.addShield(2);
           if (podSpec.role === 'ANTECHAMBER') {

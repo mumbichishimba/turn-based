@@ -6,7 +6,6 @@ const _up = new THREE.Vector3(0, 1, 0);
 const _right = new THREE.Vector3();
 const _moveDir = new THREE.Vector3();
 const _step = new THREE.Vector3();
-const _tryPos = new THREE.Vector3();
 const _wpDelta = new THREE.Vector3();
 
 export class FreeRoamController {
@@ -281,11 +280,7 @@ export class FreeRoamController {
     _step.copy(dir).multiplyScalar(this.moveSpeed * speedMult * dt);
     const pos = this.leader.mesh.position;
 
-    _tryPos.set(pos.x + _step.x, pos.y, pos.z);
-    if (this._isWalkableWorldPos(pos, _tryPos)) pos.x = _tryPos.x;
-
-    _tryPos.set(pos.x, pos.y, pos.z + _step.z);
-    if (this._isWalkableWorldPos(pos, _tryPos)) pos.z = _tryPos.z;
+    this.grid.moveWorldWithCollision(pos, _step.x, _step.z, this.leader);
 
     this._syncElevationHeight(this.leader);
     this._recordBreadcrumb(pos);
@@ -319,34 +314,6 @@ export class FreeRoamController {
     this._recordBreadcrumb(pos);
   }
 
-  _isWalkableWorldPos(fromPos, toPos) {
-    const fromCell = this.grid.worldToGrid(fromPos);
-    const toCell = this.grid.worldToGrid(toPos);
-    if (fromCell.x === toCell.x && fromCell.y === toCell.y) return true;
-
-    const curSurf = this.leader.surfaceId || 'surface_0';
-    const targetCell = this.grid.getCell(toCell.x, toCell.y, curSurf);
-    if (targetCell && !targetCell.isVoid && targetCell.cover === 0) {
-      if (curSurf === 'surface_0') {
-        const fromElev = this.grid.getElevation(fromCell.x, fromCell.y);
-        const toElev = this.grid.getElevation(toCell.x, toCell.y);
-        if (fromElev !== toElev) {
-          return this.grid.canStep(fromCell.x, fromCell.y, toCell.x, toCell.y);
-        }
-      }
-      return true;
-    }
-
-    const conns = this.grid.surfaceRegistry.getConnectorsFrom(fromCell.x, fromCell.y, curSurf);
-    for (const c of conns) {
-      if (c.toCell.x === toCell.x && c.toCell.y === toCell.y && !this.grid.isSolid(toCell.x, toCell.y, c.toSurfaceId)) {
-        this.leader.surfaceId = c.toSurfaceId;
-        return true;
-      }
-    }
-    return false;
-  }
-
   _syncElevationHeight(unit) {
     const c = this.grid.worldToGrid(unit.mesh.position);
     const surfId = unit.surfaceId || 'surface_0';
@@ -372,6 +339,7 @@ export class FreeRoamController {
       if (i === this.leaderIndex || this.units[i].isDead()) continue;
       const crumbIdx = Math.min(this.breadcrumbs.length - 1, slot * 4);
       followers.push({
+        unitRef: this.units[i],
         mesh: this.units[i].mesh,
         breadcrumb: this.breadcrumbs[crumbIdx] ?? null,
         speed: this.moveSpeed * speedMult * 1.05

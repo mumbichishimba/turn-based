@@ -178,7 +178,7 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
       }
     }
 
-    const waypoints = buildSafePatrolWaypoints(tiles, slot);
+    const waypoints = buildSafePatrolWaypoints(tiles, slot, rng);
     pods.push({
       roomId: slot.id,
       role: slot.role,
@@ -716,22 +716,60 @@ function stampFortifiedSanctum(tiles, slot) {
   setCoverSafe(tiles, slot, cx + 2, cy + 2, CoverType.FULL);
 }
 
-function buildSafePatrolWaypoints(tiles, slot) {
+function buildSafePatrolWaypoints(tiles, slot, rng = Math.random) {
   const { x, y, w, h } = slot.rect;
-  const raw = [
-    { x: x + 2, y: y + 2 },
-    { x: x + w - 3, y: y + 2 },
-    { x: x + w - 3, y: y + h - 3 },
-    { x: x + 2, y: y + h - 3 }
-  ];
-
   const baseElev = slot.elevation;
-  const safe = raw.filter((p) => {
-    const cell = tiles[p.y][p.x];
-    return !cell.isVoid && cell.cover === CoverType.NONE && cell.elevation === baseElev;
-  });
+  const padX = w >= 6 ? 2 : 1;
+  const padY = h >= 6 ? 2 : 1;
 
-  return safe.length >= 2 ? safe : [slot.center];
+  const candidates = [];
+  for (let ty = y + padY; ty <= y + h - 1 - padY; ty++) {
+    for (let tx = x + padX; tx <= x + w - 1 - padX; tx++) {
+      const cell = tiles[ty]?.[tx];
+      if (cell && !cell.isVoid && cell.cover === CoverType.NONE && cell.elevation === baseElev) {
+        candidates.push({ x: tx, y: ty });
+      }
+    }
+  }
+
+  if (candidates.length < 2) {
+    return [slot.center];
+  }
+
+  // Fisher-Yates shuffle with seeded rng
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+  }
+
+  const targetCount = Math.min(candidates.length, 3 + Math.floor(rng() * 2)); // 3 or 4 waypoints
+  const picked = [candidates[0]];
+  const minDistSq = 9; // at least 3 tiles apart
+
+  for (let i = 1; i < candidates.length && picked.length < targetCount; i++) {
+    const c = candidates[i];
+    if (picked.every((p) => (p.x - c.x) ** 2 + (p.y - c.y) ** 2 >= minDistSq)) {
+      picked.push(c);
+    }
+  }
+
+  // Fallback to closer spacing if room is very dense with cover/void
+  for (let i = 1; i < candidates.length && picked.length < Math.min(2, targetCount); i++) {
+    const c = candidates[i];
+    if (!picked.some((p) => p.x === c.x && p.y === c.y)) {
+      picked.push(c);
+    }
+  }
+
+  if (picked.length >= 3 && rng() < 0.7) {
+    // Sort around centroid for a clean loop, randomly CW or CCW
+    const cx = picked.reduce((s, p) => s + p.x, 0) / picked.length;
+    const cy = picked.reduce((s, p) => s + p.y, 0) / picked.length;
+    picked.sort((a, b) => Math.atan2(a.y - cy, a.x - cx) - Math.atan2(b.y - cy, b.x - cx));
+    if (rng() < 0.5) picked.reverse();
+  }
+
+  return picked.length >= 2 ? picked : [slot.center];
 }
 
 export const ROOM_ARCHETYPES = Object.freeze([
@@ -807,7 +845,7 @@ export function generateSingleRoomPreview(archetypeId, rng = Math.random) {
   else if (meta.id === 'fortified_sanctum') stampFortifiedSanctum(tiles, slot);
   else stampCombatArchetype(tiles, slot, meta.id, rng);
 
-  const waypoints = buildSafePatrolWaypoints(tiles, slot);
+  const waypoints = buildSafePatrolWaypoints(tiles, slot, rng);
 
   return {
     width: SIZE,

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CARDINAL_DIRS, CoverType, ELEVATION_HEIGHT } from '../battle/gridManager.js';
+import { CARDINAL_DIRS, CoverType } from '../battle/gridManager.js';
 import { updateSmoothHeading, updateFormationFollowers, getPodFormation } from '../battle/formationHelper.js';
 
 const CONE_SLICES = 24;
@@ -33,7 +33,6 @@ export function canEnemySeePlayer(enemy, player, grid, patrolFacing) {
 
   const dx = pCell.x - eCell.x;
   const dy = pCell.y - eCell.y;
-  const distTiles = Math.hypot(dx, dy);
 
   let maxRange = 7;
   let halfAngleRad = THREE.MathUtils.degToRad(35);
@@ -97,7 +96,7 @@ export class PatrolManager {
           ? new THREE.Vector3(waypoints[1].x - waypoints[0].x, 0, waypoints[1].y - waypoints[0].y).normalize()
           : new THREE.Vector3(0, 0, 1);
 
-      return {
+      const podObj = {
         id: pod.id,
         roomId: pod.roomId ?? -1,
         units: pod.enemies,
@@ -106,8 +105,12 @@ export class PatrolManager {
         state: 'PATROL', // 'PATROL' | 'SUSPICIOUS' | 'ALERT'
         alertMeter: 0,
         waypoints,
-        wpIndex: 0,
-        pauseTimer: 0.6,
+        wpIndex: waypoints.length >= 2 ? 1 : 0,
+        wpDir: Math.random() < 0.5 ? 1 : -1,
+        path: [],
+        chasePath: [],
+        chasePathTimer: 0,
+        pauseTimer: 0.2 + Math.random() * 1.4,
         patrolFacing: initDir.clone(),
         smoothForward: initDir.clone(),
         breadcrumbs: [lead.mesh.position.clone()],
@@ -118,14 +121,11 @@ export class PatrolManager {
           const toPt = new THREE.Vector3(pt.x - lead.mesh.position.x, 0, pt.z - lead.mesh.position.z);
           if (toPt.lengthSq() < 0.01) return true;
           toPt.normalize();
-          return toPt.dot(this._getPodFacing(pod.id)) > 0.2;
+          return toPt.dot(podObj.patrolFacing) > 0.2;
         }
       };
+      return podObj;
     });
-  }
-
-  _getPodFacing(podId) {
-    return this.pods.find((p) => p.id === podId)?.patrolFacing ?? new THREE.Vector3(0, 0, 1);
   }
 
   clearVisuals() {
@@ -208,6 +208,7 @@ export class PatrolManager {
         if (u === lead || u.isDead()) continue;
         const crumbIdx = Math.min(pod.breadcrumbs.length - 1, pSlot * 4);
         podFollowers.push({
+          unitRef: u,
           mesh: u.mesh,
           breadcrumbPos: pod.breadcrumbs[crumbIdx] ?? null,
           speed: (pod.state === 'ALERT' ? 3.2 : 1.35) * this.grid.tileSize
@@ -246,6 +247,24 @@ export class PatrolManager {
     }
   }
 
+  _advanceWaypoint(pod) {
+    const n = pod.waypoints.length;
+    if (n < 2) return;
+    if (n >= 3 && Math.random() < 0.2) {
+      pod.wpDir *= -1;
+    }
+    pod.wpIndex = (pod.wpIndex + pod.wpDir + n) % n;
+    pod.path = [];
+    pod.pauseTimer = 0.7 + Math.random() * 1.5;
+  }
+
+  _syncLeadElevation(lead) {
+    const c = this.grid.worldToGrid(lead.mesh.position);
+    const surfId = lead.surfaceId || 'surface_0';
+    const targetY = this.grid.getElevationY(c.x, c.y, surfId) + 0.9;
+    lead.mesh.position.y += (targetY - lead.mesh.position.y) * 0.3;
+  }
+
   _stepPatrol(pod, lead, dt) {
     if (pod.waypoints.length < 2) return;
     if (pod.pauseTimer > 0) {
@@ -253,53 +272,142 @@ export class PatrolManager {
       return;
     }
 
+    const leadCell = this.grid.worldToGrid(lead.mesh.position);
+    const leadSurf = lead.surfaceId || 'surface_0';
     const wp = pod.waypoints[pod.wpIndex];
-    const targetWorld = this.grid.gridToWorld(wp.x, wp.y, 0.9, wp.surfaceId || lead.surfaceId);
-    const delta = new THREE.Vector3(targetWorld.x - lead.mesh.position.x, 0, targetWorld.z - lead.mesh.position.z);
-    const dist = delta.length();
-    const speed = 1.2 * this.grid.tileSize;
 
-    if (dist <= speed * dt) {
-      lead.mesh.position.copy(targetWorld);
-      pod.wpIndex = (pod.wpIndex + 1) % pod.waypoints.length;
-      pod.pauseTimer = 1.5;
-    } else {
-      delta.normalize();
-      pod.patrolFacing.copy(delta);
-      lead.mesh.position.x += delta.x * speed * dt;
-      lead.mesh.position.z += delta.z * speed * dt;
-      lead.mesh.position.y = targetWorld.y;
+    if (!pod.path || pod.path.length === 0) {
+      if (leadCell.x === wp.x && leadCell.y === wp.y) {
+        this._advanceWaypoint(pod);
+        return;
+      }
+      const computed = this.grid.getMovePath(
+        { x: leadCell.x, y: leadCell.y, surfaceId: leadSurf },
+        { x: wp.x, y: wp.y, surfaceId: wp.surfaceId || leadSurf }
+      );
+      if (computed.length <= 1) {
+        this._advanceWaypoint(pod);
+        return;
+      }
+      pod.path = computed.slice(1);
     }
+
+    const nextNode = pod.path[0];
+    const targetWorld = this.grid.gridToWorld(nextNode.x, nextNode.y, 0.9, nextNode.surfaceId || leadSurf);
+    const dx = targetWorld.x - lead.mesh.position.x;
+    const dz = targetWorld.z - lead.mesh.position.z;
+    const dist = Math.hypot(dx, dz);
+    const speed = 1.2 * this.grid.tileSize;
+    const step = speed * dt;
+
+    if (dist <= step) {
+      if (this.grid.canMoveWorldPos(lead.mesh.position, targetWorld, lead, 0)) {
+        lead.mesh.position.x = targetWorld.x;
+        lead.mesh.position.z = targetWorld.z;
+        if (nextNode.surfaceId) lead.surfaceId = nextNode.surfaceId;
+      }
+      pod.path.shift();
+      if (pod.path.length === 0) {
+        this._advanceWaypoint(pod);
+      }
+    } else {
+      const dirX = dx / dist;
+      const dirZ = dz / dist;
+      pod.patrolFacing.set(dirX, 0, dirZ);
+      const moved = this.grid.moveWorldWithCollision(
+        lead.mesh.position,
+        dirX * step,
+        dirZ * step,
+        lead,
+        this.grid.tileSize * 0.22
+      );
+      if (!moved) {
+        pod.path = [];
+      }
+    }
+    this._syncLeadElevation(lead);
   }
 
   _stepChase(pod, lead, dt) {
     const target = pod.lastSeenPos;
-    const delta = new THREE.Vector3(target.x - lead.mesh.position.x, 0, target.z - lead.mesh.position.z);
-    const dist = delta.length();
+    const dx = target.x - lead.mesh.position.x;
+    const dz = target.z - lead.mesh.position.z;
+    const dist = Math.hypot(dx, dz);
     const speed = 3.2 * this.grid.tileSize;
     if (dist < 0.25) return;
 
-    delta.normalize();
-    pod.patrolFacing.copy(delta);
-    const nextPos = new THREE.Vector3(
-      lead.mesh.position.x + delta.x * speed * dt,
-      lead.mesh.position.y,
-      lead.mesh.position.z + delta.z * speed * dt
-    );
-    const c = this.grid.worldToGrid(nextPos);
-    if (this.grid.inBounds(c.x, c.y) && !this.grid.cells[c.x][c.y].isVoid && this.grid.cells[c.x][c.y].cover === 0) {
-      lead.mesh.position.x = nextPos.x;
-      lead.mesh.position.z = nextPos.z;
-      lead.mesh.position.y = this.grid.getElevationY(c.x, c.y) + 0.9;
+    const step = speed * dt;
+    const dirX = dx / dist;
+    const dirZ = dz / dist;
+    pod.patrolFacing.set(dirX, 0, dirZ);
+
+    const leadCell = this.grid.worldToGrid(lead.mesh.position);
+    const targetCell = this.grid.worldToGrid(target);
+    const leadSurf = lead.surfaceId || 'surface_0';
+
+    let moved = false;
+    if (!pod.chasePath || pod.chasePath.length === 0) {
+      moved = this.grid.moveWorldWithCollision(
+        lead.mesh.position,
+        dirX * step,
+        dirZ * step,
+        lead,
+        this.grid.tileSize * 0.22
+      );
     }
+
+    if (!moved) {
+      pod.chasePathTimer -= dt;
+      if (!pod.chasePath || pod.chasePath.length === 0 || pod.chasePathTimer <= 0) {
+        pod.chasePathTimer = 0.35;
+        const computed = this.grid.getMovePath(
+          { x: leadCell.x, y: leadCell.y, surfaceId: leadSurf },
+          { x: targetCell.x, y: targetCell.y, surfaceId: leadSurf }
+        );
+        pod.chasePath = computed.length > 1 ? computed.slice(1) : [];
+      }
+
+      if (pod.chasePath.length > 0) {
+        const nextNode = pod.chasePath[0];
+        const nodeWorld = this.grid.gridToWorld(nextNode.x, nextNode.y, 0.9, nextNode.surfaceId || leadSurf);
+        const ndx = nodeWorld.x - lead.mesh.position.x;
+        const ndz = nodeWorld.z - lead.mesh.position.z;
+        const ndist = Math.hypot(ndx, ndz);
+        if (ndist <= step) {
+          if (this.grid.canMoveWorldPos(lead.mesh.position, nodeWorld, lead, 0)) {
+            lead.mesh.position.x = nodeWorld.x;
+            lead.mesh.position.z = nodeWorld.z;
+            if (nextNode.surfaceId) lead.surfaceId = nextNode.surfaceId;
+          }
+          pod.chasePath.shift();
+        } else {
+          const ndirX = ndx / ndist;
+          const ndirZ = ndz / ndist;
+          pod.patrolFacing.set(ndirX, 0, ndirZ);
+          this.grid.moveWorldWithCollision(
+            lead.mesh.position,
+            ndirX * step,
+            ndirZ * step,
+            lead,
+            this.grid.tileSize * 0.22
+          );
+        }
+      }
+    } else {
+      pod.chasePath = [];
+    }
+
+    this._syncLeadElevation(lead);
   }
 
   _buildPatrolWaypoints(origin) {
     const elev = this.grid.getElevation(origin.x, origin.y);
     const pts = [{ ...origin }];
-    for (const d of CARDINAL_DIRS) {
-      const nx = origin.x + d.x * 2;
-      const ny = origin.y + d.y * 2;
+    const dirs = [...CARDINAL_DIRS].sort(() => Math.random() - 0.5);
+    for (const d of dirs) {
+      const dist = 2 + Math.floor(Math.random() * 2);
+      const nx = origin.x + d.x * dist;
+      const ny = origin.y + d.y * dist;
       if (
         this.grid.inBounds(nx, ny) &&
         !this.grid.cells[nx][ny].isVoid &&
@@ -307,7 +415,7 @@ export class PatrolManager {
         this.grid.getElevation(nx, ny) === elev
       ) {
         pts.push({ x: nx, y: ny });
-        if (pts.length >= 3) break;
+        if (pts.length >= 4) break;
       }
     }
     return pts;
