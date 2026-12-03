@@ -677,6 +677,25 @@ export class GridManager {
       }
     }
 
+    // Entering a room reveals its whole footprint as EXPLORED (stage 1) immediately
+    const enteredRooms = new Set();
+    for (const u of playerUnits) {
+      if (u.isDead() || (u.surfaceId && u.surfaceId !== 'surface_0')) continue;
+      const uCell = u.mesh ? this.worldToGrid(u.mesh.position) : u.gridPos;
+      const rid = this.inBounds(uCell.x, uCell.y) ? this.cells[uCell.x][uCell.y].roomId : -1;
+      if (rid !== undefined && rid >= 0) enteredRooms.add(rid);
+    }
+    if (enteredRooms.size) {
+      for (let x = 0; x < this.width; x++) {
+        for (let y = 0; y < this.height; y++) {
+          const c = this.cells[x][y];
+          if (enteredRooms.has(c.roomId) && c.visibility === VisibilityState.UNSEEN) {
+            c.visibility = VisibilityState.EXPLORED;
+          }
+        }
+      }
+    }
+
     this._updateFogOverlay();
   }
 

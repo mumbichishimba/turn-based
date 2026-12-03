@@ -107,6 +107,17 @@ describe('GridManager Elevation, Bridges, Knockback & World Collision', () => {
     );
   });
 
+  it('reveals the whole room as EXPLORED as soon as a player enters it', () => {
+    const grid = createTestGrid(40, 40);
+    grid.buildThemedFloor();
+    for (let x = 20; x < 36; x++) for (let y = 20; y < 36; y++) grid.cells[x][y].roomId = 3;
+    const player = { isDead: () => false, gridPos: { x: 21, y: 21 }, surfaceId: 'surface_0' };
+    grid.recomputeVisibility([player]);
+    assert.equal(grid.getCellVisibility(35, 35), VisibilityState.EXPLORED, 'far corner of entered room is explored');
+    assert.equal(grid.isCellVisible(35, 35), false);
+    assert.equal(grid.getCellVisibility(2, 2), VisibilityState.UNSEEN, 'other rooms stay unexplored');
+  });
+
   it('maintains 3-stage Fog of War (Unexplored, Explored-not-visible, Visible) with distinct shroud layers', () => {
     const grid = createTestGrid(24, 24);
     grid.buildThemedFloor();
