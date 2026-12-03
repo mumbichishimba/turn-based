@@ -107,12 +107,19 @@ describe('Dungeon Generator, Multi-Portal Edges & Room Archetypes', () => {
     assert.ok(flat.some((t) => t.elevation === -1), 'Citadel Bastion has sunken -1 pit');
     assert.ok(flat.some((t) => t.elevation === 2 && t.isBridge), 'Citadel Bastion has elev 2 bridge');
     assert.ok(flat.some((t) => t.elevation === 3), 'Citadel Bastion has elev 3 watchtowers');
+
+    const labBastion = generateSingleRoomPreview('aether_lab_bastion', () => 0.45);
+    const labTiles = labBastion.tiles.flat().filter((t) => t.roomId === 0);
+    const labElevs = new Set(labTiles.map((t) => t.elevation));
+    assert.ok([-1, 0, 1, 2, 3].every((e) => labElevs.has(e)), 'Aether Lab Bastion spans elevations -1..3');
+    assert.ok(labTiles.some((t) => t.isBridge && t.elevation === 2), 'Aether Lab Bastion has elev 2 stone bridges');
+    assert.ok(labTiles.some((t) => t.isConduit), 'Aether Lab Bastion has Aether conduits');
   });
 
-  it('validates all 45 ROOM_ARCHETYPES previews for full GridManager BFS traversal and geometry', () => {
-    assert.equal(ROOM_ARCHETYPES.length, 45, 'Expected 45 total curated room archetypes');
+  it('validates all 46 ROOM_ARCHETYPES previews for full GridManager BFS traversal and geometry', () => {
+    assert.equal(ROOM_ARCHETYPES.length, 46, 'Expected 46 total curated room archetypes');
     const uniqueIds = new Set(ROOM_ARCHETYPES.map((r) => r.id));
-    assert.equal(uniqueIds.size, 45, 'All archetype IDs must be unique');
+    assert.equal(uniqueIds.size, 46, 'All archetype IDs must be unique');
 
     for (const meta of ROOM_ARCHETYPES) {
       const floor = generateSingleRoomPreview(meta.id, createSeededRng(`preview_${meta.id}`));
