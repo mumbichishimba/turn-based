@@ -1456,6 +1456,10 @@ body {
     overflow-y: auto;
   }
 
+  .viewport.has-ambush-dock .minimap-canvas {
+    bottom: calc(42vh + 20px);
+  }
+
   .ambush-unit-roster {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

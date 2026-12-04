@@ -201,6 +201,7 @@ function startAmbushSetup() {
   if (gameMode !== 'FREE_ROAM' || !patrolMgr.canStartAmbushSetup()) return;
   if (!freeRoam.beginAmbushSetup()) return;
   gameMode = 'AMBUSH_SETUP';
+  document.getElementById('app')?.classList.add('has-ambush-dock');
   ambushTurnBusy = false;
   sceneCtrl.panKeysEnabled = true;
   sceneCtrl.clearOverlays();
@@ -212,6 +213,7 @@ function startAmbushSetup() {
 function cancelAmbushSetup() {
   if (gameMode !== 'AMBUSH_SETUP' || ambushTurnBusy) return;
   freeRoam.cancelAmbushSetup();
+  document.getElementById('app')?.classList.remove('has-ambush-dock');
   patrolMgr.setAmbushSetup(false);
   gameMode = 'FREE_ROAM';
   sceneCtrl.panKeysEnabled = false;
@@ -284,6 +286,7 @@ function updateFreeRoamVisibility(force = false) {
 }
 
 function enterFreeRoamMode() {
+  document.getElementById('app')?.classList.remove('has-ambush-dock');
   patrolMgr.setAmbushSetup(false);
   gameMode = 'FREE_ROAM';
   sceneCtrl.panKeysEnabled = false;
@@ -297,6 +300,7 @@ function enterFreeRoamMode() {
 async function triggerCombatFromRoam(encounter) {
   if (gameMode !== 'FREE_ROAM' && gameMode !== 'AMBUSH_SETUP') return;
   gameMode = 'TRANSITION_TO_COMBAT';
+  document.getElementById('app')?.classList.remove('has-ambush-dock');
   const leaderPos = encounter.striker?.mesh?.position || freeRoam.leader?.mesh?.position;
   freeRoam.exitFreeRoam();
   patrolMgr.setAmbushSetup(false);
