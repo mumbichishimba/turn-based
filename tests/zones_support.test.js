@@ -30,23 +30,23 @@ describe('Lingering AoE Zones, Elemental Overlaps & Support Actions', () => {
     }
   });
 
-  it('applies HUNKERED 2x cover defense, FOCUSED +15% Aim, and POISONED -15% Aim', () => {
+  it('applies HUNKERED 2x cover defense, FOCUSED +15% Aim, and POISONED -15% Aim (accounting for Target Evasion)', () => {
     const { scene, grid } = createCombatRig();
-    const ranger = new UnitController('p0', UNIT_BLUEPRINTS.ranger, { x: 2, y: 2 }, grid, scene);
-    const striker = new UnitController('e0', UNIT_BLUEPRINTS.striker_shell, { x: 2, y: 7 }, grid, scene);
+    const ranger = new UnitController('p0', UNIT_BLUEPRINTS.ranger, { x: 2, y: 2 }, grid, scene); // Aim 87%
+    const striker = new UnitController('e0', UNIT_BLUEPRINTS.striker_shell, { x: 2, y: 7 }, grid, scene); // Eva 8%
 
     striker.addStatus(StatusType.HUNKERED, 1);
     const vsHunkeredHalf = calculateAttackPreview(ranger, striker, BASIC_ATTACKS.long_rifle_shot, { cover: CoverType.HALF });
-    assert.equal(vsHunkeredHalf.hitChance, 40, 'Hunkered Half Cover gives -40% instead of -20%');
+    assert.equal(vsHunkeredHalf.hitChance, 39, '87 Aim - 8 Eva - 40 Hunkered Half Cover = 39%');
 
     ranger.addStatus(StatusType.FOCUSED, 1);
     const focusedShot = calculateAttackPreview(ranger, striker, BASIC_ATTACKS.long_rifle_shot, { cover: CoverType.NONE });
-    assert.equal(focusedShot.hitChance, 95, 'Focused grants +15% Aim (80 + 15)');
+    assert.equal(focusedShot.hitChance, 94, '87 Aim - 8 Eva + 15 Focused = 94%');
 
     ranger.removeStatus(StatusType.FOCUSED);
     ranger.addStatus(StatusType.POISONED, 1);
     const poisonedShot = calculateAttackPreview(ranger, striker, BASIC_ATTACKS.long_rifle_shot, { cover: CoverType.NONE });
-    assert.equal(poisonedShot.hitChance, 65, 'Poisoned applies -15% Aim (80 - 15)');
+    assert.equal(poisonedShot.hitChance, 64, '87 Aim - 8 Eva - 15 Poisoned = 64%');
   });
 
   it('enforces CHILLED (-2 Move), HASTED (+1 Move), IMMUNE blocking, and cleanseNegativeStatuses', () => {
@@ -120,5 +120,25 @@ describe('Lingering AoE Zones, Elemental Overlaps & Support Actions', () => {
     await cm._executeSkill(litho, SKILLS.magma_fissure, { x: 6, y: 4 }, null);
     assert.equal(litho.canAct, false);
     assert.equal(litho.canMove, false, 'Offensive lingering AoE ends turn');
+  });
+
+  it('scales Iron Mend healing with FAI SupportMult and mitigates elemental hazards with INT HazardResist%', async () => {
+    const { scene, grid, cm } = createCombatRig();
+    const litho = new UnitController('p0', UNIT_BLUEPRINTS.lithomancer, { x: 4, y: 4 }, grid, scene);
+    cm.units.push(litho);
+
+    // High FAI (10 -> 1.50x SupportMult) scales 5 base Iron Mend heal to round(5 * 1.5) = 8 HP
+    litho.applyStatUpdate({ attributes: { fai: 10 }, hp: 5 });
+    litho.onTurnStart();
+    await cm._executeSkill(litho, SKILLS.iron_mend, litho.gridPos, litho);
+    assert.equal(litho.hp, 13, 'FAI 10 (1.50x) boosts Iron Mend heal from 5 to 8 HP');
+
+    // High INT (10 -> 30% HazardResist) reduces 10 elemental hazard dmg to 7
+    const storm = new UnitController('p1', UNIT_BLUEPRINTS.stormcaller, { x: 6, y: 6 }, grid, scene);
+    storm.applyStatUpdate({ attributes: { int: 10 }, resetHp: true });
+    const startHp = storm.hp;
+    const dealt = storm.takeDamage(10, true, true);
+    assert.equal(dealt, 7);
+    assert.equal(storm.hp, startHp - 7);
   });
 });

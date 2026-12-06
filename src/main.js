@@ -16,6 +16,7 @@ import { FreeRoamController } from './roam/freeRoamController.js';
 import { PatrolManager } from './roam/patrolManager.js';
 import { Minimap } from './ui/minimap.js';
 import { RoomViewer } from './ui/roomViewer.js';
+import { DamageLabPanel } from './ui/damageLabPanel.js';
 import { getSessionConfig } from './utils/rng.js';
 import { soundManager } from './audio/soundManager.js';
 import { getRelicById } from './data/relics.js';
@@ -142,6 +143,71 @@ const debugPanel = new DebugPanel(
   sceneCtrl.renderer
 );
 if (session.debug) debugPanel.show();
+
+const refreshCombatOverlaysOnly = () => {
+  cancelStagedAction();
+  if (gameMode === 'TURN_BASED_COMBAT') {
+    sceneCtrl.refreshSpatialOverlays(
+      combatManager.activeUnit,
+      inputMode,
+      combatManager.units,
+      combatManager.state === CombatState.PLAYER_INPUT && !stagedAction,
+      meleeApproachDirection
+    );
+    hud.render({
+      state: combatManager.state,
+      activeUnit: combatManager.activeUnit,
+      turnOrder: combatManager.getTurnOrderPreview(10),
+      logs: combatManager.logs,
+      wave: combatManager.wave,
+      maxWaves: combatManager.maxWaves
+    });
+  }
+};
+
+const damageLabPanel = new DamageLabPanel(combatManager, {
+  onRefreshOverlays: refreshCombatOverlaysOnly,
+  onExitLab: () => exitDamageLabMode(true)
+});
+combatManager.onAttackResolved = (report) => {
+  damageLabPanel.showLastResult(report);
+};
+
+function enterDamageLabMode(playerKey = 'knight') {
+  stagedAction = null;
+  hud.setStagedAction(null);
+  hud.clearGhostTargetBadges();
+  sceneCtrl.clearOverlays();
+  sceneCtrl.vfx.reset();
+  freeRoam.exitFreeRoam();
+  patrolMgr.initPods([]);
+  patrolMgr.setVisible(false);
+  minimap.setFloor(null);
+  const atBar = document.getElementById('hud-at-bar');
+  if (atBar) atBar.hidden = true;
+  document.getElementById('btn-damage-lab')?.classList.add('is-active');
+
+  sceneCtrl.panKeysEnabled = true;
+  gameMode = 'TURN_BASED_COMBAT';
+  inputMode = 'move';
+  combatManager.startDamageLab(playerKey);
+  if (btnFowToggle) btnFowToggle.textContent = 'FoW: Off';
+  damageLabPanel.open();
+}
+
+function exitDamageLabMode(reloadDungeon = false) {
+  damageLabPanel.close();
+  const atBar = document.getElementById('hud-at-bar');
+  if (atBar) atBar.hidden = false;
+  document.getElementById('btn-damage-lab')?.classList.remove('is-active');
+  if (combatManager.damageLabMode) {
+    combatManager.exitDamageLab();
+    if (btnFowToggle) btnFowToggle.textContent = combatManager.fowDisabled ? 'FoW: Off' : 'FoW: On';
+  }
+  if (reloadDungeon) {
+    restartBattle(hud.selectedRoom, hud.getMissionOptions(), 1);
+  }
+}
 
 function refreshFreeRoamHud() {
   if (gameMode === 'AMBUSH_SETUP') {
@@ -327,6 +393,7 @@ async function triggerCombatFromRoam(encounter) {
 }
 
 function restartBattle(room, opts, wave = 1) {
+  exitDamageLabMode(false);
   stagedAction = null;
   hud.setStagedAction(null);
   hud.clearGhostTargetBadges();
@@ -569,7 +636,10 @@ function handleTileHover(cell, pointerPos) {
   sceneCtrl.clearHover();
   hud.hideHoverTip();
   hud.clearGhostTargetBadges();
-  if (!cell || stagedAction) return;
+  if (!cell || stagedAction) {
+    damageLabPanel.clearPreview();
+    return;
+  }
 
   if (gameMode === 'AMBUSH_SETUP') {
     const unit = freeRoam.ambushUnit;
@@ -590,6 +660,7 @@ function handleTileHover(cell, pointerPos) {
   }
 
   if (gameMode === 'FREE_ROAM') {
+    damageLabPanel.clearPreview();
     // Free-roam: preview the click-to-move route from the leader to the hovered tile
     const leader = freeRoam.leader;
     if (!leader || !sceneCtrl.grid.isCellExplored(cell.x, cell.y)) return;
@@ -614,6 +685,7 @@ function handleTileHover(cell, pointerPos) {
   const zoneTag = zone ? ` · ${zone.kind} (${zone.turnsRemaining}T)` : '';
 
   if (inputMode === 'move' && sceneCtrl.cachedReachable.has(key)) {
+    damageLabPanel.clearPreview();
     const info = sceneCtrl.cachedReachable.get(key);
     const isSprint = info.apCost === 2;
     const path = sceneCtrl.grid.getMovePath(unit.gridPos, cell, unit.getEffectiveMoveRange() * (isSprint ? 2 : 1));
@@ -681,6 +753,7 @@ function handleTileHover(cell, pointerPos) {
         defenderElevation: sceneCtrl.grid.getElevation(target.unit.gridPos.x, target.unit.gridPos.y),
         distance: dist
       });
+      damageLabPanel.showPreview(target.unit, skill, preview);
       const dmgStr = preview.minDamage === preview.maxDamage ? `${preview.minDamage} DMG` : `${preview.minDamage}–${preview.maxDamage} DMG`;
       const prefix = target.movePath ? `Move + ${skill.name} (2 AP) · ` : '';
 
@@ -691,6 +764,15 @@ function handleTileHover(cell, pointerPos) {
         if (preview.distanceDamageMod !== 0) parts.push(`${preview.distanceDamageMod > 0 ? '+' : ''}${preview.distanceDamageMod} DMG`);
         distTag = ` · ${preview.distanceLabel} (${parts.join(' / ')})`;
       }
+
+      const affTag =
+        preview.affinity?.label === 'WEAK'
+          ? ' · WEAK 1.3×'
+          : preview.affinity?.label === 'RESIST'
+          ? ' · RESIST 0.75×'
+          : '';
+      const evaTag = preview.evasion > 0 ? ` · EVA -${preview.evasion}%` : '';
+      const capTag = preview.capApplied ? ` · CAP ${preview.multCap.toFixed(2)}×` : '';
 
       // Knockback landing & fall-damage preview for displacement skills
       let kbTag = '';
@@ -713,14 +795,17 @@ function handleTileHover(cell, pointerPos) {
         }
       }
 
-      hud.showHoverTip(`${prefix}${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}${distTag}${kbTag}`, pointerPos);
+      hud.showHoverTip(`${prefix}${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}${affTag}${evaTag}${capTag}${distTag}${kbTag}`, pointerPos);
       if (target.movePath) sceneCtrl.showHoverMoveAndTarget(target.movePath, cell);
       else sceneCtrl.showHoverArea(cell, 0);
     } else if (inputMode.startsWith('skill:')) {
+      damageLabPanel.clearPreview();
       const skill = SKILLS[inputMode.slice(6)];
       sceneCtrl.showHoverArea(cell, skill?.aoeRadius ?? 0);
       hud.showHoverTip(`${skill.name} (${cell.x}, ${cell.y})${fragileTag}${zoneTag}`, pointerPos);
     }
+  } else {
+    damageLabPanel.clearPreview();
   }
 }
 
@@ -780,7 +865,15 @@ document.getElementById('btn-room-viewer')?.addEventListener('click', () => {
   roomViewer.open();
 });
 
+document.getElementById('btn-damage-lab')?.addEventListener('click', () => {
+  if (combatManager.damageLabMode) exitDamageLabMode(true);
+  else enterDamageLabMode('knight');
+});
+
 window.addEventListener('keydown', (e) => {
+  if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA')) {
+    return;
+  }
   if (roomViewer?.isOpen()) {
     if (e.key === 'Escape') roomViewer.close();
     return;

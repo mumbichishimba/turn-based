@@ -13,7 +13,8 @@ export const StatusType = Object.freeze({
   HUNKERED: 'HUNKERED',         // Doubles active cover mitigation + status resistance
   FOCUSED: 'FOCUSED',           // +15% Aim, +1 ranged reach
   IMMUNE: 'IMMUNE',             // Blocks negative statuses for 1 turn
-  HASTED: 'HASTED'              // +1 Move range
+  HASTED: 'HASTED',             // +1 Move range
+  STAGGERED: 'STAGGERED'        // Boss Stagger / Organ Backfire: raises damage multiplier cap to 2.25x
 });
 
 export const NEGATIVE_STATUSES = new Set([
@@ -24,7 +25,8 @@ export const NEGATIVE_STATUSES = new Set([
   StatusType.POISONED,
   StatusType.CHILLED,
   StatusType.MARKED,
-  StatusType.SUPPRESSED
+  StatusType.SUPPRESSED,
+  StatusType.STAGGERED
 ]);
 
 export class StatusEffect {

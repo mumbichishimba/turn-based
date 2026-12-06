@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { StatusEffect, StatusType, NEGATIVE_STATUSES } from '../data/statuses.js';
 import { SKILLS } from '../data/skills.js';
 import { Faction } from '../data/units.js';
+import { resolveUnitStats, scaleHazardDamage } from './statResolver.js';
 import gsap from 'gsap';
 import { gsapDuration, gsapPromise } from '../utils/gsapAnimation.js';
 import { SHARED_GEOS, SHARED_MATS, SHARED_TEXTURES } from '../scene/assetCache.js';
@@ -13,11 +14,26 @@ export class UnitController {
     this.grid = grid;
     this.scene = scene;
 
-    // Runtime Stats
-    this.hp = blueprint.maxHp;
-    this.maxHp = blueprint.maxHp;
-    this.shield = 0;
-    this.armor = blueprint.armor;
+    // Mutable Dynamic Attributes & Overrides
+    this.attributes = {
+      str: 0,
+      dex: 0,
+      int: 0,
+      fai: 0,
+      ...(blueprint.attributes || {})
+    };
+    this.statOverrides = {};
+    this.weaknesses = [...(blueprint.weaknesses || [])];
+    this.resistances = [...(blueprint.resistances || [])];
+    this.isDummy = Boolean(blueprint.isDummy);
+    this.waveScale = { hpMult: 1, baseCritOverride: null };
+
+    // Runtime Stats derived via StatResolver
+    const resolved = resolveUnitStats(this);
+    this.maxHp = resolved.maxHp;
+    this.hp = resolved.maxHp;
+    this.shield = blueprint.startingShield ?? 0;
+    this.armor = blueprint.armor ?? 0;
     this.spd = blueprint.spd;
     this.ap = 2;
     this.canMove = true;
@@ -44,6 +60,10 @@ export class UnitController {
     this.grid.setOccupant(startCell.x, startCell.y, this, this.surfaceId);
   }
 
+  getResolvedStats() {
+    return resolveUnitStats(this);
+  }
+
   isDead() {
     return this.hp <= 0;
   }
@@ -53,10 +73,11 @@ export class UnitController {
   }
 
   getEffectiveMoveRange() {
+    const resolved = this.getResolvedStats();
     const pinnedPenalty = this.hasStatus(StatusType.PINNED) ? 2 : 0;
     const chilledPenalty = this.hasStatus(StatusType.CHILLED) ? 2 : 0;
     const hastedBonus = this.hasStatus(StatusType.HASTED) ? 1 : 0;
-    return Math.max(1, this.data.moveRange - pinnedPenalty - chilledPenalty + hastedBonus);
+    return Math.max(1, resolved.moveRange - pinnedPenalty - chilledPenalty + hastedBonus);
   }
 
   getEffectiveArmor() {
@@ -65,12 +86,95 @@ export class UnitController {
   }
 
   getEffectiveAim() {
-    let aim = this.data.aim;
+    let aim = this.getResolvedStats().baseAim;
     if (this.hasStatus(StatusType.FOCUSED)) aim += 15;
     if (this.hasStatus(StatusType.POISONED)) aim -= 15;
     if (this.hasStatus(StatusType.SHOCKED)) aim -= 20;
     if (this.hasStatus(StatusType.SUPPRESSED)) aim -= 25;
     return Math.max(5, aim);
+  }
+
+  getEffectiveEvasion() {
+    return this.getResolvedStats().evasion;
+  }
+
+  getEffectiveCritChance() {
+    return this.getResolvedStats().critChance;
+  }
+
+  reviveVisuals() {
+    if (!this.mesh) return;
+    if (this._deathTimeline) {
+      this._deathTimeline.kill();
+      this._deathTimeline = null;
+    }
+    gsap.killTweensOf(this.mesh.rotation);
+    gsap.killTweensOf(this.mesh.position);
+    gsap.killTweensOf(this.mesh.scale);
+    this.mesh.rotation.set(0, 0, 0);
+    this.mesh.scale.set(1, 1, 1);
+    this.mesh.position.copy(this.grid.gridToWorld(this.gridPos.x, this.gridPos.y, 0.9, this.surfaceId));
+    if (this._bodyMat) {
+      this._bodyMat.color.setHex(this.data.color);
+      this._bodyMat.emissiveIntensity = this._baseEmissiveIntensity ?? 0;
+    }
+    if (this.mesh.parent !== this.scene) {
+      this.scene.add(this.mesh);
+    }
+    this.mesh.visible = true;
+    this.grid.setOccupant(this.gridPos.x, this.gridPos.y, this, this.surfaceId);
+  }
+
+  applyStatUpdate(patch = {}) {
+    const wasDead = this.isDead();
+    if (patch.attributes) {
+      this.attributes = { ...this.attributes, ...patch.attributes };
+    }
+    if (patch.statOverrides) {
+      this.statOverrides = { ...this.statOverrides, ...patch.statOverrides };
+    }
+    if (patch.clearStatOverrides) {
+      this.statOverrides = {};
+    }
+    if (patch.weaknesses !== undefined) {
+      this.weaknesses = [...patch.weaknesses];
+    }
+    if (patch.resistances !== undefined) {
+      this.resistances = [...patch.resistances];
+    }
+    if (patch.armor !== undefined) {
+      this.armor = Math.max(0, Math.round(patch.armor));
+    }
+    if (patch.shield !== undefined) {
+      this.shield = Math.max(0, Math.round(patch.shield));
+    }
+    if (patch.maxHp !== undefined) {
+      this.statOverrides = { ...this.statOverrides, maxHp: Math.max(1, Math.round(patch.maxHp)) };
+    } else if (patch.attributes || patch.clearStatOverrides || patch.statOverrides?.maxHpBonus !== undefined) {
+      if (this.statOverrides.maxHp !== undefined && patch.maxHp === undefined && patch.attributes) {
+        delete this.statOverrides.maxHp;
+      }
+    }
+
+    const prevMaxHp = this.maxHp;
+    const resolved = this.getResolvedStats();
+    this.maxHp = resolved.maxHp;
+
+    if (patch.resetHp) {
+      this.hp = this.maxHp;
+    } else if (patch.hp !== undefined) {
+      this.hp = Math.max(0, Math.min(this.maxHp, Math.round(patch.hp)));
+    } else if (!wasDead && this.maxHp !== prevMaxHp) {
+      const delta = this.maxHp - prevMaxHp;
+      this.hp = Math.max(1, Math.min(this.maxHp, this.hp + (delta > 0 ? delta : 0)));
+    } else {
+      this.hp = Math.min(this.hp, this.maxHp);
+    }
+
+    if (wasDead && !this.isDead()) {
+      this.reviveVisuals();
+    }
+    return resolved;
   }
 
   setActiveHighlight(isActive) {
@@ -102,7 +206,7 @@ export class UnitController {
       if (st.type === StatusType.BLEEDING) {
         dotDamage += this.takeDamage(st.magnitude || 1, true);
       } else if (st.type === StatusType.BURNING) {
-        dotDamage += this.takeDamage(st.magnitude || 2, true);
+        dotDamage += this.takeDamage(st.magnitude || 2, true, true);
       }
       if (st.tick()) {
         this.statuses.splice(i, 1);
@@ -160,34 +264,37 @@ export class UnitController {
   }
 
   // --- Damage, Healing, Shield & Statuses ---
-  takeDamage(rawAmount, ignoreArmor = false) {
+  takeDamage(rawAmount, ignoreArmor = false, isElementalHazard = false) {
     if (this.isDead()) return 0;
 
     // Taking damage breaks Suppressive Beam immediately
     this.clearSuppressionLink();
 
-    let dmg = rawAmount;
+    let dmg = isElementalHazard ? scaleHazardDamage(rawAmount, this.getResolvedStats()) : rawAmount;
     if (this.hasStatus(StatusType.SHOCKED)) {
       dmg += 2;
       this.removeStatus(StatusType.SHOCKED); // Consumed on next hit
     }
     if (this.hasStatus(StatusType.AEGIS_STANCE)) {
-      dmg = Math.ceil(dmg * 0.5);
-    }
-    if (!ignoreArmor) {
-      dmg = Math.max(1, dmg - this.getEffectiveArmor());
+      dmg = Math.max(1, Math.ceil(dmg * 0.5));
     }
 
-    const totalApplied = dmg;
-
-    // Shield absorbs first
+    // 1. Shield absorbs damage first (1:1)
+    let shieldAbsorbed = 0;
     if (this.shield > 0) {
-      const absorbed = Math.min(this.shield, dmg);
-      this.shield -= absorbed;
-      dmg -= absorbed;
+      shieldAbsorbed = Math.min(this.shield, dmg);
+      this.shield -= shieldAbsorbed;
+      dmg -= shieldAbsorbed;
     }
 
-    this.hp = Math.max(0, this.hp - dmg);
+    // 2. Remaining damage reduced by Effective Armor (minimum 1 if any overflow remains)
+    let hpDmg = 0;
+    if (dmg > 0) {
+      hpDmg = ignoreArmor ? Math.max(1, dmg) : Math.max(1, dmg - this.getEffectiveArmor());
+      this.hp = Math.max(0, this.hp - hpDmg);
+    }
+
+    const totalApplied = shieldAbsorbed + hpDmg;
     this._flashDamage();
 
     if (this.isDead()) {
@@ -310,9 +417,15 @@ export class UnitController {
 
   _playDeathAnimation() {
     if (!this.mesh) return;
+    if (this._deathTimeline) {
+      this._deathTimeline.kill();
+      this._deathTimeline = null;
+    }
     const startY = this.mesh.position.y;
-    gsap.timeline({
-      onComplete: () => this.scene.remove(this.mesh)
+    this._deathTimeline = gsap.timeline({
+      onComplete: () => {
+        if (this.isDead()) this.scene.remove(this.mesh);
+      }
     }).to(this.mesh.rotation, {
       z: Math.PI * 0.45,
       duration: gsapDuration(240),
@@ -331,6 +444,10 @@ export class UnitController {
   }
 
   dispose() {
+    if (this._deathTimeline) {
+      this._deathTimeline.kill();
+      this._deathTimeline = null;
+    }
     this.scene.remove(this.mesh);
     if (this._bodyMat) this._bodyMat.dispose();
     if (this._silMat) this._silMat.dispose();

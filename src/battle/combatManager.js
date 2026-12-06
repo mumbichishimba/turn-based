@@ -1,6 +1,6 @@
 import { podSpotsPlayers } from '../roam/engagement.js';
 import * as THREE from 'three';
-import { Faction, UNIT_BLUEPRINTS } from '../data/units.js';
+import { Faction, UNIT_BLUEPRINTS, DUMMY_BLUEPRINTS } from '../data/units.js';
 import { SKILLS, EffectType } from '../data/skills.js';
 import { BASIC_ATTACKS } from '../data/basicAttacks.js';
 import { StatusType } from '../data/statuses.js';
@@ -8,9 +8,11 @@ import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
 import { generateDungeonFloor, generateSingleRoomPreview } from './dungeonGenerator.js';
 import { getDungeonFloorType } from '../data/floorTypes.js';
+import { generateDamageLabRoom } from './damageLabRoom.js';
 import { buildAncientFortress } from '../dungeon/ancientFortress.js';
 import { UnitController } from './unitController.js';
 import { resolveAttack } from './damageCalculator.js';
+import { getWaveScaling, scaleSupportAmount } from './statResolver.js';
 import { TimeScale } from '../utils/rng.js';
 import { soundManager } from '../audio/soundManager.js';
 import { TACTICAL_RELICS, getRelicById } from '../data/relics.js';
@@ -75,6 +77,27 @@ export class CombatManager {
     this.runRelics = [];
     this.persistedSquadState = null;
     this.winner = null;
+
+    // Live 3D Damage Lab Sandbox state
+    this.damageLabMode = false;
+    this.damageLabConfig = {
+      sandboxInfiniteAp: true,
+      autoHealDummies: false,
+      forcedRoll: null
+    };
+    this.lastAttackReport = null;
+    this.onAttackResolved = null;
+    this._preLabFowDisabled = false;
+  }
+
+  _applyWaveScalingToEnemy(unit) {
+    if (!unit || unit.isDummy) return;
+    const ws = getWaveScaling(this.wave);
+    unit.waveScale = {
+      hpMult: ws.hpMult,
+      baseCritOverride: ws.baseCrit
+    };
+    unit.applyStatUpdate({ resetHp: true });
   }
 
   hasRelic(id) {
@@ -116,10 +139,14 @@ export class CombatManager {
   }
 
   setupRoamArena(roomType = this.roomType, options = this.missionOptions, wave = 1) {
+    if (this.damageLabMode) {
+      this.exitDamageLab();
+    }
     this.roomType = roomType;
     this.missionOptions = options || {};
     this.wave = wave;
     this.isBusy = false;
+    this.lastAttackReport = null;
     if (wave <= 1) {
       this.runRelics = [];
       this.persistedSquadState = null;
@@ -167,6 +194,7 @@ export class CombatManager {
         groupKeys.forEach((key, kIdx) => {
           const sp = podSpec.spawns[kIdx % podSpec.spawns.length];
           const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], sp, this.grid, this.scene);
+          this._applyWaveScalingToEnemy(u);
           if (this.missionOptions.fortifiedEnemies) u.addShield(2);
           this.units.push(u);
           podUnits.push(u);
@@ -412,6 +440,7 @@ export class CombatManager {
           const safeSpawn =
             this.grid.isSolid(spawn.x, spawn.y) || !this.grid.canStep(wp0.x, wp0.y, spawn.x, spawn.y) ? wp0 : spawn;
           const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], safeSpawn, this.grid, this.scene);
+          this._applyWaveScalingToEnemy(u);
           if (this.missionOptions.fortifiedEnemies) u.addShield(2);
           if (podSpec.role === 'ANTECHAMBER') {
             u.armor += 1;
@@ -467,6 +496,7 @@ export class CombatManager {
         groupKeys.forEach((key) => {
           const spawn = enemySpawns[enemyIdx % enemySpawns.length];
           const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], spawn, this.grid, this.scene);
+          this._applyWaveScalingToEnemy(u);
           if (this.missionOptions.fortifiedEnemies) u.addShield(2);
           if (this.missionOptions.acceleratedAT) {
             u.spd = Math.round(u.spd * 1.2);
@@ -499,6 +529,226 @@ export class CombatManager {
     }
     this._log(`Floor/Wave ${this.wave}/${this.maxWaves} — Free Roam active. Approach or Field Strike!`, 'system');
     return { playerUnits, pods: this.pods, floor: this.dungeonFloor };
+  }
+
+  // --- Live 3D Damage Lab Sandbox ---
+  startDamageLab(playerKey = 'knight') {
+    if (!this.damageLabMode) {
+      this._preLabFowDisabled = this.fowDisabled;
+    }
+    this.damageLabMode = true;
+    this.fowDisabled = true;
+    this.isBusy = false;
+    this.roomType = 'damage_lab';
+    this.wave = 1;
+    this.lastAttackReport = null;
+
+    for (const u of this.units) u.dispose();
+
+    this.state = CombatState.BATTLE_START;
+    this.activeUnit = null;
+    this.pendingSkill = null;
+    this._riftCounter = 0;
+    this._turnCounter = 0;
+    this.logs = [];
+    this.winner = null;
+    this.pods = [];
+    this.units = [];
+    this.timeline = [];
+    this.clearLingeringZones();
+
+    const floor = generateDamageLabRoom();
+    this.dungeonFloor = floor;
+    this.dungeonState = null;
+    this.grid.initialize(floor.width, floor.height);
+
+    for (let y = 0; y < floor.height; y++) {
+      for (let x = 0; x < floor.width; x++) {
+        const t = floor.tiles[y][x];
+        const cell = this.grid.cells[x][y];
+        cell.cover = t.cover;
+        cell.elevation = t.elevation;
+        cell.isBridge = Boolean(t.isBridge);
+        cell.isFragileBridge = Boolean(t.isFragileBridge);
+        cell.bridgeIntact = t.bridgeIntact !== false;
+        cell.isVoid = Boolean(t.isVoid);
+        cell.isConduit = Boolean(t.isConduit);
+        cell.roomId = t.roomId;
+        if (t.isStair && t.stairDir) {
+          this.grid.setStair(x, y, t.stairDir, true, t.elevation ?? 0);
+        }
+      }
+    }
+    this.grid.setActiveBounds(floor.bounds);
+    this.grid.buildThemedFloor('sanctum', new Map([[0, 'sanctum']]));
+    this.grid.setFogEnabled(false);
+
+    const conduitGeo = new THREE.CylinderGeometry(0.22, 0.32, 1.35, 8);
+    const conduitMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 1.2, roughness: 0.3
+    });
+    for (let y = 0; y < floor.height; y++) {
+      for (let x = 0; x < floor.width; x++) {
+        if (floor.tiles[y][x].isConduit) {
+          const cMesh = new THREE.Mesh(conduitGeo, conduitMat);
+          cMesh.position.copy(this.grid.gridToWorld(x, y, 0.72));
+          this.grid.geometryGroup.add(cMesh);
+        }
+      }
+    }
+    this.grid._rebuildCoverInstances();
+
+    const playerBp = UNIT_BLUEPRINTS[playerKey] || UNIT_BLUEPRINTS.knight;
+    const player = new UnitController('p_0', playerBp, floor.playerSpawn, this.grid, this.scene);
+    player.at = 0;
+    this.units.push(player);
+    this.timeline.push({ kind: 'unit', at: 0, ref: player });
+
+    const dummies = [];
+    floor.dummySpawns.forEach((spec, idx) => {
+      const bp = DUMMY_BLUEPRINTS[spec.key] || DUMMY_BLUEPRINTS.dummy_neutral;
+      const d = new UnitController(`dummy_${idx}`, bp, spec.pos, this.grid, this.scene);
+      d.labLabel = spec.label;
+      d.at = 100 + idx * 10;
+      d.setVisibleInFoW(true);
+      this.units.push(d);
+      dummies.push(d);
+      this.timeline.push({ kind: 'unit', at: d.at, ref: d });
+    });
+
+    this.pods.push({ id: 0, roomId: 0, role: 'LAB', enemies: dummies, activated: true, shattered: false });
+
+    if (this.onFocusCell) this.onFocusCell(player.gridPos);
+    this._log('Damage Lab ready — tweak stats & strike any dummy.', 'system');
+    this._refreshVisibility();
+    this.advanceATBar();
+    return { player, dummies, floor };
+  }
+
+  exitDamageLab() {
+    this.damageLabMode = false;
+    this.damageLabConfig.forcedRoll = null;
+    this.fowDisabled = Boolean(this._preLabFowDisabled);
+    this.grid.setFogEnabled(!this.fowDisabled);
+  }
+
+  swapLabPlayer(archetypeKey, preserveCustomStats = false) {
+    const bp = UNIT_BLUEPRINTS[archetypeKey];
+    const oldPlayer = this.units.find((u) => u.data.faction === Faction.RADIANT);
+    if (!bp || !oldPlayer) return null;
+
+    const pos = { x: oldPlayer.gridPos.x, y: oldPlayer.gridPos.y, surfaceId: oldPlayer.surfaceId || 'surface_0' };
+    const oldAttrs = { ...oldPlayer.attributes };
+    const oldOverrides = { ...oldPlayer.statOverrides };
+    const wasActive = this.activeUnit === oldPlayer || this.damageLabMode;
+
+    this.grid.setOccupant(pos.x, pos.y, null, pos.surfaceId);
+    oldPlayer.dispose();
+
+    const next = new UnitController(oldPlayer.id, bp, pos, this.grid, this.scene);
+    if (preserveCustomStats) {
+      next.applyStatUpdate({ attributes: oldAttrs, statOverrides: oldOverrides, resetHp: true });
+    }
+    next.at = 0;
+    next.ap = 2;
+    next.canMove = true;
+    next.canAct = true;
+
+    const uIdx = this.units.indexOf(oldPlayer);
+    if (uIdx >= 0) this.units[uIdx] = next;
+    for (const entry of this.timeline) {
+      if (entry.kind === 'unit' && entry.ref === oldPlayer) entry.ref = next;
+    }
+
+    if (wasActive) {
+      this.activeUnit = next;
+      next.setActiveHighlight(true);
+      this.state = CombatState.PLAYER_INPUT;
+    }
+
+    this._log(`Damage Lab: switched operative to ${next.data.name}.`, 'player');
+    this._refreshVisibility();
+    this._notifyHud();
+    return next;
+  }
+
+  healOrRespawnLabDummies() {
+    const dummies = this.units.filter((u) => u.isDummy);
+    for (const d of dummies) {
+      d.statuses = [];
+      d.cooldowns.clear();
+      d.armor = d.data.armor ?? 0;
+      d.applyStatUpdate({
+        resetHp: true,
+        shield: d._labTargetShield ?? d.data.startingShield ?? 0
+      });
+      d.reviveVisuals();
+      if (!this.timeline.some((e) => e.kind === 'unit' && e.ref === d)) {
+        this.timeline.push({ kind: 'unit', at: 100, ref: d });
+      }
+    }
+    this._log('Damage Lab: all dummies healed & respawned.', 'system');
+    this._notifyHud();
+    return dummies;
+  }
+
+  updateLabDummy(dummyId, patch = {}) {
+    const dummy = this.units.find((u) => u.id === dummyId && u.isDummy);
+    if (!dummy) return null;
+
+    if (patch.archetypeKey && DUMMY_BLUEPRINTS[patch.archetypeKey]) {
+      const bp = DUMMY_BLUEPRINTS[patch.archetypeKey];
+      const pos = { x: dummy.gridPos.x, y: dummy.gridPos.y, surfaceId: dummy.surfaceId || 'surface_0' };
+      const label = dummy.labLabel;
+      const oldAt = dummy.at;
+      this.grid.setOccupant(pos.x, pos.y, null, pos.surfaceId);
+      dummy.dispose();
+
+      const next = new UnitController(dummy.id, bp, pos, this.grid, this.scene);
+      next.labLabel = label;
+      next.at = oldAt;
+      next.setVisibleInFoW(true);
+
+      const uIdx = this.units.indexOf(dummy);
+      if (uIdx >= 0) this.units[uIdx] = next;
+      for (const pod of this.pods) {
+        const pIdx = pod.enemies.indexOf(dummy);
+        if (pIdx >= 0) pod.enemies[pIdx] = next;
+      }
+      for (const entry of this.timeline) {
+        if (entry.kind === 'unit' && entry.ref === dummy) entry.ref = next;
+      }
+      this._refreshVisibility();
+      this._notifyHud();
+      return next;
+    }
+
+    dummy.applyStatUpdate(patch);
+    if (patch.shield !== undefined) {
+      dummy._labTargetShield = dummy.shield;
+    }
+    if (patch.toggleStatus) {
+      if (dummy.hasStatus(patch.toggleStatus)) dummy.removeStatus(patch.toggleStatus);
+      else dummy.addStatus(patch.toggleStatus, 3, 0, null);
+    }
+    if (patch.addStatus) dummy.addStatus(patch.addStatus, 3, 0, null);
+    if (patch.removeStatus) dummy.removeStatus(patch.removeStatus);
+    this._notifyHud();
+    return dummy;
+  }
+
+  resetLabPlayerTurn() {
+    const player = this.units.find((u) => u.data.faction === Faction.RADIANT);
+    if (!player) return null;
+    player.ap = 2;
+    player.canMove = true;
+    player.canAct = true;
+    player.cooldowns.clear();
+    this.activeUnit = player;
+    player.setActiveHighlight(true);
+    this.state = CombatState.PLAYER_INPUT;
+    this._notifyHud();
+    return player;
   }
 
   async beginRoamEncounter({ pod, opening, struckEnemy, striker, extraPods = [] }) {
@@ -686,10 +936,12 @@ export class CombatManager {
   }
 
   startBattle(roomType = this.roomType, options = this.missionOptions, wave = 1) {
+    if (this.damageLabMode) this.exitDamageLab();
     this.roomType = roomType;
     this.missionOptions = options || {};
     this.wave = wave;
     this.isBusy = false;
+    this.lastAttackReport = null;
 
     for (const u of this.units) u.dispose();
 
@@ -741,6 +993,7 @@ export class CombatManager {
       groupKeys.forEach((key) => {
         const spawn = enemySpawns[enemyIdx % enemySpawns.length];
         const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], spawn, this.grid, this.scene);
+        this._applyWaveScalingToEnemy(u);
         if (this.missionOptions.fortifiedEnemies) u.addShield(2);
         if (this.missionOptions.acceleratedAT) {
           u.spd = Math.round(u.spd * 1.2);
@@ -1027,6 +1280,13 @@ export class CombatManager {
       this.isBusy = false;
     }
 
+    if (this.damageLabMode && this.damageLabConfig.sandboxInfiniteAp && unit.data.faction === Faction.RADIANT && action.type !== 'wait' && !unit.isDead()) {
+      unit.ap = 2;
+      unit.canMove = true;
+      unit.canAct = true;
+      unit.cooldowns.clear();
+    }
+
     this._notifyHud();
     if (this._checkBattleEnd()) return;
 
@@ -1236,19 +1496,20 @@ export class CombatManager {
 
       case EffectType.HEAL_BUFF:
         if (targetUnit) {
-          targetUnit.heal(skill.flatAmount);
+          const scaledHeal = scaleSupportAmount(skill.flatAmount, unit.getResolvedStats());
+          targetUnit.heal(scaledHeal);
           targetUnit.addStatus(skill.applyStatus, skill.statusDuration, skill.statusMagnitude, unit);
-          this._emitFloat(targetUnit.mesh.position.clone(), `+${skill.flatAmount} HP`, 'heal');
+          this._emitFloat(targetUnit.mesh.position.clone(), `+${scaledHeal} HP`, 'heal');
           if (this.vfx) {
             this.vfx.spawnShockwave(this.grid.gridToWorld(targetUnit.gridPos.x, targetUnit.gridPos.y, 0), 0x10b981, 1.4, 0.4);
           }
-          this._log(`${targetUnit.data.name} heals +${skill.flatAmount} HP & gains +2 Armor.`, 'player');
+          this._log(`${targetUnit.data.name} heals +${scaledHeal} HP & gains +2 Armor.`, 'player');
         }
         break;
 
       case EffectType.SHIELD:
         if (targetUnit) {
-          const shieldAmt = this.wave >= 3 ? Math.min(4, (skill.flatAmount || 2) + 2) : this.wave === 2 ? Math.min(3, (skill.flatAmount || 2) + 1) : Math.min(2, skill.flatAmount || 2);
+          const shieldAmt = this.wave >= 3 ? Math.min(5, (skill.flatAmount || 3) + 2) : this.wave === 2 ? Math.min(4, (skill.flatAmount || 3) + 1) : Math.min(3, skill.flatAmount || 3);
           targetUnit.addShield(shieldAmt);
           this._emitFloat(targetUnit.mesh.position.clone(), `+${shieldAmt} SHD`, 'shield');
           if (this.vfx) {
@@ -1289,7 +1550,7 @@ export class CombatManager {
 
       case EffectType.TELEGRAPH_RIFT: {
         const riftId = `rift_${++this._riftCounter}`;
-        const riftDmg = this.wave >= 3 ? 6 : this.wave === 2 ? 5 : 4;
+        const riftDmg = this.wave >= 3 ? 7 : this.wave === 2 ? 6 : 5;
         if (this.vfx) {
           await this.vfx.spawnProjectile(unit.mesh.position.clone(), this.grid.gridToWorld(targetCell.x, targetCell.y, 0.4), 0xd946ef, 44);
         }
@@ -1319,6 +1580,10 @@ export class CombatManager {
             : 0x38bdf8;
           this.vfx.spawnShockwave(this.grid.gridToWorld(targetCell.x, targetCell.y, 0.1), zCol, 3.4, 0.5);
         }
+        const casterStats = unit.getResolvedStats();
+        const zoneMult = skill.zoneKind === 'CONSECRATED' ? casterStats.supportMult : casterStats.elemMult;
+        const scaledTickDmg = Math.max(1, Math.round((skill.tickDamage ?? 2) * zoneMult));
+        const scaledHealAmt = skill.healAmount ? scaleSupportAmount(skill.healAmount, casterStats) : 2;
         const turns = skill.zoneTurns ?? 2;
         this.spawnLingeringZone({
           cells: zoneCells,
@@ -1326,12 +1591,13 @@ export class CombatManager {
           ownerId: unit.id,
           ownerSide: unit.data.faction === Faction.RADIANT ? 'PLAYER' : 'ENEMY',
           kind: skill.zoneKind || 'HAZARD',
-          tickDamage: skill.tickDamage ?? 2,
+          tickDamage: scaledTickDmg,
+          healAmount: scaledHealAmt,
           applyStatus: skill.applyStatus || null,
           destroysCoverOnCast: Boolean(skill.destroysCoverOnCast)
         });
         this._log(
-          `-> ${skill.name} deployed at (${targetCell.x},${targetCell.y}) [${rad * 2 + 1}x${rad * 2 + 1}, ${turns}T${skill.applyStatus ? `, +${skill.applyStatus}` : ''}].`,
+          `-> ${skill.name} deployed at (${targetCell.x},${targetCell.y}) [${rad * 2 + 1}x${rad * 2 + 1}, ${turns}T, ${scaledTickDmg} DMG/T${skill.applyStatus ? `, +${skill.applyStatus}` : ''}].`,
           unit.data.faction === Faction.RADIANT ? 'player' : 'enemy'
         );
         break;
@@ -1340,17 +1606,18 @@ export class CombatManager {
       case EffectType.WARD_AOE: {
         const anchor = targetUnit?.gridPos || targetCell || unit.gridPos;
         const rad = skill.aoeRadius ?? 1;
+        const scaledShield = scaleSupportAmount(skill.flatAmount || 3, unit.getResolvedStats());
         for (const ally of this.units) {
           if (ally.isDead() || ally.data.faction !== unit.data.faction) continue;
           if (Math.abs(ally.gridPos.x - anchor.x) <= rad && Math.abs(ally.gridPos.y - anchor.y) <= rad) {
-            ally.addShield(skill.flatAmount || 2);
+            ally.addShield(scaledShield);
             if (skill.applyStatus) {
               ally.addStatus(skill.applyStatus, skill.statusDuration ?? 1, skill.statusMagnitude ?? 1, unit);
             }
-            this._emitFloat(ally.mesh.position.clone(), `+${skill.flatAmount || 2} SHD`, 'shield');
+            this._emitFloat(ally.mesh.position.clone(), `+${scaledShield} SHD`, 'shield');
           }
         }
-        this._log(`${unit.data.name} casts ${skill.name} — squad warded!`, 'player');
+        this._log(`${unit.data.name} casts ${skill.name} — squad warded (+${scaledShield} Shield)!`, 'player');
         break;
       }
 
@@ -1450,6 +1717,8 @@ export class CombatManager {
     }
 
     const cover = this.grid.getCoverAgainst(attacker.gridPos, defender.gridPos);
+    const waveScale = getWaveScaling(this.wave);
+    const isEnemyAttacker = attacker.data.faction === Faction.MAGITECH_AI && !this.damageLabMode;
     const context = {
       cover,
       isFlanked: cover === CoverType.NONE,
@@ -1459,21 +1728,32 @@ export class CombatManager {
       hasAtCritBonus: Boolean(attacker.hasAtCritBonus),
       attackerElevation: this.grid.getElevation(attacker.gridPos.x, attacker.gridPos.y),
       defenderElevation: this.grid.getElevation(defender.gridPos.x, defender.gridPos.y),
-      distance: dist
+      distance: dist,
+      waveDmgMult: isEnemyAttacker ? waveScale.dmgMult : 1.0,
+      forcedRoll: this.damageLabMode ? this.damageLabConfig.forcedRoll : null
     };
     attacker.hasAtCritBonus = false; // Consumed on first attack
 
     const isDropStrike = Boolean(attacker._justDropped && dist <= 1 && !mod.isProjectile);
     attacker._justDropped = false;
-    const effectiveMod = isDropStrike ? { ...mod, flatBonusDamage: (mod.flatBonusDamage || 0) + 1 } : mod;
+    let effectiveMod = isDropStrike ? { ...mod, flatBonusDamage: (mod.flatBonusDamage || 0) + 1 } : { ...mod };
+    if (isEnemyAttacker && waveScale.singleStatusCap && effectiveMod.armorShred > 0 && effectiveMod.applyStatus) {
+      effectiveMod.armorShred = 0; // Wave 1: 1 debuff rider per skill
+    }
     const result = resolveAttack(attacker, defender, effectiveMod, context, this.rng);
     const defPos = defender.mesh.position.clone();
     const atkName = mod.name || (mod.isReactionShot ? 'Overwatch Shot' : dist <= 1 ? 'Melee Strike' : 'Ranged Shot');
+
+    const recordAttackReport = () => {
+      this.lastAttackReport = { attacker, defender, skill: effectiveMod, result, context };
+      this.onAttackResolved?.(this.lastAttackReport);
+    };
 
     if (result.outcome === 'MISS') {
       soundManager.playMiss();
       this._emitFloat(defPos, 'MISS', 'miss');
       this._log(`${attacker.data.name}'s ${atkName} misses ${defender.data.name} (${result.preview.hitChance}% hit).`, 'miss');
+      recordAttackReport();
       return false;
     }
 
@@ -1491,7 +1771,7 @@ export class CombatManager {
       if (this.onShake) this.onShake(0.18, 120);
     }
 
-    const pushAt = (result.atDelay || 0) + (mod.atDelayTarget || 0);
+    const pushAt = (result.atDelay || 0) + (effectiveMod.atDelayTarget || 0);
     if (pushAt > 0 && !defender.isDead()) {
       const defEntry = this.timeline.find((e) => e.kind === 'unit' && e.ref === defender);
       if (defEntry) defEntry.at += pushAt;
@@ -1523,9 +1803,9 @@ export class CombatManager {
     if (result.grazeStripShield > 0) details.push(`-${result.grazeStripShield} Shield`);
     if (result.armorShred > 0) details.push(`-${result.armorShred} Armor`);
     if (pushAt > 0) details.push(`+${pushAt} AT Delay`);
-    if (!result.isGraze && !defender.isDead() && mod.applyStatus) {
-      defender.addStatus(mod.applyStatus, mod.statusDuration ?? 1, mod.statusMagnitude ?? 0, attacker);
-      details.push(`+${mod.applyStatus}`);
+    if (!result.isGraze && !defender.isDead() && effectiveMod.applyStatus) {
+      defender.addStatus(effectiveMod.applyStatus, effectiveMod.statusDuration ?? 1, effectiveMod.statusMagnitude ?? 0, attacker);
+      details.push(`+${effectiveMod.applyStatus}`);
     }
 
     this._emitFloat(
@@ -1541,6 +1821,15 @@ export class CombatManager {
     if (defender.isDead()) {
       this._log(`${defender.data.name} is defeated by ${attacker.data.name}!`, 'kill');
     }
+
+    if (this.damageLabMode && this.damageLabConfig.autoHealDummies && defender.isDummy) {
+      defender.applyStatUpdate({
+        resetHp: true,
+        shield: defender._labTargetShield ?? defender.data.startingShield ?? 0
+      });
+    }
+
+    recordAttackReport();
 
     if (!defender.isDead() && dist === 1 && defender.hasStatus(StatusType.AEGIS_STANCE)) {
       defender.removeStatus(StatusType.AEGIS_STANCE);
@@ -1598,6 +1887,10 @@ export class CombatManager {
   }
 
   async _runEnemyTurn(unit) {
+    if (unit.isDummy || this.damageLabMode) {
+      await this.executeAction(unit, { type: 'wait' });
+      return;
+    }
     while (!unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
       const action = this.enemyAI.chooseAction(unit, this.units, this.grid);
       const before = {
@@ -1634,6 +1927,8 @@ export class CombatManager {
   }
 
   _checkBattleEnd() {
+    if (this.damageLabMode) return false;
+
     const playersAlive = this.units.some((u) => u.data.faction === Faction.RADIANT && !u.isDead());
     if (!playersAlive) {
       this.state = CombatState.BATTLE_END;
@@ -1789,6 +2084,7 @@ export class CombatManager {
     ownerSide = 'PLAYER',
     kind = 'HAZARD',
     tickDamage = 2,
+    healAmount = 2,
     applyStatus = null,
     destroysCoverOnCast = false
   }) {
@@ -1919,6 +2215,7 @@ export class CombatManager {
       ownerSide,
       kind,
       tickDamage,
+      healAmount,
       applyStatus,
       group,
       geo,
@@ -2006,15 +2303,17 @@ export class CombatManager {
       if (z.cells.some((c) => c.x === unit.gridPos.x && c.y === unit.gridPos.y)) {
         if (z.kind === 'CONSECRATED') {
           if (unit.data.faction === Faction.RADIANT) {
-            unit.heal(2);
-            this._emitFloat(unit.mesh.position.clone(), '+2 SANCTUM', 'heal');
+            const healAmt = z.healAmount || 2;
+            unit.heal(healAmt);
+            this._emitFloat(unit.mesh.position.clone(), `+${healAmt} SANCTUM`, 'heal');
           } else {
-            const dealt = unit.takeDamage(z.tickDamage || 2, false);
+            const dealt = unit.takeDamage(z.tickDamage || 2, false, false);
             this._emitFloat(unit.mesh.position.clone(), `-${dealt} RADIANT`, 'crit');
           }
         } else {
           const ignoreArmor = z.kind === 'TOXIC_MIRE';
-          const dealt = unit.takeDamage(z.tickDamage || 2, ignoreArmor);
+          const isElemHazard = z.kind !== 'TOXIC_MIRE';
+          const dealt = unit.takeDamage(z.tickDamage || 2, ignoreArmor, isElemHazard);
           this._emitFloat(unit.mesh.position.clone(), `-${dealt} ${z.kind}`, 'crit');
           if (z.kind === 'BLACK_ICE' && !unit.isDead()) {
             unit.at += 15;

@@ -1,9 +1,11 @@
 import { CoverType } from './gridManager.js';
 import { StatusType } from '../data/statuses.js';
+import { resolveUnitStats, resolveAbilityScaledBase, resolveAffinity } from './statResolver.js';
 
 export const COMBAT_CONSTANTS = Object.freeze({
   MIN_HIT_CHANCE: 5,
   MAX_HIT_CHANCE: 95,
+  MAX_CRIT_CHANCE: 95,
 
   // XCOM-style modifiers
   HALF_COVER_DEFENSE: 20,
@@ -22,27 +24,60 @@ export const COMBAT_CONSTANTS = Object.freeze({
   GRAZE_AT_DELAY: 10,
 
   // Trails-style occasional crit tuning & multiplier ceiling
-  DEFAULT_BASE_CRIT: 8,         // 8% baseline occasional crit
+  DEFAULT_BASE_CRIT: 10,        // 10% Rank 1 baseline crit
   FLANK_CRIT_BONUS: 25,         // Rewarding flank crit bonus
   BASE_CRIT_MULTIPLIER: 1.5,    // Classic Trails 1.5x crit
-  MAX_CRIT_MULTIPLIER: 1.65,    // Multiplier ceiling to prevent one-shots
-  MAX_DAMAGE_MULTIPLIER: 1.65,
+  STANDARD_MULT_CAP: 1.75,      // Standard encounter multiplier cap
+  BOSS_STAGGER_MULT_CAP: 2.25,  // Boss Stagger / Organ Backfire window cap
+  MAX_CRIT_MULTIPLIER: 1.75,    // Standard multiplier ceiling
+  MAX_DAMAGE_MULTIPLIER: 1.75,
   SHIELD_COUNTER_BONUS: 1.5,    // Radiant & Lightning deal +50% to Shields
   AOE_SPLASH_FALLOFF: 0.7,      // Secondary AoE splash targets take 70% damage
   SHOCKED_BONUS_DAMAGE: 2,
-  DAMAGE_VARIANCE: 1            // +/- 1 around base for XCOM-style min-max ranges
+  DAMAGE_VARIANCE: 0            // Exact deterministic spec math (no +/-1 random jitter)
 });
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
 }
 
-function applyMitigation(rawDamage, effectiveArmor, hasAegis, ignoreArmor = false) {
-  let dmg = ignoreArmor ? Math.max(1, rawDamage) : Math.max(1, rawDamage - effectiveArmor);
-  if (hasAegis) {
-    dmg = Math.max(1, Math.ceil(dmg * 0.5));
+export function computeShieldArmorWaterfall({
+  preDefense,
+  defenderShield = 0,
+  effectiveArmor = 0,
+  hasAegis = false,
+  ignoreArmor = false,
+  shieldCounterMult = 1.0,
+  antiWardMult = 1.0
+}) {
+  const mitigatedPre = hasAegis ? Math.max(1, Math.ceil(preDefense * 0.5)) : Math.max(1, preDefense);
+  const wardFactor = +(shieldCounterMult * antiWardMult).toFixed(4);
+
+  let shieldDamage = 0;
+  let overflow = mitigatedPre;
+
+  if (defenderShield > 0) {
+    const vsShieldPower = Math.max(1, Math.round(mitigatedPre * wardFactor));
+    shieldDamage = Math.min(defenderShield, vsShieldPower);
+    const remFrac = vsShieldPower > 0 ? Math.max(0, 1 - shieldDamage / vsShieldPower) : 0;
+    overflow = remFrac > 0 ? Math.round(mitigatedPre * remFrac) : 0;
   }
-  return dmg;
+
+  const hpDamage =
+    overflow <= 0
+      ? 0
+      : ignoreArmor
+      ? Math.max(1, overflow)
+      : Math.max(1, overflow - effectiveArmor);
+
+  return {
+    mitigatedPre,
+    shieldDamage,
+    hpDamage,
+    totalDamage: shieldDamage + hpDamage,
+    overflow,
+    wardFactor
+  };
 }
 
 export function getDistanceModifiers(distance, profile = 'medium', pointBlankOverride = null) {
@@ -81,7 +116,7 @@ export function getDistanceModifiers(distance, profile = 'medium', pointBlankOve
 }
 
 /**
- * Pure preview calculation for the HUD (zero side effects).
+ * Pure preview calculation for HUD & Damage Lab (zero side effects).
  */
 export function calculateAttackPreview(attacker, defender, skill = null, context = {}) {
   const {
@@ -95,12 +130,20 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     distance = null
   } = context;
 
+  const attackerStats = resolveUnitStats(attacker);
+  const defenderStats = resolveUnitStats(defender);
+
   const aimBreakdown = [];
   const critBreakdown = [];
 
-  // --- 1. HIT CHANCE ---
-  let hitChance = attacker.data.aim ?? attacker.data.baseAim ?? 75;
-  aimBreakdown.push({ label: 'Base Aim', value: hitChance });
+  // --- 1. HIT CHANCE (Clamped 5% - 95%) ---
+  let hitChance = attackerStats.baseAim;
+  aimBreakdown.push({ label: `Base Aim (DEX ${attackerStats.dex})`, value: attackerStats.baseAim });
+
+  if (skill?.aimMod) {
+    hitChance += skill.aimMod;
+    aimBreakdown.push({ label: 'Skill Aim', value: skill.aimMod });
+  }
 
   let distanceAimMod = 0;
   let distanceDamageMod = 0;
@@ -108,16 +151,18 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
 
   if (!isMelee) {
     const ignoresHalf = Boolean(skill?.ignoresHalfCover);
-    const hunkerMult = defender.hasStatus(StatusType.HUNKERED) ? 2 : 1;
-    const markedStrip = defender.hasStatus(StatusType.MARKED) ? COMBAT_CONSTANTS.MARKED_COVER_STRIP : 0;
-    if (cover === CoverType.HALF && !ignoresHalf) {
-      const defPenalty = Math.max(0, COMBAT_CONSTANTS.HALF_COVER_DEFENSE * hunkerMult - markedStrip);
-      hitChance -= defPenalty;
-      aimBreakdown.push({ label: hunkerMult > 1 ? 'Half Cover (Hunkered)' : 'Half Cover', value: -defPenalty });
-    } else if (cover === CoverType.FULL || cover === CoverType.WALL) {
-      const defPenalty = Math.max(0, COMBAT_CONSTANTS.FULL_COVER_DEFENSE * hunkerMult - markedStrip);
-      hitChance -= defPenalty;
-      aimBreakdown.push({ label: hunkerMult > 1 ? 'Full Cover (Hunkered)' : 'Full Cover', value: -defPenalty });
+    const hunkerMult = defender.hasStatus?.(StatusType.HUNKERED) ? 2 : 1;
+    const markedStrip = defender.hasStatus?.(StatusType.MARKED) ? COMBAT_CONSTANTS.MARKED_COVER_STRIP : 0;
+    if (!isFlanked) {
+      if (cover === CoverType.HALF && !ignoresHalf) {
+        const defPenalty = Math.max(0, COMBAT_CONSTANTS.HALF_COVER_DEFENSE * hunkerMult - markedStrip);
+        hitChance -= defPenalty;
+        aimBreakdown.push({ label: hunkerMult > 1 ? 'Low Cover (Hunkered)' : 'Low Cover', value: -defPenalty });
+      } else if (cover === CoverType.FULL || cover === CoverType.WALL) {
+        const defPenalty = Math.max(0, COMBAT_CONSTANTS.FULL_COVER_DEFENSE * hunkerMult - markedStrip);
+        hitChance -= defPenalty;
+        aimBreakdown.push({ label: hunkerMult > 1 ? 'High Cover (Hunkered)' : 'High Cover', value: -defPenalty });
+      }
     }
 
     const elevDiff = attackerElevation - defenderElevation;
@@ -130,9 +175,9 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     }
 
     if (distance != null) {
-      const baseRange = skill?.range ?? attacker.data.attackRange ?? 6;
+      const baseRange = skill?.range ?? attacker.data?.attackRange ?? 6;
       const profile = skill?.rangeProfile || (baseRange <= 5 ? 'short' : baseRange >= 7 ? 'long' : 'medium');
-      const distMods = getDistanceModifiers(distance, profile, attacker.data.pointBlankPenalty ?? null);
+      const distMods = getDistanceModifiers(distance, profile, attacker.data?.pointBlankPenalty ?? null);
       distanceAimMod = distMods.aimMod;
       distanceDamageMod = distMods.damageMod;
       distanceLabel = distMods.label;
@@ -143,23 +188,28 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     }
   }
 
-  if (defender.hasStatus(StatusType.MARKED)) {
+  if (defenderStats.evasion > 0) {
+    hitChance -= defenderStats.evasion;
+    aimBreakdown.push({ label: `Target Evasion (DEX ${defenderStats.dex})`, value: -defenderStats.evasion });
+  }
+
+  if (defender.hasStatus?.(StatusType.MARKED)) {
     hitChance += COMBAT_CONSTANTS.MARKED_AIM_BONUS;
     aimBreakdown.push({ label: 'Marked', value: COMBAT_CONSTANTS.MARKED_AIM_BONUS });
   }
-  if (attacker.hasStatus(StatusType.FOCUSED)) {
+  if (attacker.hasStatus?.(StatusType.FOCUSED)) {
     hitChance += 15;
     aimBreakdown.push({ label: 'Focused', value: 15 });
   }
-  if (attacker.hasStatus(StatusType.POISONED)) {
+  if (attacker.hasStatus?.(StatusType.POISONED)) {
     hitChance -= 15;
     aimBreakdown.push({ label: 'Poisoned', value: -15 });
   }
-  if (attacker.hasStatus(StatusType.SHOCKED)) {
+  if (attacker.hasStatus?.(StatusType.SHOCKED)) {
     hitChance -= COMBAT_CONSTANTS.SHOCKED_AIM_PENALTY;
     aimBreakdown.push({ label: 'Shocked', value: -COMBAT_CONSTANTS.SHOCKED_AIM_PENALTY });
   }
-  if (attacker.hasStatus(StatusType.SUPPRESSED)) {
+  if (attacker.hasStatus?.(StatusType.SUPPRESSED)) {
     hitChance -= COMBAT_CONSTANTS.SUPPRESSED_AIM_PENALTY;
     aimBreakdown.push({ label: 'Suppressed', value: -COMBAT_CONSTANTS.SUPPRESSED_AIM_PENALTY });
   }
@@ -170,92 +220,200 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
 
   hitChance = clamp(hitChance, COMBAT_CONSTANTS.MIN_HIT_CHANCE, COMBAT_CONSTANTS.MAX_HIT_CHANCE);
 
-  // --- 2. CRIT CHANCE (TRAILS-STYLE OCCASIONAL CRITS) ---
+  // --- 2. CRIT CHANCE (Clamped 0% - 95%, except AT-Bar Crit 100%) ---
   let critChance = 0;
   if (!isReactionShot) {
-    critChance = attacker.data.baseCritChance ?? attacker.data.crit ?? COMBAT_CONSTANTS.DEFAULT_BASE_CRIT;
-    critBreakdown.push({ label: 'Base Crit', value: critChance });
+    critChance = attackerStats.critChance;
+    critBreakdown.push({ label: `Base Crit (DEX ${attackerStats.dex})`, value: critChance });
 
     if (isFlanked) {
       critChance += COMBAT_CONSTANTS.FLANK_CRIT_BONUS;
       critBreakdown.push({ label: 'Flanked', value: COMBAT_CONSTANTS.FLANK_CRIT_BONUS });
     }
+    if (skill?.critMod) {
+      critChance += skill.critMod;
+      critBreakdown.push({ label: 'Skill Crit', value: skill.critMod });
+    }
+    critChance = clamp(critChance, 0, COMBAT_CONSTANTS.MAX_CRIT_CHANCE);
+
     if (hasAtCritBonus) {
       critChance = 100;
       critBreakdown.push({ label: 'AT-Bar Crit Bonus', value: 100 });
     }
   }
-  critChance = clamp(critChance, 0, 100);
 
-  // --- 3. DAMAGE RANGE ---
-  const multiplier = Math.min(skill?.damageMult ?? skill?.damageMultiplier ?? 1.0, COMBAT_CONSTANTS.MAX_DAMAGE_MULTIPLIER);
-  const splashScale = context.isSecondarySplash ? COMBAT_CONSTANTS.AOE_SPLASH_FALLOFF : 1.0;
-  const rawUnitBase = skill?.baseDamageOverride ?? attacker.data.baseDamage;
+  // --- 3. ABILITY SCALING & MULTIPLIER CAP ---
+  const isShocked = Boolean(defender.hasStatus?.(StatusType.SHOCKED));
+  const shockedBonus = isShocked ? COMBAT_CONSTANTS.SHOCKED_BONUS_DAMAGE : 0;
   const execBonus =
     (skill?.bonusVsLowHpOrExposed ?? 0) > 0 &&
-    (defender.hp < defender.maxHp * 0.5 || cover === CoverType.NONE)
+    (defender.hp < defender.maxHp * 0.5 || cover === CoverType.NONE || isFlanked)
       ? skill.bonusVsLowHpOrExposed
       : 0;
-  const baseRaw = Math.max(
+  const extraFlat = (skill?.flatBonusDamage ?? 0) + distanceDamageMod + execBonus + shockedBonus;
+
+  const hasExplicitPower = skill?.basePower != null || skill?.baseDamageOverride != null;
+  const rawScaling = resolveAbilityScaledBase(attackerStats, skill, attacker.data, 0);
+  const skillDamageMult =
+    !hasExplicitPower && (skill?.damageMult ?? skill?.damageMultiplier) != null
+      ? Math.min(skill.damageMult ?? skill.damageMultiplier, COMBAT_CONSTANTS.STANDARD_MULT_CAP)
+      : 1.0;
+  const splashScale = context.isSecondarySplash ? COMBAT_CONSTANTS.AOE_SPLASH_FALLOFF : 1.0;
+  const scaledBase = Math.max(
     1,
-    Math.round(rawUnitBase * multiplier * splashScale) + (skill?.flatBonusDamage ?? 0) + distanceDamageMod + execBonus
+    +(rawScaling.scaledBase * skillDamageMult * splashScale + extraFlat).toFixed(4)
   );
-  const variance = baseRaw >= 3 ? COMBAT_CONSTANTS.DAMAGE_VARIANCE : 0;
+  const baseRaw = Math.round(scaledBase);
 
-  const isShocked = defender.hasStatus(StatusType.SHOCKED);
-  const shockedBonus = isShocked ? COMBAT_CONSTANTS.SHOCKED_BONUS_DAMAGE : 0;
-
-  let critMultiplier = COMBAT_CONSTANTS.BASE_CRIT_MULTIPLIER;
+  const affinity = resolveAffinity(skill, defender, { isFlanked });
+  const baseCritMult = skill?.isFinesse ? attackerStats.critMultFinesse : COMBAT_CONSTANTS.BASE_CRIT_MULTIPLIER;
   const triggersBonusCrit =
     (skill?.bonusCritDamagePct ?? 0) > 0 &&
-    (isFlanked || (skill.bonusVsStatus && defender.hasStatus(skill.bonusVsStatus)));
-  if (triggersBonusCrit) {
-    critMultiplier += skill.bonusCritDamagePct;
-  }
-  critMultiplier = Math.min(critMultiplier, COMBAT_CONSTANTS.MAX_CRIT_MULTIPLIER);
+    (isFlanked || (skill.bonusVsStatus && defender.hasStatus?.(skill.bonusVsStatus)));
+  const rawCritMult = +(baseCritMult + (triggersBonusCrit ? skill.bonusCritDamagePct : 0)).toFixed(4);
 
+  const isBossStagger = Boolean(defender.hasStatus?.(StatusType.STAGGERED) || context.isBossStagger);
+  const multCap = isBossStagger ? COMBAT_CONSTANTS.BOSS_STAGGER_MULT_CAP : COMBAT_CONSTANTS.STANDARD_MULT_CAP;
+
+  const reactionMult = context.reactionMult ?? 1.0;
+  const elevDmgMult = context.elevDmgMult ?? 1.0;
+  const waveDmgMult = context.waveDmgMult ?? 1.0;
+  const envMult = +(reactionMult * elevDmgMult * waveDmgMult).toFixed(4);
+
+  const uncappedNormalMult = +(affinity.dmgMult * envMult).toFixed(4);
+  const normalMult = +Math.min(multCap, uncappedNormalMult).toFixed(4);
+
+  const uncappedCritMult = +(rawCritMult * affinity.dmgMult * envMult).toFixed(4);
+  const critTotalMult = +Math.min(multCap, uncappedCritMult).toFixed(4);
+  const capApplied = uncappedCritMult > multCap || uncappedNormalMult > multCap;
+
+  // --- 4. SHIELD-BEFORE-ARMOR RESOLUTION ---
   const armorShred = skill?.armorShred ?? 0;
   const effectiveArmor = Math.max(0, defender.getEffectiveArmor() - armorShred);
-  const hasAegis = defender.hasStatus(StatusType.AEGIS_STANCE);
+  const hasAegis = Boolean(defender.hasStatus?.(StatusType.AEGIS_STANCE));
   const ignoreArmor = Boolean(skill?.ignoreArmor);
+  const defenderShield = defender.shield ?? 0;
 
-  const minDamage = applyMitigation(baseRaw - variance + shockedBonus, effectiveArmor, hasAegis, ignoreArmor);
-  const maxDamage = applyMitigation(baseRaw + variance + shockedBonus, effectiveArmor, hasAegis, ignoreArmor);
-  const minCritDamage = applyMitigation(
-    Math.round((baseRaw - variance + shockedBonus) * critMultiplier),
+  const isRadiantOrLightning = skill?.element === 'RADIANT' || skill?.element === 'LIGHTNING';
+  const shieldCounterMult = Math.max(
+    affinity.shieldShredMult,
+    isRadiantOrLightning ? COMBAT_CONSTANTS.SHIELD_COUNTER_BONUS : 1.0
+  );
+  const antiWardMult =
+    skill?.element === 'RADIANT' || skill?.primaryStat === 'fai' || skill?.secondaryStat === 'fai'
+      ? attackerStats.antiWardMult
+      : 1.0;
+
+  const normalPre = Math.max(1, Math.round(scaledBase * normalMult));
+  const critPre = Math.max(1, Math.round(scaledBase * critTotalMult));
+  const grazePre =
+    skill?.grazeDamageOverride != null
+      ? skill.grazeDamageOverride
+      : Math.max(1, Math.round(normalPre * COMBAT_CONSTANTS.GRAZE_DAMAGE_MULT));
+
+  const normalSplit = computeShieldArmorWaterfall({
+    preDefense: normalPre,
+    defenderShield,
     effectiveArmor,
     hasAegis,
-    ignoreArmor
-  );
-  const maxCritDamage = applyMitigation(
-    Math.round((baseRaw + variance + shockedBonus) * critMultiplier),
+    ignoreArmor,
+    shieldCounterMult,
+    antiWardMult
+  });
+  const critSplit = computeShieldArmorWaterfall({
+    preDefense: critPre,
+    defenderShield,
     effectiveArmor,
     hasAegis,
-    ignoreArmor
-  );
+    ignoreArmor,
+    shieldCounterMult,
+    antiWardMult
+  });
+  const grazeSplit = computeShieldArmorWaterfall({
+    preDefense: grazePre,
+    defenderShield,
+    effectiveArmor,
+    hasAegis,
+    ignoreArmor,
+    shieldCounterMult,
+    antiWardMult
+  });
+
+  const formulaBreakdown = {
+    skillName: skill?.name || 'Basic Attack',
+    basePower: rawScaling.basePower,
+    primaryStat: rawScaling.primaryStat,
+    secondaryStat: rawScaling.secondaryStat,
+    primaryValue: rawScaling.primaryValue,
+    secondaryValue: rawScaling.secondaryValue,
+    statScaleMult: rawScaling.statScaleMult,
+    flatPhysBonus: rawScaling.flatPhysBonus,
+    extraFlat,
+    scaledBase,
+    affinity,
+    rawCritMult,
+    envMult,
+    waveDmgMult,
+    uncappedNormalMult,
+    normalMult,
+    uncappedCritMult,
+    critTotalMult,
+    multCap,
+    capApplied,
+    isBossStagger,
+    normalPre,
+    critPre,
+    grazePre,
+    shieldCounterMult,
+    antiWardMult,
+    effectiveArmor,
+    armorShred,
+    defenderShield,
+    hasAegis,
+    ignoreArmor,
+    normalSplit,
+    critSplit,
+    grazeSplit
+  };
 
   return {
     hitChance,
+    grazeCeiling: Math.min(100, hitChance + COMBAT_CONSTANTS.GRAZE_MARGIN),
+    evasion: defenderStats.evasion,
     critChance,
-    critMultiplier,
+    critMultiplier: +critTotalMult.toFixed(3),
+    rawCritMult,
+    normalMult,
+    critTotalMult,
+    multCap,
+    capApplied,
+    affinity,
     baseRaw,
-    variance,
+    scaledBase,
+    variance: COMBAT_CONSTANTS.DAMAGE_VARIANCE,
     shockedBonus,
     effectiveArmor,
     armorShred,
     hasAegis,
     ignoreArmor,
-    minDamage,
-    maxDamage,
-    minCritDamage,
-    maxCritDamage,
+    minDamage: normalSplit.totalDamage,
+    maxDamage: normalSplit.totalDamage,
+    minCritDamage: critSplit.totalDamage,
+    maxCritDamage: critSplit.totalDamage,
+    grazeDamage: grazeSplit.totalDamage,
+    normalSplit,
+    critSplit,
+    grazeSplit,
     distanceAimMod,
     distanceDamageMod,
     distanceLabel,
     isFlanked,
     cover,
     aimBreakdown,
-    critBreakdown
+    critBreakdown,
+    attackerStats,
+    defenderStats,
+    formulaBreakdown
   };
 }
 
@@ -264,11 +422,15 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
  */
 export function resolveAttack(attacker, defender, skill = null, context = {}, rng = Math.random) {
   const preview = calculateAttackPreview(attacker, defender, skill, context);
+  const forcedRoll = context.forcedRoll ?? null;
 
-  // Step 1: Hit roll with 10% Glancing / Graze mitigation window
-  const hitRoll = rng() * 100;
-  const isGraze = hitRoll >= preview.hitChance && hitRoll < preview.hitChance + COMBAT_CONSTANTS.GRAZE_MARGIN;
-  if (hitRoll >= preview.hitChance && !isGraze) {
+  let hitRoll = 0;
+  let critRoll = null;
+  let isGraze = false;
+  let isCrit = false;
+
+  if (forcedRoll === 'MISS') {
+    hitRoll = 99.9;
     return {
       outcome: 'MISS',
       hitRoll,
@@ -284,30 +446,54 @@ export function resolveAttack(attacker, defender, skill = null, context = {}, rn
       consumedShocked: false,
       preview
     };
+  } else if (forcedRoll === 'GRAZE') {
+    hitRoll = Math.min(99.9, preview.hitChance + 1);
+    isGraze = true;
+  } else if (forcedRoll === 'HIT') {
+    hitRoll = 0;
+    critRoll = 99.9;
+    isCrit = false;
+  } else if (forcedRoll === 'CRIT') {
+    hitRoll = 0;
+    critRoll = 0;
+    isCrit = true;
+  } else {
+    hitRoll = rng() * 100;
+    isGraze = hitRoll >= preview.hitChance && hitRoll < preview.hitChance + COMBAT_CONSTANTS.GRAZE_MARGIN;
+    if (hitRoll >= preview.hitChance && !isGraze) {
+      return {
+        outcome: 'MISS',
+        hitRoll,
+        critRoll: null,
+        isCrit: false,
+        isGraze: false,
+        totalDamage: 0,
+        shieldDamage: 0,
+        hpDamage: 0,
+        armorShred: 0,
+        atDelay: 0,
+        grazeStripShield: 0,
+        consumedShocked: false,
+        preview
+      };
+    }
+    if (!isGraze) {
+      critRoll = rng() * 100;
+      isCrit = critRoll < preview.critChance;
+    }
   }
 
-  const currentShield = defender.shield ?? 0;
-  const isShieldCounter = skill?.element === 'RADIANT' || skill?.element === 'LIGHTNING';
-
   if (isGraze) {
-    const normalMitigated = applyMitigation(preview.baseRaw, preview.effectiveArmor, preview.hasAegis, preview.ignoreArmor);
-    const grazeTotal = skill?.grazeDamageOverride != null
-      ? skill.grazeDamageOverride
-      : Math.max(1, Math.round(normalMitigated * COMBAT_CONSTANTS.GRAZE_DAMAGE_MULT));
-    const effectiveVsShield = isShieldCounter ? Math.round(grazeTotal * COMBAT_CONSTANTS.SHIELD_COUNTER_BONUS) : grazeTotal;
-    const shieldDamage = Math.min(currentShield, effectiveVsShield);
-    const absorbedRatio = effectiveVsShield > 0 ? shieldDamage / effectiveVsShield : 0;
-    const hpDamage = currentShield > 0 ? Math.max(0, Math.round(grazeTotal * (1 - absorbedRatio))) : grazeTotal;
-
+    const split = preview.grazeSplit;
     return {
       outcome: 'GRAZE',
       hitRoll,
       critRoll: null,
       isCrit: false,
       isGraze: true,
-      totalDamage: grazeTotal,
-      shieldDamage,
-      hpDamage,
+      totalDamage: split.totalDamage,
+      shieldDamage: split.shieldDamage,
+      hpDamage: split.hpDamage,
       armorShred: 0,
       atDelay: COMBAT_CONSTANTS.GRAZE_AT_DELAY,
       grazeStripShield: skill?.grazeStripShield ?? 0,
@@ -316,33 +502,7 @@ export function resolveAttack(attacker, defender, skill = null, context = {}, rn
     };
   }
 
-  // Step 2: Trails-style two-step crit roll
-  const critRoll = rng() * 100;
-  const isCrit = critRoll < preview.critChance;
-
-  // Step 3: Roll base variance (-1, 0, or +1)
-  let delta = 0;
-  if (preview.variance > 0) {
-    const span = preview.variance * 2 + 1;
-    delta = Math.floor(rng() * span) - preview.variance;
-  }
-
-  let preMitigation = preview.baseRaw + delta + preview.shockedBonus;
-  if (isCrit) {
-    preMitigation = Math.round(preMitigation * preview.critMultiplier);
-  }
-
-  const totalDamage = applyMitigation(
-    preMitigation,
-    preview.effectiveArmor,
-    preview.hasAegis,
-    preview.ignoreArmor
-  );
-
-  const effectiveVsShield = isShieldCounter ? Math.round(totalDamage * COMBAT_CONSTANTS.SHIELD_COUNTER_BONUS) : totalDamage;
-  const shieldDamage = Math.min(currentShield, effectiveVsShield);
-  const absorbedRatio = effectiveVsShield > 0 ? shieldDamage / effectiveVsShield : 0;
-  const hpDamage = currentShield > 0 ? Math.max(0, Math.round(totalDamage * (1 - absorbedRatio))) : totalDamage;
+  const split = isCrit ? preview.critSplit : preview.normalSplit;
 
   return {
     outcome: isCrit ? 'CRIT' : 'HIT',
@@ -350,9 +510,9 @@ export function resolveAttack(attacker, defender, skill = null, context = {}, rn
     critRoll,
     isCrit,
     isGraze: false,
-    totalDamage,
-    shieldDamage,
-    hpDamage,
+    totalDamage: split.totalDamage,
+    shieldDamage: split.shieldDamage,
+    hpDamage: split.hpDamage,
     armorShred: preview.armorShred,
     atDelay: 0,
     grazeStripShield: 0,

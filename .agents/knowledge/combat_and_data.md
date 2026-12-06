@@ -1,51 +1,79 @@
-# Combat Mechanics, Units, Zones & AI
+# Combat Mechanics, Units, Dynamic Damage, Zones & AI
+
+## Dynamic Stat & Scaling Engine (`src/battle/statResolver.js`)
+
+All attributes (`STR`, `DEX`, `INT`, `FAI`), unit baselines, ability scaling, affinity multipliers, and wave curves resolve through [`statResolver.js`](file:///home/antigravity/mumbichishimba/turn-based/src/battle/statResolver.js):
+
+- **Rank 1 Baselines (`S = 0`):** `20 MaxHP`, `4 Move`, `75% BaseAim`, `5% Evasion`, `10% Crit`, `1.50× Finesse Crit`, `1.00× Elem/Support/AntiWard`.
+- **Attribute Formulas:**
+  - **STR:** `MaxHP = baseHp + 2·STR`, `FlatPhysBonus = ⌊0.5·STR⌋` (on heavy physical skills), `PoiseMult = 1 + 0.04·STR`.
+  - **DEX:** `BaseAim = baseAim + 3·DEX`, `Evasion = baseEvasion + 3·DEX`, `CritChance = baseCrit + 2·DEX`, `CritMult_finesse = 1.50 + 0.05·DEX`.
+  - **INT:** `ElemMult = 1 + 0.05·INT`, `HazardResist% = min(50%, 3%·INT)`.
+  - **FAI:** `SupportMult = 1 + 0.05·FAI`, `AntiWardMult = 1 + 0.05·FAI`.
+- **Single & Hybrid Ability Scaling (`resolveAbilityScaledBase`):**
+  - Single-stat: `BasePower × (1 + 0.05·S_primary)`
+  - Dual-stat hybrid: `BasePower × (1 + 0.05·S_primary + 0.025·S_secondary)` (+ `FlatPhysBonus` when `isHeavyPhysical`).
+- **Wave 1–3 Scaling (`WAVE_SCALING`):**
+  - Wave 1: `1.00× HP`, `0.85× DMG`, `5% base Crit`, `1` debuff rider cap per enemy skill.
+  - Wave 2: `1.15× HP`, `1.00× DMG`, `8% base Crit`, full riders enabled.
+  - Wave 3: `1.30× HP`, `1.15× DMG`, `12% base Crit`, full riders enabled.
+
+---
 
 ## Unit Roster (`src/data/units.js`, `src/data/skills.js`, `src/data/basicAttacks.js`)
 
 ### Radiant Squad (`Faction.RADIANT = 0`)
-| Class (`key`) | HP | Armor | SPD | Move | Skills (`4` per class, incl. Support Act-then-Move) |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **Knight** (`knight`) | 12 | 1 | 95 | 5 | `shield_bash`, `aegis_stance` (Support), `radiant_sanctum` (AoE Zone), `bastion_ward` (Support) |
-| **Ranger** (`ranger`) | 8 | 0 | 115 | 6 | `pinning_shot`, `radiant_execution`, `venomous_cloud` (AoE Zone), `guiding_beacon` (Support) |
-| **Stormcaller** (`stormcaller`) | 8 | 0 | 105 | 5 | `arc_bolt`, `gale_surge`, `glacial_rime` (AoE Zone), `chrono_surge` (Support) |
-| **Lithomancer** (`lithomancer`) | 10 | 1 | 100 | 5 | `ferric_bulwark`, `iron_mend` (Support), `magma_fissure` (AoE Zone), `purifying_pulse` (Support) |
-
-### Magitech-AI Opposition (`Faction.MAGITECH = 1`)
-Rendered in `UnitController` with distinct procedurally striped canvas textures, hexagonal base rings, and an Archon crown halo (`51430a1`):
-
-| Enemy (`key`) | HP | Armor | SPD | Move | Base Crit | Skills |
+| Class (`key`) | Starter Attrs (`STR/DEX/INT/FAI`) | HP | Armor | SPD | Move | Skills (`4` per class, incl. Support Act-then-Move) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Striker-Shell** (`striker_shell`) | 7 | 0 | 120 | 7 | 15% | `phase_lunge`, `rending_slash` |
-| **Aether-Fusilier** (`aether_fusilier`) | 8 | 0 | 100 | 5 | 10% | `suppressive_beam`, `arcane_mark` |
-| **Archon-Vessel** (`archon_vessel`) | 14 | 2 | 85 | 4 | 10% | `telegraphed_rift` (AT +40 detonation), `siphon_ward` |
+| **Knight** (`knight`) | `3 / 1 / 0 / 2` | 26 | 2 | 95 | 5 | `shield_bash`, `aegis_stance` (Support), `radiant_sanctum` (AoE Zone), `bastion_ward` (Support) |
+| **Ranger** (`ranger`) | `0 / 4 / 1 / 1` | 20 | 0 | 115 | 6 | `pinning_shot`, `radiant_execution`, `venomous_cloud` (AoE Zone), `guiding_beacon` (Support) |
+| **Stormcaller** (`stormcaller`) | `0 / 2 / 4 / 0` | 20 | 0 | 105 | 5 | `arc_bolt`, `gale_surge`, `glacial_rime` (AoE Zone), `chrono_surge` (Support) |
+| **Lithomancer** (`lithomancer`) | `2 / 0 / 3 / 1` | 24 | 1 | 100 | 5 | `ferric_bulwark`, `iron_mend` (Support), `magma_fissure` (AoE Zone), `purifying_pulse` (Support) |
+
+### Magitech-AI Opposition & Training Dummies (`Faction.MAGITECH_AI = 1`)
+| Enemy (`key`) | HP (W1) | Armor | SPD | Category / Weaknesses (`1.30×` / `1.50×` Ward) | Resistances (`0.75×`) | Skills |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **Striker-Shell** (`striker_shell`) | 18 | 1 | 120 | Heavy Shell · `STR, FIRE, POISON` | `UNFLANKED_LIGHT` | `phase_lunge`, `rending_slash` |
+| **Aether-Fusilier** (`aether_fusilier`) | 16 | 0 | 100 | Arcane Caster · `FAI, RADIANT, DEX` | `WARDED_PHYSICAL` | `suppressive_beam`, `arcane_mark` |
+| **Archon-Vessel** (`archon_vessel`) | 26 | 2 | 85 | Arcane Caster · `FAI, RADIANT, DEX` | `WARDED_PHYSICAL` | `telegraphed_rift`, `siphon_ward` |
+
+`DUMMY_BLUEPRINTS` (`dummy_neutral`, `dummy_heavy`, `dummy_arcane`, `dummy_agile`, `dummy_construct`) are isolated from normal dungeon spawners and used exclusively in the **Live 3D Damage Lab**.
 
 ---
 
 ## Turn Structure, AP & AT Timeline (`src/battle/combatManager.js`)
 
-- **Action Points:** Each unit begins its turn with **2 AP** (`AT_BONUSES = ['CRIT', 'HEAL', 'ZERO_AP']` randomly boost timeline slots).
-- **Act-then-Move Support:** Skills with `isSupport: true` (`aegis_stance`, `bastion_ward`, `guiding_beacon`, `chrono_surge`, `iron_mend`, `purifying_pulse`) cost `1 AP` without ending the turn if Move (`1 AP`) remains; offensive attacks/skills end the turn.
+- **Action Points:** Each unit begins its turn with **2 AP** (`AT_BONUSES = ['CRIT', 'HEAL', 'ZERO_AP']`, capped at 1 slot per 4 units).
+- **Act-then-Move Support:** Skills with `isSupport: true` (`aegis_stance`, `bastion_ward`, `guiding_beacon`, `chrono_surge`, `iron_mend`, `purifying_pulse`) cost `1 AP` without ending the turn if Move (`1 AP`) remains; offensive attacks/skills end the turn, and `HEAL_BUFF` / `WARD_AOE` scale with caster `FAI` (`SupportMult`).
 - **Enemy action pacing:** AI turns pause between follow-up actions and before the timeline advances after a turn-ending action. Pauses scale with game speed and vary by action type, with presentation-only timing jitter.
-- **Defense & Reactions:** `GUARD` / `HUNKERED` doubles effective cover defense (`2×`), `OVERWATCH` triggers reaction shots on movement (blocked by `PINNED`), and `aegis_stance` provides `50%` mitigation + melee auto-counter.
+- **Defense & Reactions:** `GUARD` / `HUNKERED` doubles effective cover defense (`2×`) and grants `+25%` Status Resist; `OVERWATCH` triggers reaction shots (`-15%` Aim, blocked by `PINNED`); `aegis_stance` provides `50%` mitigation + melee auto-counter.
 - **Roguelike Run Loop:** HP & Armor carry over between waves (`saveSquadRunState`), with a 2-choice **Tactical Relic Draft** between waves.
 
 ---
 
-## Damage Math & Elevation Rules (`src/battle/damageCalculator.js`)
+## Dynamic Damage Math (`src/battle/damageCalculator.js`)
 
-- **Aim & Cover:** Base aim is modified by cover (`HALF`, `FULL`, `HUNKERED` 2× defense), Flanking (cancels directional cover), Elevation (`+10%` higher, `+15%` ≥2 tiers higher, `-10%` uphill), Statuses (`FOCUSED` +15%, `POISONED` -15%, `MARKED` +15% enemy hit, `SUPPRESSED` -25%), and clamped to **`[5, 100]`**.
-- **Ranged Reach Scaling:** Attacks get `+1` range per `1` elevation above target (`+2` on `y >= 2` drop) and `-1` when shooting steeply uphill (min 2); melee range stays `1`.
-- **Projectile Distance Curves (`getDistanceModifiers`):**
-  - `short`: `<=2` tiles `+10% Aim, +1 DMG`; `>=5` `-5%/tile` (max -15%).
-  - `medium`: `<=2` `+5% Aim`; `>=6` `-5%/tile` (max -15%), `-1 DMG` at `>=8`.
-  - `long`: `<=2` `-15% Aim` (Point-Blank); `4–7` `+5% Aim` (Optimal); `>=9` `-5%/tile` (max -10%).
-- **Mitigation & Synergies (`resolveAttack`):** Shield absorbs damage before HP; `SHOCKED` adds `+2` damage; `0.7×` secondary AoE splash falloff; `Drop-Strike` adds `+1` damage when striking from higher elevation; Knockback (`resolveKnockback`) checks wall slams (`+2` dmg) and multi-tier ledge drops (`dropTiers` fall damage) and blocks knocking upward without stairs.
+- **Hit% & Crit%:**
+  - `Hit% = clamp(BaseAim + SkillAim - CoverDef ± Elev(±15%) ± RangeMod - TargetEvasion + StatusMods, 5, 95)`
+  - `Crit% = clamp(CritChance + (Flanked ? 25 : 0) + SkillCrit, 0, 95)` (AT-Bar Crit slot grants `100%`).
+  - **Graze Mitigation:** Any miss within `10%` of `Hit%` resolves as `GRAZE` for `50%` scaled damage (min `1 DMG`), `+10 AT Delay`, never crits.
+- **Deterministic Damage & Multiplier Cap:** Exact spec math (`DAMAGE_VARIANCE = 0`) with `Mult_Total` capped at **`1.75×`** (or **`2.25×`** when target has `StatusType.STAGGERED`).
+- **Shield-before-Armor Waterfall (`computeShieldArmorWaterfall`):** Shield absorbs first (`1:1`), amplified against Shields by `max(affinity.shieldShredMult, Radiant/Lightning ? 1.50 : 1.00) × AntiWardMult`; overflow reduces by `EffectiveArmor` (min `1 DMG`).
+- **Ranged Reach & Distance Curves (`getDistanceModifiers`):** `short` (`<=2`: +10% Aim/+1 DMG), `medium` (`>=9`: `-5%/t`, `>=10`: -1 DMG), `long` (`<=3`: -35% Point-Blank, `9-15`: +15% Optimal).
+
+---
+
+## Live 3D Damage Lab Widget (`src/battle/damageLabRoom.js`, `src/ui/damageLabPanel.js`)
+
+- Accessible via **Damage Lab** button in top HUD (`CombatManager.startDamageLab` / `exitDamageLab`).
+- Spawns a `14×14` single proving room (`generateDamageLabRoom()`) with open center lane, Low/High cover, `elev 1/2` perches, and sunken `-1` basin hosting 1 player + 4 dumb skip-turn dummies (`isDummy: true`, Victory modal suppressed).
+- Allows live player class switching (`swapLabPlayer`), Rank presets, real-time `STR/DEX/INT/FAI` sliders (`applyStatUpdate`), Roll Mode overrides (`RNG/HIT/CRIT/GRAZE/MISS`), Sandbox `Inf AP / 0 CD`, `Auto-Heal Dummies`, dummy archetype/stat editing (`updateLabDummy`), and real-time Formula Inspector updates on hover, hit, and slider drag.
 
 ---
 
 ## Lingering AoE Zones & Elemental Overlaps
 
-Active zones in `combatManager.lingeringZones` (`CONSECRATED`, `TOXIC_MIRE`, `BLACK_ICE`, `MOLTEN_SLAG`, `ELECTRIFIED`, `HAZARD`, `RIFT`) tick at turn start and trigger combos via `_resolveZoneOverlaps`:
+Active zones in `combatManager.lingeringZones` (`CONSECRATED`, `TOXIC_MIRE`, `BLACK_ICE`, `MOLTEN_SLAG`, `ELECTRIFIED`, `HAZARD`, `RIFT`) scale with caster `INT`/`FAI`, mitigate via defender `INT` `HazardResist%`, tick at turn start (and immediately when knocked into a zone via `Shield Bash`), and trigger combos (`IGNITION`, `PURGE`, `CONDUCTIVE_FLOOD`, `WIND_DISPERSAL`).
 
 | New Zone × Existing Zone | Reaction | Effect |
 | :--- | :--- | :--- |
@@ -54,7 +82,7 @@ Active zones in `combatManager.lingeringZones` (`CONSECRATED`, `TOXIC_MIRE`, `BL
 | (`HAZARD` / `ELECTRIFIED`) × `BLACK_ICE` | **CONDUCTIVE_FLOOD** | Melts ice into `3` dmg + `SHOCKED` electrified water (`ELECTRIFIED`, 1T) |
 | `HAZARD` (Gale Surge) × `TOXIC_MIRE` | **WIND_DISPERSAL** | Blows away toxic cloud cells immediately |
 
-- **Statuses (`StatusType` in `src/data/statuses.js` — 15 total):** `NONE`, `PINNED` (-2 Move, blocks Overwatch), `SHOCKED` (+2 incoming dmg), `BLEEDING`, `BURNING`, `POISONED` (-15% Aim), `CHILLED` (-2 Move), `MARKED` (+15% attacker Hit), `SUPPRESSED` (-25% Aim + overwatch trap), `AEGIS_STANCE`, `IRON_ARMOR`, `HUNKERED` (2× cover def), `FOCUSED` (+15% Aim), `IMMUNE` (blocks negative statuses), `HASTED` (+1 Move).
+- **Statuses (`StatusType` in `src/data/statuses.js` — 16 total):** Adds `STAGGERED` (Organ Backfire / Boss Stagger `2.25×` multiplier cap) alongside `NONE`, `PINNED` (-2 Move, blocks Overwatch), `SHOCKED` (+2 incoming dmg), `BLEEDING`, `BURNING`, `POISONED` (-15% Aim), `CHILLED` (-2 Move), `MARKED` (+15% attacker Hit), `SUPPRESSED` (-25% Aim + overwatch trap), `AEGIS_STANCE`, `IRON_ARMOR`, `HUNKERED` (2× cover def), `FOCUSED` (+15% Aim), `IMMUNE` (blocks negative statuses), `HASTED` (+1 Move).
 
 ---
 

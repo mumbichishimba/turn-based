@@ -540,6 +540,11 @@ export class BattleHUD {
       .map((s) => `<span class="plate-tag debuff">${s.type.replace('_', ' ')} (${s.turnsLeft})</span>`)
       .join('');
 
+    const resolved = unit.getResolvedStats ? unit.getResolvedStats() : null;
+    const attrTag = resolved
+      ? `<div class="unit-statuses"><span class="plate-tag">${isEnemy ? (unit.data.enemyCategory || 'AI') : `STR ${resolved.str} · DEX ${resolved.dex} · INT ${resolved.int} · FAI ${resolved.fai}`}</span><span class="plate-tag">EVA ${resolved.evasion}% · CRT ${resolved.critChance}%</span></div>`
+      : '';
+
     this.unitCardEl.innerHTML = `
       <div class="unit-card-head">
         <span class="unit-card-name">${unit.data.name}</span>
@@ -557,6 +562,7 @@ export class BattleHUD {
         <div class="unit-stat">MOV <strong>${unit.getEffectiveMoveRange()}</strong></div>
         <div class="unit-stat">SPD <strong>${unit.spd}</strong></div>
       </div>
+      ${attrTag}
       ${statusTags ? `<div class="unit-statuses">${statusTags}</div>` : ''}
     `;
     gsap.fromTo(this.unitCardEl.querySelectorAll('.unit-stat'), {
@@ -783,14 +789,14 @@ export class BattleHUD {
       this.academyContentEl.innerHTML = `
         <div class="academy-grid">
           <div class="academy-card"><h3>Two-Step Confirm & AT Ghost</h3><div>Click once to preview your action and AT-Bar shift; click again or press Space to commit.</div></div>
-          <div class="academy-card"><h3>Cover & High Ground</h3><div>Half Cover +20% Def · Full Cover +40% Def · High Ground +10% Aim · Flanked +15% Crit.</div></div>
+          <div class="academy-card"><h3>Cover, Evasion & Affinities</h3><div>Low Cover -20% · High Cover -40% · High Ground ±15% · Flank +25% Crit · 10% Graze · Weak 1.30× / Resist 0.75× · Cap 1.75× (2.25× Staggered).</div></div>
         </div>`;
     } else if (tab === 'research') {
       this.academyContentEl.innerHTML = `
         <div class="academy-grid">
-          <div class="academy-card"><h3>Striker-Shell</h3><div>SPD 120 · Phase Lunge (ignores Overwatch) &amp; Rending Slash (-2 Armor, Bleed).</div></div>
-          <div class="academy-card"><h3>Aether-Fusilier</h3><div>SPD 100 · Suppressive Beam (reaction shot on move) &amp; Arcane Mark (+15% Hit).</div></div>
-          <div class="academy-card"><h3>Archon-Vessel</h3><div>SPD 85 · Telegraphed Rift (3×3 blast at AT +40) &amp; Siphon Ward (+3 Shield).</div></div>
+          <div class="academy-card"><h3>Striker-Shell</h3><div>Heavy Shell (Weak: STR/Fire/Poison) · Phase Lunge &amp; Rending Slash (Bleed, Armor Shred W2+).</div></div>
+          <div class="academy-card"><h3>Aether-Fusilier</h3><div>Arcane Caster (Weak: FAI/Radiant/DEX) · Suppressive Beam &amp; Arcane Mark (-10% Cover, +15% Aim).</div></div>
+          <div class="academy-card"><h3>Archon-Vessel</h3><div>Arcane Caster (Weak: FAI/Radiant/DEX) · Telegraphed Rift (3×3 blast) &amp; Siphon Ward (Shield).</div></div>
         </div>`;
     } else {
       this.academyContentEl.innerHTML = `
