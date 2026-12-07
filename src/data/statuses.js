@@ -18,6 +18,25 @@ export const StatusType = Object.freeze({
   PANICKED: 'PANICKED'          // -20% Aim, -1 Move, blocks Overwatch (resistible via Willpower save)
 });
 
+export const STATUS_COLORS = Object.freeze({
+  [StatusType.PINNED]: 0xf59e0b,
+  [StatusType.SHOCKED]: 0x38bdf8,
+  [StatusType.BLEEDING]: 0xef4444,
+  [StatusType.BURNING]: 0xf97316,
+  [StatusType.POISONED]: 0x4ade80,
+  [StatusType.CHILLED]: 0x7dd3fc,
+  [StatusType.MARKED]: 0xfacc15,
+  [StatusType.SUPPRESSED]: 0x94a3b8,
+  [StatusType.AEGIS_STANCE]: 0x38bdf8,
+  [StatusType.IRON_ARMOR]: 0xcbd5e1,
+  [StatusType.HUNKERED]: 0xf59e0b,
+  [StatusType.FOCUSED]: 0xfacc15,
+  [StatusType.IMMUNE]: 0x34d399,
+  [StatusType.HASTED]: 0x22d3ee,
+  [StatusType.STAGGERED]: 0xd946ef,
+  [StatusType.PANICKED]: 0xa78bfa
+});
+
 export const NEGATIVE_STATUSES = new Set([
   StatusType.PINNED,
   StatusType.SHOCKED,

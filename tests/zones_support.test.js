@@ -8,7 +8,7 @@ import { UnitController } from '../src/battle/unitController.js';
 import { UNIT_BLUEPRINTS } from '../src/data/units.js';
 import { SKILLS } from '../src/data/skills.js';
 import { BASIC_ATTACKS } from '../src/data/basicAttacks.js';
-import { StatusType } from '../src/data/statuses.js';
+import { STATUS_COLORS, StatusType } from '../src/data/statuses.js';
 import { calculateAttackPreview } from '../src/battle/damageCalculator.js';
 
 function createCombatRig() {
@@ -68,6 +68,25 @@ describe('Lingering AoE Zones, Elemental Overlaps & Support Actions', () => {
     const applied = knight.addStatus(StatusType.SHOCKED, 1);
     assert.equal(applied, false, 'IMMUNE blocks negative statuses');
     assert.equal(knight.hasStatus(StatusType.SHOCKED), false);
+  });
+
+  it('updates the status-specific ring on apply, refresh, cleanse, and expiry', () => {
+    const { scene, grid } = createCombatRig();
+    const knight = new UnitController('p0', UNIT_BLUEPRINTS.knight, { x: 3, y: 3 }, grid, scene);
+
+    knight.addStatus(StatusType.BURNING, 2);
+    assert.equal(knight._statusRing.visible, true);
+    assert.equal(knight._statusRingMat.color.getHex(), STATUS_COLORS[StatusType.BURNING]);
+
+    knight.addStatus(StatusType.POISONED, 1);
+    assert.equal(knight._statusRingMat.color.getHex(), STATUS_COLORS[StatusType.POISONED]);
+
+    knight.onTurnStart();
+    assert.equal(knight.hasStatus(StatusType.POISONED), false);
+    assert.equal(knight._statusRingMat.color.getHex(), STATUS_COLORS[StatusType.BURNING]);
+    knight.clearStatuses();
+    assert.equal(knight.statuses.length, 0);
+    knight.dispose();
   });
 
   it('resolves Elemental Zone Overlaps: Ignition, Purge, Conductive Flood, and Wind Dispersal', () => {

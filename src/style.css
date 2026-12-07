@@ -133,6 +133,43 @@ body {
   z-index: 18;
 }
 
+.town-interaction-prompt {
+  position: absolute;
+  z-index: 14;
+  max-width: min(280px, calc(100vw - 24px));
+  padding: 8px 12px;
+  border: 1px solid rgba(250, 204, 21, 0.62);
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.92);
+  color: #fef3c7;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+  text-align: center;
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.8);
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.town-interaction-prompt[hidden] {
+  display: none;
+}
+
+.is-town-hub #hud-at-bar,
+.is-town-hub #hud-combat-log-wrap,
+.is-town-hub #minimap-canvas,
+.is-town-hub #select-room-type,
+.is-town-hub #seed-badge,
+.is-town-hub #btn-speed,
+.is-town-hub #btn-layer-view,
+.is-town-hub #btn-damage-lab,
+.is-town-hub #btn-room-viewer,
+.is-town-hub #btn-new-map,
+.is-town-hub #btn-fow-toggle {
+  display: none !important;
+}
+
 .float-num {
   position: absolute;
   font-family: var(--font-mono);

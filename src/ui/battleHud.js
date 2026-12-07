@@ -62,6 +62,7 @@ export class BattleHUD {
     this.progression = callbacks.progression || null;
     this.onProgressionChanged = callbacks.onProgressionChanged || null;
     this.onDeployActiveSquad = callbacks.onDeployActiveSquad || null;
+    this.onReturnToHub = callbacks.onReturnToHub || null;
 
     this.unitPlatesEl = document.getElementById('unit-plates');
     this.floatingNumbersEl = document.getElementById('floating-numbers');
@@ -110,6 +111,7 @@ export class BattleHUD {
     this.battleEndTitleEl = document.getElementById('battle-end-title');
     this.battleEndSubtitleEl = document.getElementById('battle-end-subtitle');
     this.btnRedeploy = document.getElementById('btn-redeploy');
+    this.btnReturnToHub = document.getElementById('btn-return-hub');
     this.btnExportActions = document.getElementById('btn-export-actions');
 
     this._renderFloorTypeOptions();
@@ -217,6 +219,22 @@ export class BattleHUD {
     this.animateModalClose(this.missionModalEl);
   }
 
+  openAcademy(tab = this.activeAcademyTab) {
+    this.closeMenuDrawer();
+    this.activeAcademyTab = tab;
+    this._renderAcademyTab(tab);
+    this.animateModalOpen(this.academyModalEl);
+  }
+
+  openMissionSetup() {
+    this.closeMenuDrawer();
+    this.selectedRoom = this.selectRoomType.value;
+    this.missionModalEl.querySelectorAll('#mission-room-grid .mission-card').forEach((card) => {
+      card.classList.toggle('is-selected', card.dataset.room === this.selectedRoom);
+    });
+    this.animateModalOpen(this.missionModalEl);
+  }
+
   animateModalOpen(modal) {
     if (!modal) return;
     modal.hidden = false;
@@ -316,6 +334,8 @@ export class BattleHUD {
     setupAvailable = false
   ) {
     this.latestPayload = null;
+    this.atBarEl.hidden = false;
+    this.combatLogWrapEl.hidden = false;
     this.setFloorReadout(`FLOOR ${String(wave).padStart(2, '0')}/${String(maxWaves).padStart(2, '0')}`, 'ROAM');
     if (this.meleeTrayEl) {
       this.meleeTrayEl.hidden = true;
@@ -365,6 +385,29 @@ export class BattleHUD {
     `;
     document.getElementById('btn-field-strike')?.addEventListener('click', () => onFieldStrike?.());
     document.getElementById('btn-start-ambush')?.addEventListener('click', () => onStartAmbush?.());
+  }
+
+  renderTownHub(leader, units = []) {
+    this.latestPayload = null;
+    this.setFloorReadout('GUILD HALL', 'HOME BASE');
+    this.atBarEl.hidden = true;
+    this.combatLogWrapEl.hidden = true;
+    this.atBarEl.classList.add('is-compact');
+    this.loadoutTrayEl.hidden = true;
+    this.meleeTrayEl.hidden = true;
+    this.loadoutTrayEl.innerHTML = '';
+    this.meleeTrayEl.innerHTML = '';
+    this.actionBarEl.classList.remove('is-combat-actions', 'is-staged-actions', 'is-ambush-setup');
+    this.renderUnitCard(leader);
+    this.renderEconomyCard(leader, null, { mode: 'TOWN_HUB', units });
+    this.renderCombatLog([]);
+    this.actionBarEl.innerHTML = `
+      <div class="roam-summary">
+        <span class="action-key">GUILD HUB</span>
+        <span class="action-label">WASD / Click: Move · Shift: Sprint · E: Interact · 1–4: Select</span>
+        <span class="action-meta">Visit the Guild Hall, plaza, workshop, infirmary, market, or north gate.</span>
+      </div>
+    `;
   }
 
   renderAmbushSetup({ units, selectedUnit, round, actedIds, busy, onSelect, onHold, onCancel, onCommit, onNextRound }) {
@@ -1057,6 +1100,28 @@ export class BattleHUD {
       return;
     }
 
+    if (modeMeta?.mode === 'TOWN_HUB') {
+      const ready = (modeMeta.units || []).filter((u) => !u.isDead()).length;
+      this.economyCardEl.innerHTML = `
+        <div class="hud-pod-tab">GUILD STATUS</div>
+        <div class="econ-tiles">
+          <div class="econ-tile is-move">
+            <span class="econ-num">${ready}</span>
+            <span class="econ-lbl">SQUAD READY</span>
+          </div>
+          <div class="econ-tile is-action">
+            <span class="econ-num">SAFE</span>
+            <span class="econ-lbl">NO PATROLS</span>
+          </div>
+        </div>
+        <div class="econ-gauge-row">
+          <span class="econ-gauge-lbl">NEXT</span>
+          <span class="econ-gauge-val">NORTH GATE</span>
+        </div>
+      `;
+      return;
+    }
+
     if (!unit) {
       this.economyCardEl.innerHTML = `<div class="hud-pod-tab">TURN ECONOMY</div><div class="unit-card-empty">Timeline…</div>`;
       return;
@@ -1258,9 +1323,7 @@ export class BattleHUD {
     });
 
     this.btnAcademy?.addEventListener('click', () => {
-      this.closeMenuDrawer();
-      this._renderAcademyTab(this.activeAcademyTab);
-      this.animateModalOpen(this.academyModalEl);
+      this.openAcademy();
     });
     this.btnCloseAcademy?.addEventListener('click', () => {
       this.animateModalClose(this.academyModalEl);
@@ -1270,12 +1333,7 @@ export class BattleHUD {
     });
 
     this.btnMissionSetup?.addEventListener('click', () => {
-      this.closeMenuDrawer();
-      this.selectedRoom = this.selectRoomType.value;
-      this.missionModalEl.querySelectorAll('#mission-room-grid .mission-card').forEach((c) => {
-        c.classList.toggle('is-selected', c.dataset.room === this.selectedRoom);
-      });
-      this.animateModalOpen(this.missionModalEl);
+      this.openMissionSetup();
     });
     this.btnCloseMission?.addEventListener('click', () => {
       this.animateModalClose(this.missionModalEl);
@@ -1315,6 +1373,11 @@ export class BattleHUD {
       this.animateModalClose(this.battleEndEl);
       const nextWave = Number(this.btnRedeploy.dataset.nextWave || 1);
       this.onRedeploy?.(this.selectRoomType.value, this.getMissionOptions(), nextWave);
+    });
+
+    this.btnReturnToHub?.addEventListener('click', () => {
+      this.animateModalClose(this.battleEndEl);
+      this.onReturnToHub?.();
     });
 
     this.btnExportActions?.addEventListener('click', () => {

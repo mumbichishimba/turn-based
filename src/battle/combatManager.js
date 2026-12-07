@@ -161,6 +161,35 @@ export class CombatManager {
     return u;
   }
 
+  createHubParty(spawnCells) {
+    for (const unit of this.units) unit.dispose();
+    this.clearLingeringZones();
+
+    this.units = [];
+    this.pods = [];
+    this.timeline = [];
+    this.activeUnit = null;
+    this.dungeonFloor = null;
+    this.dungeonState = null;
+    this.logs = [];
+    this.winner = null;
+    this.wave = 1;
+    this.isBusy = false;
+    this.state = CombatState.BATTLE_START;
+    this.missionOptions = {};
+
+    const roster = this.progression
+      ? this.progression.getActiveSquadKeys()
+      : ['knight', 'ranger', 'stormcaller', 'lithomancer'];
+    const players = roster.map((key, index) => {
+      const spawn = spawnCells[index] || spawnCells[0];
+      const unit = this._spawnRadiantUnit(`p_${index}`, key, spawn);
+      this.units.push(unit);
+      return unit;
+    });
+    return players;
+  }
+
   getLingeringZoneAt(x, y) {
     for (const z of this.lingeringZones) {
       if (z.cells.some((c) => c.x === x && c.y === y)) return z;
@@ -753,7 +782,7 @@ export class CombatManager {
   healOrRespawnLabDummies() {
     const dummies = this.units.filter((u) => u.isDummy);
     for (const d of dummies) {
-      d.statuses = [];
+      d.clearStatuses();
       d.cooldowns.clear();
       d.armor = d.data.armor ?? 0;
       d.applyStatUpdate({

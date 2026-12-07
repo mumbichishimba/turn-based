@@ -83,6 +83,7 @@ export const SHARED_GEOS = {
   enemyBaseRing: registerShared(new THREE.RingGeometry(0.58, 0.76, 6)),
   archonCrownRing: registerShared(new THREE.TorusGeometry(0.46, 0.055, 8, 6)),
   unitActiveRing: registerShared(new THREE.RingGeometry(0.76, 0.88, 32)),
+  unitStatusRing: registerShared(new THREE.RingGeometry(0.92, 1.08, 32)),
   tilePlane: registerShared(new THREE.PlaneGeometry(1.82, 1.82))
 };
 

@@ -10,6 +10,7 @@ import { CombatManager, CombatState } from './battle/combatManager.js';
 import { EnemyAI } from './battle/enemyAI.js';
 import { calculateAttackPreview } from './battle/damageCalculator.js';
 import { SceneController } from './scene/sceneController.js';
+import { buildTownHub } from './scene/townHubBuilder.js';
 import { BattleHUD } from './ui/battleHud.js';
 import { DebugPanel } from './ui/debugPanel.js';
 import { FreeRoamController } from './roam/freeRoamController.js';
@@ -27,7 +28,7 @@ const session = getSessionConfig();
 const canvas = document.getElementById('scene-canvas');
 const progression = new CampaignProgression();
 
-let gameMode = 'FREE_ROAM'; // 'FREE_ROAM' | 'AMBUSH_SETUP' | 'TRANSITION_TO_COMBAT' | 'TURN_BASED_COMBAT'
+let gameMode = 'TOWN_HUB'; // 'TOWN_HUB' | 'FREE_ROAM' | 'AMBUSH_SETUP' | 'TRANSITION_TO_COMBAT' | 'TURN_BASED_COMBAT'
 let inputMode = 'move';
 let stagedAction = null;
 let latestPayload = null;
@@ -49,6 +50,7 @@ const hud = new BattleHUD({
   onMeleeDirection: setMeleeApproachDirection,
   onRoomChange: (room, opts) => restartBattle(room, opts, 1),
   onMissionDeploy: (room, opts) => restartBattle(room, opts, 1),
+  onReturnToHub: () => enterTownHub(),
   onProgressionChanged: () => {
     if (!combatManager.damageLabMode) {
       for (const u of combatManager.units) {
@@ -113,6 +115,8 @@ const enemyAI = new EnemyAI();
 const patrolMgr = new PatrolManager(sceneCtrl.grid, sceneCtrl.scene);
 const freeRoam = new FreeRoamController(sceneCtrl.grid, [], sceneCtrl, sceneCtrl.vfx, triggerCombatFromRoam);
 const minimap = new Minimap(document.getElementById('minimap-canvas'));
+const townInteractionPrompt = document.getElementById('town-interaction-prompt');
+let townHubLayout = null;
 
 const combatManager = new CombatManager(
   sceneCtrl.grid,
@@ -381,15 +385,121 @@ function updateFreeRoamVisibility(force = false) {
 }
 
 function enterFreeRoamMode() {
+  document.getElementById('app')?.classList.remove('is-town-hub');
+  if (townInteractionPrompt) townInteractionPrompt.hidden = true;
   document.getElementById('app')?.classList.remove('has-ambush-dock');
   patrolMgr.setAmbushSetup(false);
   gameMode = 'FREE_ROAM';
   sceneCtrl.panKeysEnabled = false;
   sceneCtrl.clearOverlays();
   patrolMgr.setVisible(true);
+  freeRoam.strikeRangeRing.visible = true;
   freeRoam.enterFreeRoam();
   updateFreeRoamVisibility(true);
   refreshFreeRoamHud();
+}
+
+function getNearbyTownStation(maxDistance = 5.2) {
+  const leader = freeRoam.leader;
+  if (!leader || !townHubLayout) return null;
+  let nearest = null;
+  let nearestDistance = maxDistance;
+  for (const station of townHubLayout.stations) {
+    const worldPos = sceneCtrl.grid.gridToWorld(station.cell.x, station.cell.y);
+    const distance = Math.hypot(
+      leader.mesh.position.x - worldPos.x,
+      leader.mesh.position.z - worldPos.z
+    );
+    if (distance < nearestDistance) {
+      nearest = station;
+      nearestDistance = distance;
+    }
+  }
+  return nearest;
+}
+
+function interactWithTownStation(station) {
+  if (!station || gameMode !== 'TOWN_HUB') return;
+  if (station.action === 'missions') hud.openMissionSetup();
+  else hud.openAcademy(station.action);
+}
+
+function updateTownHubPrompt() {
+  if (!townInteractionPrompt || gameMode !== 'TOWN_HUB') return;
+  const station = getNearbyTownStation();
+  if (!station) {
+    townInteractionPrompt.hidden = true;
+    return;
+  }
+  const position = sceneCtrl.grid.gridToWorld(station.cell.x, station.cell.y, 2.7);
+  const screen = sceneCtrl.projectToScreen(position);
+  townInteractionPrompt.textContent = `[E] ${station.title}`;
+  townInteractionPrompt.style.left = `${Math.max(140, Math.min(window.innerWidth - 140, screen.x))}px`;
+  townInteractionPrompt.style.top = `${Math.max(74, screen.y)}px`;
+  townInteractionPrompt.hidden = false;
+}
+
+function enterTownHub() {
+  cancelStagedAction();
+  hud.closeModals();
+  freeRoam.exitFreeRoam();
+  patrolMgr.setAmbushSetup(false);
+  patrolMgr.setVisible(false);
+  patrolMgr.initPods([]);
+  combatManager.clearLingeringZones();
+  sceneCtrl.vfx.reset();
+  sceneCtrl.clearOverlays();
+
+  const players = combatManager.units.filter((unit) => unit.data.faction === Faction.RADIANT);
+  for (const unit of combatManager.units) {
+    if (unit.data.faction !== Faction.RADIANT) unit.dispose();
+  }
+
+  townHubLayout = buildTownHub(sceneCtrl.grid);
+  if (players.length === 0) {
+    players.push(...combatManager.createHubParty(townHubLayout.spawnCells));
+  } else {
+    combatManager.units = players;
+    combatManager.pods = [];
+    combatManager.timeline = [];
+    combatManager.activeUnit = null;
+    combatManager.dungeonFloor = null;
+    combatManager.dungeonState = null;
+    combatManager.state = CombatState.BATTLE_START;
+    for (const unit of players) unit.setActiveHighlight(false);
+  }
+  combatManager.tileVolatility.clear();
+
+  players.forEach((unit, index) => {
+    const spawn = townHubLayout.spawnCells[index] || townHubLayout.spawnCells[0];
+    unit.gridPos = { x: spawn.x, y: spawn.y };
+    unit.surfaceId = 'surface_0';
+    unit.mesh.position.copy(sceneCtrl.grid.gridToWorld(spawn.x, spawn.y, 0.9));
+    if (unit.isDead()) {
+      unit.mesh.visible = false;
+    } else {
+      unit.mesh.visible = true;
+      sceneCtrl.grid.setOccupant(spawn.x, spawn.y, unit);
+    }
+  });
+
+  freeRoam.setUnits(players);
+  freeRoam.strikeRangeRing.visible = false;
+  freeRoam.enterFreeRoam();
+  sceneCtrl.panKeysEnabled = false;
+  sceneCtrl.desiredTarget.set(24, 0, 24);
+  sceneCtrl.desiredRadius = 66;
+  sceneCtrl.currentRadius = 66;
+  sceneCtrl.desiredPitch = Math.PI * 42 / 180;
+  sceneCtrl.cameraPitch = sceneCtrl.desiredPitch;
+  sceneCtrl.scene.background.setHex(0x9eb7bc);
+  minimap.setFloor(null);
+  document.getElementById('app')?.classList.remove('has-ambush-dock');
+  document.getElementById('app')?.classList.add('is-town-hub');
+  if (townInteractionPrompt) townInteractionPrompt.hidden = true;
+  hud.renderRelicPills([]);
+  hud.renderTownHub(freeRoam.leader, players);
+  gameMode = 'TOWN_HUB';
 }
 
 async function triggerCombatFromRoam(encounter) {
@@ -428,6 +538,13 @@ function restartBattle(room, opts, wave = 1) {
   hud.clearGhostTargetBadges();
   sceneCtrl.clearOverlays();
   sceneCtrl.vfx.reset();
+  document.getElementById('app')?.classList.remove('is-town-hub');
+  if (townInteractionPrompt) townInteractionPrompt.hidden = true;
+  sceneCtrl.scene.background.setHex(0x0d1118);
+  sceneCtrl.desiredRadius = 42;
+  sceneCtrl.currentRadius = 42;
+  sceneCtrl.desiredPitch = Math.atan(1 / Math.SQRT2);
+  sceneCtrl.cameraPitch = sceneCtrl.desiredPitch;
   const { playerUnits, pods, floor } = combatManager.setupRoamArena(room, opts, wave);
   hud.renderRelicPills(combatManager.runRelics.map(getRelicById).filter(Boolean));
   freeRoam.setUnits(playerUnits);
@@ -633,6 +750,18 @@ function buildCandidateAction(cell) {
 }
 
 function handleTileClick(cell) {
+  if (gameMode === 'TOWN_HUB') {
+    const station = townHubLayout?.stations.find((item) =>
+      item.cell.x === cell.x && item.cell.y === cell.y
+    );
+    if (station && getNearbyTownStation()?.id === station.id) {
+      interactWithTownStation(station);
+      return;
+    }
+    freeRoam.setClickDestination(cell);
+    return;
+  }
+
   if (gameMode === 'AMBUSH_SETUP') {
     if (ambushTurnBusy) return;
     for (const pod of patrolMgr.pods) {
@@ -748,6 +877,18 @@ function handleTileHover(cell, pointerPos) {
       surfaceId: leader.surfaceId || 'surface_0'
     };
     const path = sceneCtrl.grid.getMovePath(startCell, cell);
+    if (path.length > 1) sceneCtrl.showHoverMoveAndTarget(path, cell);
+    return;
+  }
+
+  if (gameMode === 'TOWN_HUB') {
+    const leader = freeRoam.leader;
+    if (!leader) return;
+    const start = {
+      ...sceneCtrl.grid.worldToGrid(leader.mesh.position),
+      surfaceId: leader.surfaceId || 'surface_0'
+    };
+    const path = sceneCtrl.grid.getMovePath(start, cell);
     if (path.length > 1) sceneCtrl.showHoverMoveAndTarget(path, cell);
     return;
   }
@@ -938,6 +1079,7 @@ combatManager.onVisibilityChanged = () => {
 };
 
 function toggleFogOfWar() {
+  if (gameMode === 'TOWN_HUB') return;
   const next = !sceneCtrl.grid.fogEnabled;
   sceneCtrl.grid.setFogEnabled(next);
   combatManager.fowDisabled = !next;
@@ -1002,7 +1144,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (k === 'q') { sceneCtrl.snapRotate(-1); return; }
-  if (k === 'e') { sceneCtrl.snapRotate(1); return; }
+  if (k === 'e' && gameMode !== 'TOWN_HUB') { sceneCtrl.snapRotate(1); return; }
   if (k === 'l') { toggleLayerView(); return; }
   if (k === 'g') { toggleFogOfWar(); return; }
 
@@ -1027,6 +1169,16 @@ window.addEventListener('keydown', (e) => {
       freeRoam.attemptFieldStrike(patrolMgr.pods);
     } else if (k === 'p') {
       startAmbushSetup();
+    }
+    return;
+  }
+
+  if (gameMode === 'TOWN_HUB') {
+    if (e.key >= '1' && e.key <= '4') {
+      freeRoam.setLeader(Number(e.key) - 1);
+      hud.renderTownHub(freeRoam.leader, combatManager.units);
+    } else if (k === 'e') {
+      interactWithTownStation(getNearbyTownStation());
     }
     return;
   }
@@ -1058,7 +1210,7 @@ window.addEventListener('keyup', (e) => sceneCtrl.keysPressed.delete(e.key.toLow
 const timer = new THREE.Timer();
 timer.connect(document);
 
-restartBattle(hud.selectedRoom, hud.getMissionOptions(), 1);
+enterTownHub();
 
 sceneCtrl.renderer.setAnimationLoop((timestamp) => {
   timer.update(timestamp);
@@ -1108,6 +1260,9 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
         combatManager.completeDungeonFloor();
       }
     }
+  } else if (gameMode === 'TOWN_HUB') {
+    freeRoam.update(delta, sceneCtrl.keysPressed, []);
+    updateTownHubPrompt();
   } else if (gameMode === 'AMBUSH_SETUP') {
     hud.updateAmbushSetupAvailability(false);
   }
@@ -1116,6 +1271,8 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
     ? freeRoam.leader
     : gameMode === 'AMBUSH_SETUP'
     ? freeRoam.ambushUnit || freeRoam.leader
+    : gameMode === 'TOWN_HUB'
+    ? freeRoam.leader
     : combatManager.activeUnit;
   if (focusUnit) {
     const fc = sceneCtrl.grid.worldToGrid(focusUnit.mesh.position);

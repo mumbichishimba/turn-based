@@ -82,7 +82,7 @@ Active zones in `combatManager.lingeringZones` (`CONSECRATED`, `TOXIC_MIRE`, `BL
 | (`HAZARD` / `ELECTRIFIED`) × `BLACK_ICE` | **CONDUCTIVE_FLOOD** | Melts ice into `3` dmg + `SHOCKED` electrified water (`ELECTRIFIED`, 1T) |
 | `HAZARD` (Gale Surge) × `TOXIC_MIRE` | **WIND_DISPERSAL** | Blows away toxic cloud cells immediately |
 
-- **Statuses (`StatusType` in `src/data/statuses.js` — 16 total):** Adds `STAGGERED` (Organ Backfire / Boss Stagger `2.25×` multiplier cap) alongside `NONE`, `PINNED` (-2 Move, blocks Overwatch), `SHOCKED` (+2 incoming dmg), `BLEEDING`, `BURNING`, `POISONED` (-15% Aim), `CHILLED` (-2 Move), `MARKED` (+15% attacker Hit), `SUPPRESSED` (-25% Aim + overwatch trap), `AEGIS_STANCE`, `IRON_ARMOR`, `HUNKERED` (2× cover def), `FOCUSED` (+15% Aim), `IMMUNE` (blocks negative statuses), `HASTED` (+1 Move).
+- **Statuses (`StatusType` in `src/data/statuses.js` — 16 total):** Adds `STAGGERED` (Organ Backfire / Boss Stagger `2.25×` multiplier cap) alongside `NONE`, `PINNED` (-2 Move, blocks Overwatch), `SHOCKED` (+2 incoming dmg), `BLEEDING`, `BURNING`, `POISONED` (-15% Aim), `CHILLED` (-2 Move), `MARKED` (+15% attacker Hit), `SUPPRESSED` (-25% Aim + overwatch trap), `AEGIS_STANCE`, `IRON_ARMOR`, `HUNKERED` (2× cover def), `FOCUSED` (+15% Aim), `IMMUNE` (blocks negative statuses), `HASTED` (+1 Move). Successful applications show a brief status-colored ring pulse; the ring color tracks the latest active status and fades when the final status expires or is removed. This is presentation-only.
 
 ---
 

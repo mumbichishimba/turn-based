@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { StatusEffect, StatusType, NEGATIVE_STATUSES } from '../data/statuses.js';
+import { StatusEffect, StatusType, STATUS_COLORS, NEGATIVE_STATUSES } from '../data/statuses.js';
 import { SKILLS } from '../data/skills.js';
 import { Faction } from '../data/units.js';
 import { getWeaponTheme } from '../data/equipment.js';
@@ -246,6 +246,7 @@ export class UnitController {
       this._bodyMat.color.setHex(this.data.color);
       this._bodyMat.emissiveIntensity = this._baseEmissiveIntensity ?? 0;
     }
+    this._syncStatusRing(false);
     if (this.mesh.parent !== this.scene) {
       this.scene.add(this.mesh);
     }
@@ -350,6 +351,7 @@ export class UnitController {
 
     // Tick statuses (Bleeding & Burning deal damage at start of turn)
     let dotDamage = 0;
+    let statusExpired = false;
     for (let i = this.statuses.length - 1; i >= 0; i--) {
       const st = this.statuses[i];
       if (st.type === StatusType.BLEEDING) {
@@ -359,8 +361,10 @@ export class UnitController {
       }
       if (st.tick()) {
         this.statuses.splice(i, 1);
+        statusExpired = true;
       }
     }
+    if (statusExpired) this._syncStatusRing();
     return dotDamage;
   }
 
@@ -531,13 +535,16 @@ export class UnitController {
     }
     this.removeStatus(type);
     this.statuses.push(new StatusEffect(type, duration, magnitude, sourceUnit));
+    this._syncStatusRing();
     return true;
   }
 
   cleanseNegativeStatuses() {
     const before = this.statuses.length;
     this.statuses = this.statuses.filter((s) => !NEGATIVE_STATUSES.has(s.type));
-    return before - this.statuses.length;
+    const removed = before - this.statuses.length;
+    if (removed > 0) this._syncStatusRing();
+    return removed;
   }
 
   hasStatus(type) {
@@ -549,7 +556,76 @@ export class UnitController {
   }
 
   removeStatus(type) {
+    const before = this.statuses.length;
     this.statuses = this.statuses.filter((s) => s.type !== type);
+    if (this.statuses.length !== before) this._syncStatusRing();
+  }
+
+  clearStatuses() {
+    if (this.statuses.length === 0) return;
+    this.statuses = [];
+    this._syncStatusRing();
+  }
+
+  _syncStatusRing(animate = true) {
+    const ring = this._statusRing;
+    const material = this._statusRingMat;
+    if (!ring || !material) return;
+
+    gsap.killTweensOf(ring.scale);
+    gsap.killTweensOf(material);
+    const latestStatus = this.statuses[this.statuses.length - 1];
+    if (!latestStatus) {
+      if (!ring.visible) return;
+      if (!animate) {
+        ring.visible = false;
+        material.opacity = 0;
+        return;
+      }
+      gsap.to(material, {
+        opacity: 0,
+        duration: gsapDuration(220),
+        ease: 'power1.out',
+        onComplete: () => {
+          if (this.statuses.length === 0) ring.visible = false;
+        }
+      });
+      return;
+    }
+
+    material.color.setHex(STATUS_COLORS[latestStatus.type] ?? 0xffffff);
+    ring.visible = true;
+    if (!animate) {
+      material.opacity = 0.68;
+      ring.scale.setScalar(1);
+      return;
+    }
+
+    gsap.fromTo(ring.scale, {
+      x: 0.72,
+      y: 0.72,
+      z: 0.72
+    }, {
+      x: 1.1,
+      y: 1.1,
+      z: 1.1,
+      duration: gsapDuration(180),
+      ease: 'back.out(2)',
+      onComplete: () => {
+        gsap.to(ring.scale, {
+          x: 1,
+          y: 1,
+          z: 1,
+          duration: gsapDuration(240),
+          ease: 'power2.out'
+        });
+      }
+    });
+    gsap.fromTo(material, { opacity: 0.08 }, {
+      opacity: 0.68,
+      duration: gsapDuration(260),
+      ease: 'power1.out'
+    });
   }
 
   clearSuppressionLink() {
@@ -637,9 +713,14 @@ export class UnitController {
       this._deathTimeline.kill();
       this._deathTimeline = null;
     }
+    if (this._statusRing) {
+      gsap.killTweensOf(this._statusRing.scale);
+      gsap.killTweensOf(this._statusRingMat);
+    }
     this.scene.remove(this.mesh);
     if (this._bodyMat) this._bodyMat.dispose();
     if (this._silMat) this._silMat.dispose();
+    if (this._statusRingMat) this._statusRingMat.dispose();
   }
 
   _createCapsuleMesh(colorHex, faction) {
@@ -711,6 +792,21 @@ export class UnitController {
     activeRing.visible = false;
     this._activeRing = activeRing;
     group.add(activeRing);
+
+    const statusRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    const statusRing = new THREE.Mesh(SHARED_GEOS.unitStatusRing, statusRingMat);
+    statusRing.rotation.x = -Math.PI / 2;
+    statusRing.position.y = -0.82;
+    statusRing.visible = false;
+    this._statusRing = statusRing;
+    this._statusRingMat = statusRingMat;
+    group.add(statusRing);
 
     group.userData.unitId = this.id;
     return group;
