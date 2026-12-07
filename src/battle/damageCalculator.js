@@ -148,6 +148,7 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   let distanceAimMod = 0;
   let distanceDamageMod = 0;
   let distanceLabel = '';
+  const hasDeadeye = Boolean(attackerStats.breakpoints?.dex5);
 
   if (!isMelee) {
     const ignoresHalf = Boolean(skill?.ignoresHalfCover);
@@ -155,9 +156,14 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     const markedStrip = defender.hasStatus?.(StatusType.MARKED) ? COMBAT_CONSTANTS.MARKED_COVER_STRIP : 0;
     if (!isFlanked) {
       if (cover === CoverType.HALF && !ignoresHalf) {
-        const defPenalty = Math.max(0, COMBAT_CONSTANTS.HALF_COVER_DEFENSE * hunkerMult - markedStrip);
+        let defPenalty = Math.max(0, COMBAT_CONSTANTS.HALF_COVER_DEFENSE * hunkerMult - markedStrip);
+        if (hasDeadeye && defPenalty > 0) {
+          defPenalty = Math.round(defPenalty * 0.5);
+          aimBreakdown.push({ label: hunkerMult > 1 ? 'Low Cover (Deadeye ½)' : 'Low Cover (Deadeye ½)', value: -defPenalty });
+        } else {
+          aimBreakdown.push({ label: hunkerMult > 1 ? 'Low Cover (Hunkered)' : 'Low Cover', value: -defPenalty });
+        }
         hitChance -= defPenalty;
-        aimBreakdown.push({ label: hunkerMult > 1 ? 'Low Cover (Hunkered)' : 'Low Cover', value: -defPenalty });
       } else if (cover === CoverType.FULL || cover === CoverType.WALL) {
         const defPenalty = Math.max(0, COMBAT_CONSTANTS.FULL_COVER_DEFENSE * hunkerMult - markedStrip);
         hitChance -= defPenalty;
@@ -175,17 +181,29 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     }
 
     if (distance != null) {
-      const baseRange = skill?.range ?? attacker.data?.attackRange ?? 6;
+      const baseRange = (skill?.range ?? attacker.data?.attackRange ?? 6) + (attackerStats.gearRangeBonus ?? 0);
       const profile = skill?.rangeProfile || (baseRange <= 5 ? 'short' : baseRange >= 7 ? 'long' : 'medium');
       const distMods = getDistanceModifiers(distance, profile, attacker.data?.pointBlankPenalty ?? null);
       distanceAimMod = distMods.aimMod;
+      if (distanceAimMod < 0 && hasDeadeye) {
+        distanceAimMod = Math.round(distanceAimMod * 0.5);
+      }
       distanceDamageMod = distMods.damageMod;
       distanceLabel = distMods.label;
       if (distanceAimMod !== 0) {
         hitChance += distanceAimMod;
-        aimBreakdown.push({ label: distanceLabel, value: distanceAimMod });
+        aimBreakdown.push({ label: distanceLabel + (hasDeadeye && distanceAimMod < 0 ? ' (Deadeye ½)' : ''), value: distanceAimMod });
+      }
+      if (attackerStats.softFloor?.underDex && distance >= 7) {
+        hitChance -= 15;
+        aimBreakdown.push({ label: 'Under-DEX Long Range', value: -15 });
       }
     }
+  }
+
+  if (defenderStats.softFloor?.underFai && (defender.shield ?? 0) > 0) {
+    hitChance += 15;
+    aimBreakdown.push({ label: 'Target Under-FAI Ward', value: 15 });
   }
 
   if (defenderStats.evasion > 0) {
@@ -205,6 +223,10 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     hitChance -= 15;
     aimBreakdown.push({ label: 'Poisoned', value: -15 });
   }
+  if (attacker.hasStatus?.(StatusType.PANICKED)) {
+    hitChance -= 20;
+    aimBreakdown.push({ label: 'Panicked', value: -20 });
+  }
   if (attacker.hasStatus?.(StatusType.SHOCKED)) {
     hitChance -= COMBAT_CONSTANTS.SHOCKED_AIM_PENALTY;
     aimBreakdown.push({ label: 'Shocked', value: -COMBAT_CONSTANTS.SHOCKED_AIM_PENALTY });
@@ -214,14 +236,27 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     aimBreakdown.push({ label: 'Suppressed', value: -COMBAT_CONSTANTS.SUPPRESSED_AIM_PENALTY });
   }
   if (isReactionShot) {
-    hitChance -= COMBAT_CONSTANTS.OVERWATCH_AIM_PENALTY;
-    aimBreakdown.push({ label: 'Reaction Shot', value: -COMBAT_CONSTANTS.OVERWATCH_AIM_PENALTY });
+    const rankReactionBonus = attackerStats.rankMasteryActive
+      ? (attackerStats.rankMastery?.reactionAimBonus ?? 0)
+      : 0;
+    const netReactionMod = -COMBAT_CONSTANTS.OVERWATCH_AIM_PENALTY + rankReactionBonus;
+    hitChance += netReactionMod;
+    aimBreakdown.push({
+      label: rankReactionBonus > 0 ? 'Reaction Shot (Rank 4 Mastery)' : 'Reaction Shot',
+      value: netReactionMod
+    });
   }
 
   hitChance = clamp(hitChance, COMBAT_CONSTANTS.MIN_HIT_CHANCE, COMBAT_CONSTANTS.MAX_HIT_CHANCE);
 
   // --- 2. CRIT CHANCE (Clamped 0% - 95%, except AT-Bar Crit 100%) ---
   let critChance = 0;
+  const underDexBlocksCoverCrit =
+    attackerStats.softFloor?.underDex &&
+    !isMelee &&
+    !isFlanked &&
+    (cover === CoverType.HALF || cover === CoverType.FULL || cover === CoverType.WALL);
+
   if (!isReactionShot) {
     critChance = attackerStats.critChance;
     critBreakdown.push({ label: `Base Crit (DEX ${attackerStats.dex})`, value: critChance });
@@ -239,6 +274,11 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     if (hasAtCritBonus) {
       critChance = 100;
       critBreakdown.push({ label: 'AT-Bar Crit Bonus', value: 100 });
+    }
+
+    if (underDexBlocksCoverCrit && critChance > 0) {
+      critBreakdown.push({ label: 'Under-DEX Cover Block', value: -critChance });
+      critChance = 0;
     }
   }
 
@@ -265,7 +305,7 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   );
   const baseRaw = Math.round(scaledBase);
 
-  const affinity = resolveAffinity(skill, defender, { isFlanked });
+  const affinity = resolveAffinity(skill, defender, { isFlanked, attackerStats });
   const baseCritMult = skill?.isFinesse ? attackerStats.critMultFinesse : COMBAT_CONSTANTS.BASE_CRIT_MULTIPLIER;
   const triggersBonusCrit =
     (skill?.bonusCritDamagePct ?? 0) > 0 &&
@@ -288,21 +328,33 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   const capApplied = uncappedCritMult > multCap || uncappedNormalMult > multCap;
 
   // --- 4. SHIELD-BEFORE-ARMOR RESOLUTION ---
-  const armorShred = skill?.armorShred ?? 0;
+  const armorBreakerBonus =
+    attackerStats.breakpoints?.str5 &&
+    (isFlanked || isBossStagger) &&
+    (skill?.isHeavyPhysical || skill?.primaryStat === 'str')
+      ? 1
+      : 0;
+  const armorShred = (skill?.armorShred ?? 0) + (attackerStats.catalyst?.armorShred ?? 0) + armorBreakerBonus;
   const effectiveArmor = Math.max(0, defender.getEffectiveArmor() - armorShred);
   const hasAegis = Boolean(defender.hasStatus?.(StatusType.AEGIS_STANCE));
   const ignoreArmor = Boolean(skill?.ignoreArmor);
   const defenderShield = defender.shield ?? 0;
 
-  const isRadiantOrLightning = skill?.element === 'RADIANT' || skill?.element === 'LIGHTNING';
+  const effectiveElem = skill?.element || attackerStats.catalyst?.element || null;
+  const isRadiantOrLightning = effectiveElem === 'RADIANT' || effectiveElem === 'LIGHTNING';
   const shieldCounterMult = Math.max(
     affinity.shieldShredMult,
     isRadiantOrLightning ? COMBAT_CONSTANTS.SHIELD_COUNTER_BONUS : 1.0
   );
   const antiWardMult =
-    skill?.element === 'RADIANT' || skill?.primaryStat === 'fai' || skill?.secondaryStat === 'fai'
+    effectiveElem === 'RADIANT' || skill?.primaryStat === 'fai' || skill?.secondaryStat === 'fai'
       ? attackerStats.antiWardMult
       : 1.0;
+
+  const basePoise = skill?.isSupport ? 0 : (skill?.poiseDamage ?? (skill?.isHeavyPhysical ? 2 : 1));
+  const poiseDamage = skill?.isSupport
+    ? 0
+    : Math.max(1, Math.round((basePoise + (attackerStats.gearPoiseBonus ?? 0)) * (attackerStats.poiseMult ?? 1)));
 
   const normalPre = Math.max(1, Math.round(scaledBase * normalMult));
   const critPre = Math.max(1, Math.round(scaledBase * critTotalMult));
@@ -347,6 +399,8 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     primaryValue: rawScaling.primaryValue,
     secondaryValue: rawScaling.secondaryValue,
     statScaleMult: rawScaling.statScaleMult,
+    tierMult: rawScaling.tierMult,
+    masterArtMult: rawScaling.masterArtMult,
     flatPhysBonus: rawScaling.flatPhysBonus,
     extraFlat,
     scaledBase,
@@ -371,6 +425,7 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     defenderShield,
     hasAegis,
     ignoreArmor,
+    poiseDamage,
     normalSplit,
     critSplit,
     grazeSplit
@@ -394,6 +449,7 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     shockedBonus,
     effectiveArmor,
     armorShred,
+    poiseDamage,
     hasAegis,
     ignoreArmor,
     minDamage: normalSplit.totalDamage,
@@ -441,6 +497,7 @@ export function resolveAttack(attacker, defender, skill = null, context = {}, rn
       shieldDamage: 0,
       hpDamage: 0,
       armorShred: 0,
+      poiseDamage: 0,
       atDelay: 0,
       grazeStripShield: 0,
       consumedShocked: false,
@@ -471,6 +528,7 @@ export function resolveAttack(attacker, defender, skill = null, context = {}, rn
         shieldDamage: 0,
         hpDamage: 0,
         armorShred: 0,
+        poiseDamage: 0,
         atDelay: 0,
         grazeStripShield: 0,
         consumedShocked: false,
@@ -495,6 +553,7 @@ export function resolveAttack(attacker, defender, skill = null, context = {}, rn
       shieldDamage: split.shieldDamage,
       hpDamage: split.hpDamage,
       armorShred: 0,
+      poiseDamage: Math.floor((preview.poiseDamage || 0) * 0.5),
       atDelay: COMBAT_CONSTANTS.GRAZE_AT_DELAY,
       grazeStripShield: skill?.grazeStripShield ?? 0,
       consumedShocked: false,
@@ -514,9 +573,11 @@ export function resolveAttack(attacker, defender, skill = null, context = {}, rn
     shieldDamage: split.shieldDamage,
     hpDamage: split.hpDamage,
     armorShred: preview.armorShred,
+    poiseDamage: preview.poiseDamage || 0,
     atDelay: 0,
     grazeStripShield: 0,
     consumedShocked: preview.shockedBonus > 0,
     preview
   };
 }
+

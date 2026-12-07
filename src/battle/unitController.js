@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { StatusEffect, StatusType, NEGATIVE_STATUSES } from '../data/statuses.js';
 import { SKILLS } from '../data/skills.js';
 import { Faction } from '../data/units.js';
+import { getWeaponTheme } from '../data/equipment.js';
+import { getUnlockedSkillCount } from '../data/breakpoints.js';
+import { CoverType } from './gridManager.js';
 import { resolveUnitStats, scaleHazardDamage } from './statResolver.js';
 import gsap from 'gsap';
 import { gsapDuration, gsapPromise } from '../utils/gsapAnimation.js';
@@ -14,7 +17,7 @@ export class UnitController {
     this.grid = grid;
     this.scene = scene;
 
-    // Mutable Dynamic Attributes & Overrides
+    // Mutable Dynamic Attributes, Progression & Loadout
     this.attributes = {
       str: 0,
       dex: 0,
@@ -22,6 +25,12 @@ export class UnitController {
       fai: 0,
       ...(blueprint.attributes || {})
     };
+    this.rank = 7;
+    this.useProgressionMastery = false;
+    this.loadout = null;
+    this.activeTheme = null;
+    this.trophySkillId = null;
+    this.satchelCharges = [];
     this.statOverrides = {};
     this.weaknesses = [...(blueprint.weaknesses || [])];
     this.resistances = [...(blueprint.resistances || [])];
@@ -34,10 +43,16 @@ export class UnitController {
     this.hp = resolved.maxHp;
     this.shield = blueprint.startingShield ?? 0;
     this.armor = blueprint.armor ?? 0;
+    this.maxPoise = blueprint.maxPoise ?? 6;
+    this.poise = this.maxPoise;
     this.spd = blueprint.spd;
     this.ap = 2;
     this.canMove = true;
     this.canAct = true;
+    this.reactionCharges = 1;
+    this.quickStepUsedThisTurn = false;
+    this.miracleConduitUsed = false;
+    this.triggeredMiracleLastHit = false;
 
     // Trails AT-Bar state
     this.at = Math.round(1000 / this.spd);
@@ -64,6 +79,102 @@ export class UnitController {
     return resolveUnitStats(this);
   }
 
+  applyOperativeProfile(profile, options = {}) {
+    if (!profile) return this.getResolvedStats();
+    const { preserveHp = false, enableMastery = true } = options;
+
+    this.rank = Math.max(1, Math.min(7, Number(profile.rank ?? 1)));
+    this.useProgressionMastery = Boolean(enableMastery);
+    if (profile.attributes) {
+      this.attributes = { ...this.attributes, ...profile.attributes };
+    }
+    this.loadout = profile.loadout ? { ...profile.loadout } : null;
+
+    const themeId = this.loadout?.theme?.id || this.loadout?.themeId || this.data.defaultThemeId;
+    this.activeTheme = getWeaponTheme(themeId, this.data.archetype);
+    this.trophySkillId = this.loadout?.trophy?.skillId || this.loadout?.trophyId || null;
+
+    const prevMaxHp = this.maxHp;
+    const resolved = this.getResolvedStats();
+    this.maxHp = resolved.maxHp;
+
+    if (preserveHp) {
+      const delta = this.maxHp - prevMaxHp;
+      this.hp = Math.max(1, Math.min(this.maxHp, this.hp + (delta > 0 ? delta : 0)));
+    } else {
+      this.hp = this.maxHp;
+      this.shield = resolved.gearStartingShield;
+    }
+    this.armor = resolved.gearArmor;
+
+    const rawConsumables = this.loadout?.consumables || [];
+    const cap = resolved.satchelCapacity ?? 2;
+    this.satchelCharges = rawConsumables.slice(0, cap).map((id) => ({ id, used: false }));
+    return resolved;
+  }
+
+  getWeaponTheme() {
+    return this.activeTheme || getWeaponTheme(this.loadout?.themeId || this.data.defaultThemeId, this.data.archetype);
+  }
+
+  getBasicProjectileId() {
+    return this.activeTheme?.basicProjectile || this.data.basicProjectile || null;
+  }
+
+  getBasicMeleeId() {
+    return this.activeTheme?.basicMelee || this.data.basicMelee || null;
+  }
+
+  getSkillIds() {
+    return this.activeTheme?.skills || this.data.skills || [];
+  }
+
+  getTrophySkillId() {
+    return this.trophySkillId || null;
+  }
+
+  getSignatureSkillId() {
+    const ids = this.getSkillIds();
+    return this.activeTheme?.signatureSkillId || ids[3] || null;
+  }
+
+  isSkillUnlocked(slotIndex) {
+    if (!this.useProgressionMastery) return true;
+    return slotIndex < getUnlockedSkillCount(this.rank);
+  }
+
+  getEffectiveRangeBonus(skill = null) {
+    const resolved = this.getResolvedStats();
+    let bonus = resolved.gearRangeBonus ?? 0;
+    if (resolved.breakpoints?.int3 && (!skill || !skill.aoeRadius || skill.aoeRadius === 0)) {
+      if (!skill || skill.primaryStat === 'int' || skill.element || resolved.catalyst) {
+        bonus += 1;
+      }
+    }
+    if (this.hasStatus(StatusType.FOCUSED)) bonus += 1;
+    return bonus;
+  }
+
+  getEffectiveAoeBonus(skill = null) {
+    if (!skill || !(skill.aoeRadius > 0) || skill.isSupport) return 0;
+    const resolved = this.getResolvedStats();
+    let bonus = resolved.gearAoeBonus ?? 0;
+    if (resolved.breakpoints?.int3 && (skill.primaryStat === 'int' || skill.element || resolved.catalyst)) {
+      bonus += 1;
+    }
+    return Math.min(1, bonus);
+  }
+
+  getSkillEffectiveCooldown(skillId) {
+    const skill = SKILLS[skillId];
+    if (!skill) return 0;
+    let cd = skill.cooldown ?? 0;
+    if (cd > 0 && this.useProgressionMastery && this.rank >= 7 && skillId === this.getSignatureSkillId()) {
+      cd = Math.max(1, cd - 1);
+    }
+    return cd;
+  }
+
   isDead() {
     return this.hp <= 0;
   }
@@ -72,12 +183,28 @@ export class UnitController {
     if (this.mesh) this.mesh.visible = visible;
   }
 
+  isAdjacentToHalfCover() {
+    if (!this.grid || typeof this.grid.getCell !== 'function') return false;
+    const dirs = [
+      [1, 0], [-1, 0], [0, 1], [0, -1],
+      [1, 1], [1, -1], [-1, 1], [-1, -1]
+    ];
+    for (const [dx, dy] of dirs) {
+      const cell = this.grid.getCell(this.gridPos.x + dx, this.gridPos.y + dy, this.surfaceId);
+      if (cell && cell.cover === CoverType.HALF) return true;
+    }
+    return false;
+  }
+
   getEffectiveMoveRange() {
     const resolved = this.getResolvedStats();
     const pinnedPenalty = this.hasStatus(StatusType.PINNED) ? 2 : 0;
     const chilledPenalty = this.hasStatus(StatusType.CHILLED) ? 2 : 0;
+    const panickedPenalty = this.hasStatus(StatusType.PANICKED) ? 1 : 0;
     const hastedBonus = this.hasStatus(StatusType.HASTED) ? 1 : 0;
-    return Math.max(1, resolved.moveRange - pinnedPenalty - chilledPenalty + hastedBonus);
+    const quickStepBonus =
+      resolved.breakpoints?.dex3 && !this.quickStepUsedThisTurn && this.isAdjacentToHalfCover() ? 1 : 0;
+    return Math.max(1, resolved.moveRange - pinnedPenalty - chilledPenalty - panickedPenalty + hastedBonus + quickStepBonus);
   }
 
   getEffectiveArmor() {
@@ -89,6 +216,7 @@ export class UnitController {
     let aim = this.getResolvedStats().baseAim;
     if (this.hasStatus(StatusType.FOCUSED)) aim += 15;
     if (this.hasStatus(StatusType.POISONED)) aim -= 15;
+    if (this.hasStatus(StatusType.PANICKED)) aim -= 20;
     if (this.hasStatus(StatusType.SHOCKED)) aim -= 20;
     if (this.hasStatus(StatusType.SUPPRESSED)) aim -= 25;
     return Math.max(5, aim);
@@ -130,6 +258,18 @@ export class UnitController {
     if (patch.attributes) {
       this.attributes = { ...this.attributes, ...patch.attributes };
     }
+    if (patch.loadout !== undefined) {
+      this.loadout = patch.loadout ? { ...patch.loadout } : null;
+      const themeId = this.loadout?.theme?.id || this.loadout?.themeId || this.data.defaultThemeId;
+      this.activeTheme = this.loadout ? getWeaponTheme(themeId, this.data.archetype) : null;
+      this.trophySkillId = this.loadout?.trophy?.skillId || this.loadout?.trophyId || null;
+    }
+    if (patch.rank !== undefined) {
+      this.rank = Math.max(1, Math.min(7, Number(patch.rank) || 1));
+    }
+    if (patch.useProgressionMastery !== undefined) {
+      this.useProgressionMastery = Boolean(patch.useProgressionMastery);
+    }
     if (patch.statOverrides) {
       this.statOverrides = { ...this.statOverrides, ...patch.statOverrides };
     }
@@ -159,9 +299,16 @@ export class UnitController {
     const prevMaxHp = this.maxHp;
     const resolved = this.getResolvedStats();
     this.maxHp = resolved.maxHp;
+    if (patch.loadout && patch.armor === undefined) {
+      this.armor = resolved.gearArmor;
+    }
 
     if (patch.resetHp) {
       this.hp = this.maxHp;
+      this.poise = this.maxPoise;
+      if (patch.loadout && patch.shield === undefined) {
+        this.shield = resolved.gearStartingShield;
+      }
     } else if (patch.hp !== undefined) {
       this.hp = Math.max(0, Math.min(this.maxHp, Math.round(patch.hp)));
     } else if (!wasDead && this.maxHp !== prevMaxHp) {
@@ -191,6 +338,8 @@ export class UnitController {
     this.hasAtCritBonus = false;
     this.hasZeroApAvailable = false;
     this.isOverwatching = false;
+    this.reactionCharges = 1;
+    this.quickStepUsedThisTurn = false;
     this.clearSuppressionLink();
 
     // Tick cooldowns
@@ -249,6 +398,11 @@ export class UnitController {
   canUseSkill(skillId) {
     const skill = SKILLS[skillId];
     if (!skill) return false;
+    if (skill.isTrophy && skillId !== this.getTrophySkillId()) return false;
+    if (!skill.isTrophy && this.useProgressionMastery) {
+      const idx = this.getSkillIds().indexOf(skillId);
+      if (idx !== -1 && !this.isSkillUnlocked(idx)) return false;
+    }
     if (!this.canAct && !this.hasZeroApAvailable) return false;
     const effectiveCost = this.hasZeroApAvailable ? 0 : skill.apCost;
     if (this.ap < effectiveCost) return false;
@@ -257,15 +411,27 @@ export class UnitController {
   }
 
   triggerCooldown(skillId) {
-    const skill = SKILLS[skillId];
-    if (skill && skill.cooldown > 0) {
-      this.cooldowns.set(skillId, skill.cooldown);
+    const cd = this.getSkillEffectiveCooldown(skillId);
+    if (cd > 0) {
+      this.cooldowns.set(skillId, cd);
     }
+  }
+
+  _tryTriggerMiracleConduit() {
+    if (this.hp > 0 || this.miracleConduitUsed) return false;
+    const resolved = this.getResolvedStats();
+    if (!resolved.breakpoints?.fai7) return false;
+    this.hp = 1;
+    this.miracleConduitUsed = true;
+    this.shield += Math.max(4, Math.round(4 * (resolved.supportMult ?? 1)));
+    this.triggeredMiracleLastHit = true;
+    return true;
   }
 
   // --- Damage, Healing, Shield & Statuses ---
   takeDamage(rawAmount, ignoreArmor = false, isElementalHazard = false) {
     if (this.isDead()) return 0;
+    this.triggeredMiracleLastHit = false;
 
     // Taking damage breaks Suppressive Beam immediately
     this.clearSuppressionLink();
@@ -297,7 +463,7 @@ export class UnitController {
     const totalApplied = shieldAbsorbed + hpDmg;
     this._flashDamage();
 
-    if (this.isDead()) {
+    if (this.hp <= 0 && !this._tryTriggerMiracleConduit()) {
       this.grid.setOccupant(this.gridPos.x, this.gridPos.y, null);
       this._playDeathAnimation();
     }
@@ -306,16 +472,30 @@ export class UnitController {
 
   applyResolvedDamage(shieldDamage, hpDamage) {
     if (this.isDead()) return 0;
+    this.triggeredMiracleLastHit = false;
     this.clearSuppressionLink();
     this.shield = Math.max(0, this.shield - shieldDamage);
     this.hp = Math.max(0, this.hp - hpDamage);
     this._flashDamage();
 
-    if (this.isDead()) {
+    if (this.hp <= 0 && !this._tryTriggerMiracleConduit()) {
       this.grid.setOccupant(this.gridPos.x, this.gridPos.y, null);
       this._playDeathAnimation();
     }
     return shieldDamage + hpDamage;
+  }
+
+  takePoiseDamage(amount) {
+    if (this.isDead() || amount <= 0) {
+      return { broke: false, remaining: this.poise, maxPoise: this.maxPoise };
+    }
+    this.poise = Math.max(0, this.poise - amount);
+    if (this.poise <= 0) {
+      this.poise = this.maxPoise;
+      this.addStatus(StatusType.STAGGERED, 2);
+      return { broke: true, remaining: this.poise, maxPoise: this.maxPoise };
+    }
+    return { broke: false, remaining: this.poise, maxPoise: this.maxPoise };
   }
 
   heal(amount) {
@@ -339,6 +519,15 @@ export class UnitController {
     }
     if (NEGATIVE_STATUSES.has(type) && this.hasStatus(StatusType.HUNKERED) && rng() < 0.25) {
       return false;
+    }
+    if (type === StatusType.PANICKED) {
+      const resolved = this.getResolvedStats();
+      const saveChance = Math.min(75, 20 + (resolved.fai || 0) * 8);
+      const rollA = rng() * 100;
+      const rollB = resolved.breakpoints?.fai3 ? rng() * 100 : rollA;
+      if (Math.min(rollA, rollB) < saveChance) {
+        return false;
+      }
     }
     this.removeStatus(type);
     this.statuses.push(new StatusEffect(type, duration, magnitude, sourceUnit));

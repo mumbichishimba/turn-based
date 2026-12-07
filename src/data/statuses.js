@@ -14,7 +14,8 @@ export const StatusType = Object.freeze({
   FOCUSED: 'FOCUSED',           // +15% Aim, +1 ranged reach
   IMMUNE: 'IMMUNE',             // Blocks negative statuses for 1 turn
   HASTED: 'HASTED',             // +1 Move range
-  STAGGERED: 'STAGGERED'        // Boss Stagger / Organ Backfire: raises damage multiplier cap to 2.25x
+  STAGGERED: 'STAGGERED',       // Boss Stagger / Posture Break: raises damage multiplier cap to 2.25x
+  PANICKED: 'PANICKED'          // -20% Aim, -1 Move, blocks Overwatch (resistible via Willpower save)
 });
 
 export const NEGATIVE_STATUSES = new Set([
@@ -26,7 +27,8 @@ export const NEGATIVE_STATUSES = new Set([
   StatusType.CHILLED,
   StatusType.MARKED,
   StatusType.SUPPRESSED,
-  StatusType.STAGGERED
+  StatusType.STAGGERED,
+  StatusType.PANICKED
 ]);
 
 export class StatusEffect {

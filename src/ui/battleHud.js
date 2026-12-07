@@ -1,7 +1,30 @@
 import { SKILLS } from '../data/skills.js';
 import { BASIC_ATTACKS } from '../data/basicAttacks.js';
-import { Faction, UNIT_BLUEPRINTS } from '../data/units.js';
+import { Faction, RADIANT_CLASS_KEYS, UNIT_BLUEPRINTS } from '../data/units.js';
 import { StatusType } from '../data/statuses.js';
+import {
+  WEAPON_TIERS,
+  CATALYSTS,
+  OFF_HANDS,
+  ARMOR_RIGS,
+  TROPHY_TOMES,
+  CONSUMABLES,
+  getThemesForClass,
+  getWeaponTheme,
+  getWeaponTierData
+} from '../data/equipment.js';
+import {
+  ATTRIBUTE_BREAKPOINTS,
+  getBeltSatchelCapacity,
+  getUnlockedSkillCount,
+  canEquipOffHand
+} from '../data/breakpoints.js';
+import {
+  GUILD_RANKS,
+  CLASS_RECOMMENDED_BUILDS,
+  RESPEC_COST,
+  getNextRankMeta
+} from '../data/progression.js';
 import { CombatState } from '../battle/combatManager.js';
 import { TimeScale } from '../utils/rng.js';
 import gsap from 'gsap';
@@ -36,6 +59,9 @@ export class BattleHUD {
     this.onMeleeDirection = callbacks.onMeleeDirection || null;
     this.onRoomChange = callbacks.onRoomChange || null;
     this.onMissionDeploy = callbacks.onMissionDeploy || null;
+    this.progression = callbacks.progression || null;
+    this.onProgressionChanged = callbacks.onProgressionChanged || null;
+    this.onDeployActiveSquad = callbacks.onDeployActiveSquad || null;
 
     this.unitPlatesEl = document.getElementById('unit-plates');
     this.floatingNumbersEl = document.getElementById('floating-numbers');
@@ -44,6 +70,7 @@ export class BattleHUD {
     this.actionBarEl = document.getElementById('hud-action-bar');
     this.unitCardEl = document.getElementById('hud-unit-card');
     this.economyCardEl = document.getElementById('hud-economy-card');
+    this.loadoutTrayEl = document.getElementById('hud-loadout-tray');
     this.meleeTrayEl = document.getElementById('hud-melee-tray');
     this.targetStripEl = document.getElementById('hud-target-strip');
     this.floorReadoutEl = document.getElementById('hud-floor-readout');
@@ -89,6 +116,9 @@ export class BattleHUD {
     this.selectedRoom = this.selectRoomType?.value || 'standard_patrol';
     this.selectedSquad = 'standard';
     this.activeAcademyTab = 'squad';
+    this.workshopSelectedClass = 'knight';
+    this.workshopToast = '';
+    this.resetConfirmArmed = false;
     this.inputMode = 'move';
     this.stagedAction = null;
     this.latestPayload = null;
@@ -291,6 +321,10 @@ export class BattleHUD {
       this.meleeTrayEl.hidden = true;
       this.meleeTrayEl.innerHTML = '';
     }
+    if (this.loadoutTrayEl) {
+      this.loadoutTrayEl.hidden = true;
+      this.loadoutTrayEl.innerHTML = '';
+    }
     this.actionBarEl.classList.remove('is-combat-actions', 'is-staged-actions', 'is-ambush-setup');
     this.atBarEl.classList.add('is-compact');
 
@@ -310,7 +344,7 @@ export class BattleHUD {
       <div class="roam-summary">
         <span class="action-key">EXPLORATION</span>
         <span class="action-label">WASD / Click · Shift: Sprint · 1–4: Swap</span>
-        <span class="action-meta">Leader: ${esc(leader?.data?.name || 'Knight')}</span>
+        <span class="action-meta">Leader: ${esc(leader?.data?.name || 'Paladin')}</span>
       </div>
       <div class="roam-actions">
         <button id="btn-field-strike" class="action-btn is-primary" type="button">
@@ -339,6 +373,10 @@ export class BattleHUD {
     if (this.meleeTrayEl) {
       this.meleeTrayEl.hidden = true;
       this.meleeTrayEl.innerHTML = '';
+    }
+    if (this.loadoutTrayEl) {
+      this.loadoutTrayEl.hidden = true;
+      this.loadoutTrayEl.innerHTML = '';
     }
     this.actionBarEl.classList.remove('is-combat-actions', 'is-staged-actions');
     this.actionBarEl.classList.add('is-ambush-setup');
@@ -469,21 +507,51 @@ export class BattleHUD {
       const won = payload.winner === Faction.RADIANT;
       const wave = payload.wave || 1;
       const maxWaves = payload.maxWaves || 3;
+      let summaryText = '';
       if (won && wave < maxWaves) {
         this.battleEndTitleEl.textContent = `Wave ${wave} Cleared!`;
-        this.battleEndSubtitleEl.textContent = `Radiant Squad auto-revived & cooldowns reset. Ready for Wave ${wave + 1}/${maxWaves}.`;
+        summaryText = `Radiant Squad advances cleanly. Ready for Wave ${wave + 1}/${maxWaves}.`;
         this.btnRedeploy.textContent = `Next Skirmish (Wave ${wave + 1})`;
         this.btnRedeploy.dataset.nextWave = String(wave + 1);
       } else if (won) {
         this.battleEndTitleEl.textContent = 'Skirmish Series Complete!';
-        this.battleEndSubtitleEl.textContent = 'All 3 escalating Magitech-AI waves neutralized.';
+        summaryText = 'All Magitech-AI waves neutralized.';
         this.btnRedeploy.textContent = 'Start New Wave 1';
         this.btnRedeploy.dataset.nextWave = '1';
       } else {
         this.battleEndTitleEl.textContent = `Wave ${wave} Failed`;
-        this.battleEndSubtitleEl.textContent = 'The Radiant squad fell in combat. Retry this wave.';
+        summaryText = 'No XP lost on defeat. Regroup at Academy Workshop or retry.';
         this.btnRedeploy.textContent = `Retry Wave ${wave}`;
         this.btnRedeploy.dataset.nextWave = String(wave);
+      }
+
+      if (payload.rewardSummary) {
+        const rs = payload.rewardSummary;
+        const dropStr = rs.unlockedTrophyDrops?.length
+          ? `<div class="end-reward-row" style="color:#fde047"><span>Trophy Unlocked</span><strong>${rs.unlockedTrophyDrops.map((id) => esc(TROPHY_TOMES[id]?.name || id)).join(', ')}</strong></div>`
+          : '';
+        const opRows = (rs.perOperative || [])
+          .map((row) => {
+            const badges = [
+              row.isReserve ? 'BENCH' : 'SQUAD',
+              row.catchUpApplied ? '1.5× CATCH-UP' : '',
+              row.rankedUp ? `RANK UP R${row.prevRank}→R${row.newRank}!` : `R${row.newRank}`
+            ]
+              .filter(Boolean)
+              .join(' · ');
+            return `<div class="end-reward-row"><span>${esc(row.name)} <small>(${badges})</small></span><strong>+${row.earnedXp} XP</strong></div>`;
+          })
+          .join('');
+        this.battleEndSubtitleEl.innerHTML = `
+          <div>${esc(summaryText)}</div>
+          <div class="end-rewards-box">
+            <div class="end-reward-row"><span>Loot Earned${rs.executionBonusPct ? ` (+${rs.executionBonusPct}% Exec Bonus)` : ''}</span><strong>+${rs.goldEarned} Gold · +${rs.aetherEarned} Aether · +${rs.alloysEarned} Alloys</strong></div>
+            ${dropStr}
+            ${opRows}
+          </div>
+        `;
+      } else {
+        this.battleEndSubtitleEl.textContent = summaryText;
       }
       if (this.battleEndEl.hidden) this.animateModalOpen(this.battleEndEl);
     } else {
@@ -592,10 +660,82 @@ export class BattleHUD {
     });
   }
 
+  _renderLoadoutTray(unit, visible) {
+    if (!this.loadoutTrayEl) return;
+    if (!visible || !unit) {
+      this.loadoutTrayEl.hidden = true;
+      this.loadoutTrayEl.innerHTML = '';
+      return;
+    }
+
+    const trophyId = unit.getTrophySkillId ? unit.getTrophySkillId() : null;
+    const trophySkill = trophyId ? SKILLS[trophyId] : null;
+    const charges = unit.satchelCharges || [];
+
+    if (!trophySkill && charges.length === 0) {
+      this.loadoutTrayEl.hidden = true;
+      this.loadoutTrayEl.innerHTML = '';
+      return;
+    }
+
+    const parts = [];
+    if (trophySkill) {
+      const cd = unit.cooldowns.get(trophySkill.id) || 0;
+      const ready = unit.canUseSkill(trophySkill.id);
+      const activeCls = this.inputMode === `skill:${trophySkill.id}` ? 'is-active' : '';
+      const costStr = cd > 0 ? `CD ${cd}` : '1AP';
+      parts.push(`<span class="loadout-tray-label">TROPHY</span>`);
+      parts.push(`
+        <button class="loadout-tray-btn is-trophy ${activeCls}" data-act="trophy" title="${esc(trophySkill.desc)}" ${ready ? '' : 'disabled'}>
+          <kbd>T</kbd>
+          <span>${esc(trophySkill.name)}</span>
+          <span>(${costStr})</span>
+        </button>
+      `);
+    }
+
+    if (charges.length > 0) {
+      if (trophySkill) parts.push('<span class="loadout-tray-sep" aria-hidden="true"></span>');
+      parts.push(`<span class="loadout-tray-label">SATCHEL</span>`);
+      const grouped = new Map();
+      for (const ch of charges) {
+        const entry = grouped.get(ch.id) || { total: 0, unused: 0 };
+        entry.total += 1;
+        if (!ch.used) entry.unused += 1;
+        grouped.set(ch.id, entry);
+      }
+      let assignedHotkey = false;
+      for (const [cid, counts] of grouped.entries()) {
+        const item = CONSUMABLES[cid];
+        if (!item) continue;
+        const canUse = counts.unused > 0 && unit.ap >= item.apCost;
+        const activeCls = this.inputMode === `consumable:${cid}` ? 'is-active' : '';
+        const kbdTag = !assignedHotkey && canUse ? '<kbd>C</kbd>' : '';
+        if (kbdTag) assignedHotkey = true;
+        const qtyTag = `${counts.unused}/${counts.total}`;
+        const apTag = item.apCost === 0 ? 'FREE' : `${item.apCost}AP`;
+        parts.push(`
+          <button class="loadout-tray-btn ${activeCls}" data-act="consumable:${cid}" title="${esc(item.desc)} (${apTag})" ${canUse ? '' : 'disabled'}>
+            ${kbdTag}
+            <span>${esc(item.name)}</span>
+            <span>[${qtyTag}]</span>
+          </button>
+        `);
+      }
+    }
+
+    this.loadoutTrayEl.hidden = false;
+    this.loadoutTrayEl.innerHTML = parts.join('');
+    this.loadoutTrayEl.querySelectorAll('[data-act]').forEach((btn) => {
+      btn.addEventListener('click', () => this.onActionSelected?.(btn.dataset.act));
+    });
+  }
+
   renderActionBar(unit, state) {
     const isPlayerTurn = unit && unit.data.faction === Faction.RADIANT && state === CombatState.PLAYER_INPUT;
     const isMelee = Boolean(isPlayerTurn && !this.stagedAction && this.inputMode === 'melee');
     this._renderMeleeTray(isMelee);
+    this._renderLoadoutTray(unit, Boolean(isPlayerTurn && !this.stagedAction && !isMelee));
 
     const prevUnitId = this._lastRenderedUnitId;
     const prevStaged = this._lastStagedState;
@@ -649,34 +789,50 @@ export class BattleHUD {
     this.actionBarEl.classList.remove('is-staged-actions', 'is-ambush-setup');
     this.actionBarEl.classList.add('is-combat-actions');
 
-    const proj = BASIC_ATTACKS[unit.data.basicProjectile];
-    const melee = BASIC_ATTACKS[unit.data.basicMelee];
+    const projId = unit.getBasicProjectileId ? unit.getBasicProjectileId() : unit.data.basicProjectile;
+    const meleeId = unit.getBasicMeleeId ? unit.getBasicMeleeId() : unit.data.basicMelee;
+    const skillIds = unit.getSkillIds ? unit.getSkillIds() : (unit.data.skills || []);
+
+    const proj = BASIC_ATTACKS[projId];
+    const melee = BASIC_ATTACKS[meleeId];
     const pinned = unit.hasStatus(StatusType.PINNED);
+    const panicked = unit.hasStatus(StatusType.PANICKED);
+    const watchBlocked = pinned || panicked;
     const freeLabel = unit.hasZeroApAvailable ? 'FREE' : null;
     const moveRng = unit.getEffectiveMoveRange();
 
     const projIcon = getSkillIcon(proj);
     const meleeIcon = getSkillIcon(melee);
-    const projDmg = proj.basePower ?? proj.baseDamageOverride;
-    const meleeDmg = melee.basePower ?? melee.baseDamageOverride;
+    const projDmg = proj?.basePower ?? proj?.baseDamageOverride ?? unit.data.baseDamage;
+    const meleeDmg = melee?.basePower ?? melee?.baseDamageOverride ?? unit.data.baseDamage;
+    const projEffRng = (proj?.range ?? 6) + (unit.getEffectiveRangeBonus ? unit.getEffectiveRangeBonus(proj) : 0);
 
-    const skillCards = unit.data.skills
+    const skillCards = skillIds
       .map((sid, idx) => {
         const sk = SKILLS[sid];
         if (!sk) return '';
+        const unlocked = unit.isSkillUnlocked ? unit.isSkillUnlocked(idx) : true;
+        const reqRank = idx === 1 ? 2 : idx === 2 ? 3 : idx >= 3 ? 5 : 1;
         const cd = unit.cooldowns.get(sk.id) || 0;
         const iconObj = getSkillIcon(sk);
-        const costText = cd > 0 ? `CD ${cd}` : (freeLabel ?? `${sk.apCost}AP`);
-        const metaRight = sk.isSupport
+        const costText = !unlocked
+          ? `R${reqRank}`
+          : cd > 0
+          ? `CD ${cd}`
+          : (freeLabel ?? `${sk.apCost}AP`);
+        const metaRight = !unlocked
+          ? `LOCKED`
+          : sk.isSupport
           ? 'SUPP'
           : sk.basePower
           ? `${sk.basePower} PWR`
           : `R${sk.range}`;
+        const tipText = !unlocked ? `Unlocks at Guild Rank ${reqRank} — ${sk.desc}` : sk.desc;
         return `
-      <button class="action-card ${this.inputMode === `skill:${sk.id}` ? 'is-active' : ''} ${iconObj.tone}" data-act="skill${idx}" title="${esc(sk.desc)}" ${!unit.canUseSkill(sk.id) ? 'disabled' : ''}>
+      <button class="action-card ${this.inputMode === `skill:${sk.id}` ? 'is-active' : ''} ${!unlocked ? 'is-locked' : ''} ${iconObj.tone}" data-act="skill${idx}" title="${esc(tipText)}" ${!unlocked || !unit.canUseSkill(sk.id) ? 'disabled' : ''}>
         <span class="card-top-row">
           <span class="card-key">${5 + idx}</span>
-          <span class="card-cost ${cd > 0 ? 'is-cd' : freeLabel ? 'is-free' : ''}">${costText}</span>
+          <span class="card-cost ${!unlocked ? 'is-lock' : cd > 0 ? 'is-cd' : freeLabel ? 'is-free' : ''}">${costText}</span>
         </span>
         <span class="card-icon-wrap">${iconObj.svg}</span>
         <span class="card-title">${esc(sk.name)}</span>
@@ -694,11 +850,11 @@ export class BattleHUD {
             <span class="util-meta">${unit.canMove && unit.canAct ? `${moveRng}/${moveRng * 2}t` : `${moveRng}t`}</span>
           </span>
         </button>
-        <button class="util-btn" data-act="overwatch" title="${pinned ? 'Blocked while Pinned' : 'Reaction fire on enemy movement (Ends Turn)'}" ${!unit.canAct || pinned ? 'disabled' : ''}>
+        <button class="util-btn" data-act="overwatch" title="${panicked ? 'Blocked while Panicked' : pinned ? 'Blocked while Pinned' : 'Reaction fire on enemy movement (Ends Turn)'}" ${!unit.canAct || watchBlocked ? 'disabled' : ''}>
           <span class="util-icon tone-amber">${getHudIcon('overwatch')}</span>
           <span class="util-copy">
             <span class="util-title">Watch <kbd>4</kbd></span>
-            <span class="util-meta">${pinned ? 'PINNED' : 'End Turn'}</span>
+            <span class="util-meta">${panicked ? 'PANIC' : pinned ? 'PINNED' : 'End Turn'}</span>
           </span>
         </button>
         <button class="util-btn" data-act="hunker" title="Doubles active cover defense + status resistance" ${!unit.canAct ? 'disabled' : ''}>
@@ -718,22 +874,22 @@ export class BattleHUD {
       </div>
       <span class="action-divider" aria-hidden="true"></span>
       <div class="action-skills-strip">
-        <button class="action-card ${this.inputMode === 'projectile' ? 'is-active' : ''} ${projIcon.tone}" data-act="projectile" title="${esc(proj.desc)}" ${!unit.canAct ? 'disabled' : ''}>
+        <button class="action-card ${this.inputMode === 'projectile' ? 'is-active' : ''} ${projIcon.tone}" data-act="projectile" title="${esc(proj?.desc || '')}" ${!unit.canAct ? 'disabled' : ''}>
           <span class="card-top-row">
             <span class="card-key">2</span>
             <span class="card-cost">1AP</span>
           </span>
           <span class="card-icon-wrap">${projIcon.svg}</span>
-          <span class="card-title">${esc(proj.name)}</span>
-          <span class="card-sub">${projDmg} PWR · R${proj.range}</span>
+          <span class="card-title">${esc(proj?.name || 'Ranged')}</span>
+          <span class="card-sub">${projDmg} PWR · R${projEffRng}</span>
         </button>
-        <button class="action-card ${this.inputMode === 'melee' ? 'is-active' : ''} ${meleeIcon.tone}" data-act="melee" title="${esc(melee.desc)}" ${!unit.canAct ? 'disabled' : ''}>
+        <button class="action-card ${this.inputMode === 'melee' ? 'is-active' : ''} ${meleeIcon.tone}" data-act="melee" title="${esc(melee?.desc || '')}" ${!unit.canAct ? 'disabled' : ''}>
           <span class="card-top-row">
             <span class="card-key">3</span>
             <span class="card-cost">1AP</span>
           </span>
           <span class="card-icon-wrap">${meleeIcon.svg}</span>
-          <span class="card-title">${esc(melee.name)}</span>
+          <span class="card-title">${esc(melee?.name || 'Melee')}</span>
           <span class="card-sub">${meleeDmg} PWR · R1</span>
         </button>
         ${skillCards}
@@ -784,9 +940,27 @@ export class BattleHUD {
 
     const attrChips = resolved
       ? isEnemy || isDummy
-        ? `<span class="unit-attr-tag">${esc(unit.data.enemyCategory || 'AI')}</span>`
+        ? `<span class="unit-attr-tag">${esc(unit.data.enemyCategory || 'AI')} · Poise ${unit.poise ?? 6}/${unit.maxPoise ?? 6}</span>`
         : `<span class="unit-attr-tag">STR ${resolved.str} · DEX ${resolved.dex} · INT ${resolved.int} · FAI ${resolved.fai}</span>`
       : '';
+
+    const rankPill = !isEnemy && !isDummy && unit.useProgressionMastery
+      ? `<span class="unit-rank-pill" title="Guild Rank ${unit.rank}">R${unit.rank}</span>`
+      : '';
+
+    let gearLine = '';
+    if (!isEnemy && !isDummy && resolved) {
+      const theme = unit.getWeaponTheme ? unit.getWeaponTheme() : getWeaponTheme(null, unit.data.archetype);
+      const tierData = getWeaponTierData(resolved.weaponTier || 1);
+      const catText = resolved.catalyst ? ` · ${resolved.catalyst.name}` : '';
+      const bpPips = (resolved.breakpoints?.unlockedList || [])
+        .map((bp) => `<span class="bp-pip" title="${esc(bp.name)}: ${esc(bp.desc)}">${bp.stat.toUpperCase()}${bp.threshold}</span>`)
+        .join('');
+      const warnTag = resolved.softFloor?.hasPenalty
+        ? `<span class="understat-warn" title="${esc(resolved.softFloor.warnings.join(' | '))}">⚠ UNDER-STAT</span>`
+        : '';
+      gearLine = `<div class="unit-gear-line"><span>${esc(theme.name)} [T${tierData.roman}]${esc(catText)}</span>${bpPips}${warnTag}</div>`;
+    }
 
     const statusTags = (unit.statuses || [])
       .map((s) => `<span class="unit-status-chip">${esc(s.type.replace('_', ' '))} ${s.turnsLeft}T</span>`)
@@ -801,6 +975,7 @@ export class BattleHUD {
         <div class="unit-id-col">
           <div class="unit-card-head">
             <span class="unit-card-name">${esc(unit.data.name)}</span>
+            ${rankPill}
             <span class="unit-elev-pill">${fmtElev(elev)}</span>
           </div>
           <div class="unit-bars-stack">
@@ -824,6 +999,7 @@ export class BattleHUD {
         <span>MOV <strong>${mov}</strong></span>
         <span>SPD <strong>${unit.spd}</strong></span>
       </div>
+      ${gearLine}
       <div class="unit-card-footer">
         ${attrChips}
         ${statusTags}
@@ -973,6 +1149,13 @@ export class BattleHUD {
         }
       }
 
+      const poiseMax = Math.max(1, u.maxPoise ?? 6);
+      const poisePct = Math.max(0, Math.min(100, ((u.poise ?? poiseMax) / poiseMax) * 100));
+      const isStaggered = u.hasStatus?.(StatusType.STAGGERED);
+      const poiseHtml = u.data.faction === Faction.MAGITECH_AI
+        ? `<div class="plate-poise-track" title="Posture / Poise ${u.poise ?? poiseMax}/${poiseMax}"><div class="plate-poise-fill ${isStaggered ? 'is-staggered' : ''}" style="width:${poisePct.toFixed(0)}%"></div></div>`
+        : '';
+
       html += `
         <div class="unit-plate" style="left:${screen.x.toFixed(1)}px;top:${screen.y.toFixed(1)}px;">
           <span class="plate-name">${esc(u.data.name)}</span>
@@ -980,6 +1163,7 @@ export class BattleHUD {
             <div class="plate-hp-track"><div class="plate-hp-fill ${factionCls}" style="width:${pct}%"></div></div>
             ${u.shield > 0 ? `<span class="plate-shield-badge">+${u.shield}</span>` : ''}
           </div>
+          ${poiseHtml}
           ${alertHtml}
           ${tags.length ? `<div class="plate-tags">${tags.join('')}</div>` : ''}
         </div>
@@ -1145,40 +1329,415 @@ export class BattleHUD {
       t.classList.toggle('is-active', t.dataset.tab === tab);
     });
 
-    if (tab === 'squad') {
+    if (!this.progression) {
       const radiants = Object.values(UNIT_BLUEPRINTS).filter((b) => b.faction === Faction.RADIANT);
       this.academyContentEl.innerHTML = `<div class="academy-grid">${radiants
-        .map(
-          (u) => `
-        <div class="academy-card">
-          <h3>${u.name}</h3>
-          <div>HP ${u.maxHp} · Armor ${u.armor} · SPD ${u.spd} · Move ${u.moveRange}</div>
-          <div>Aim ${u.aim}% · Ranged: ${BASIC_ATTACKS[u.basicProjectile].name} · Melee: ${BASIC_ATTACKS[u.basicMelee].name}</div>
-          <div style="margin-top:6px;color:var(--ink-secondary)">
-            <strong>Skills:</strong> ${u.skills.map((id) => SKILLS[id].name).join(', ')}
-          </div>
-        </div>`
-        )
+        .map((u) => `<div class="academy-card"><h3>${esc(u.name)}</h3><div>HP ${u.maxHp} · SPD ${u.spd} · Move ${u.moveRange}</div></div>`)
         .join('')}</div>`;
-    } else if (tab === 'armory') {
-      this.academyContentEl.innerHTML = `
-        <div class="academy-grid">
-          <div class="academy-card"><h3>Two-Step Confirm & AT Ghost</h3><div>Click once to preview your action and AT-Bar shift; click again or press Space to commit.</div></div>
-          <div class="academy-card"><h3>Cover, Evasion & Affinities</h3><div>Low Cover -20% · High Cover -40% · High Ground ±15% · Flank +25% Crit · 10% Graze · Weak 1.30× / Resist 0.75× · Cap 1.75× (2.25× Staggered).</div></div>
-        </div>`;
-    } else if (tab === 'research') {
-      this.academyContentEl.innerHTML = `
-        <div class="academy-grid">
-          <div class="academy-card"><h3>Striker-Shell</h3><div>Heavy Shell (Weak: STR/Fire/Poison) · Phase Lunge &amp; Rending Slash (Bleed, Armor Shred W2+).</div></div>
-          <div class="academy-card"><h3>Aether-Fusilier</h3><div>Arcane Caster (Weak: FAI/Radiant/DEX) · Suppressive Beam &amp; Arcane Mark (-10% Cover, +15% Aim).</div></div>
-          <div class="academy-card"><h3>Archon-Vessel</h3><div>Arcane Caster (Weak: FAI/Radiant/DEX) · Telegraphed Rift (3×3 blast) &amp; Siphon Ward (Shield).</div></div>
-        </div>`;
-    } else {
-      this.academyContentEl.innerHTML = `
-        <div class="academy-card">
-          <h3>Controls</h3>
-          <p>LMB Drag: Orbit · Q/E: 90° Snap · WASD/RMB Drag: Pan · Wheel: Zoom · 1-6: Actions · Space: Confirm/Wait · F9: Debug</p>
-        </div>`;
+      return;
     }
+
+    const prog = this.progression;
+    const currencies = prog.getCurrencies();
+    const activeKeys = new Set(prog.getActiveSquadKeys());
+    if (!RADIANT_CLASS_KEYS.includes(this.workshopSelectedClass)) {
+      this.workshopSelectedClass = RADIANT_CLASS_KEYS[0];
+    }
+
+    const op = prog.getOperative(this.workshopSelectedClass);
+    const profile = prog.getOperativeCombatProfile(this.workshopSelectedClass);
+    const rankMeta = GUILD_RANKS.find((r) => r.rank === op.rank) || GUILD_RANKS[0];
+    const nextRank = getNextRankMeta(op.rank);
+    const unspent = prog.getUnspentPoints(op.classKey);
+    const spent = prog.getSpentPoints(op.classKey);
+
+    const notifyWorkshop = (msg = '') => {
+      this.workshopToast = msg;
+      this.onProgressionChanged?.();
+      this._renderAcademyTab(this.activeAcademyTab);
+    };
+
+    const topBar = `
+      <div class="workshop-top-bar">
+        <div class="currency-group">
+          <span class="currency-pill gold">Gold: ${currencies.gold}</span>
+          <span class="currency-pill aether">Raw Aether: ${currencies.rawAether}</span>
+          <span class="currency-pill alloy">Precursor Alloys: ${currencies.precursorAlloys}</span>
+          <span class="currency-pill">Active Squad: ${prog.getActiveSquadKeys().length}/4</span>
+        </div>
+        <div class="ws-msg-toast">${esc(this.workshopToast)}</div>
+      </div>
+    `;
+
+    const opStrip = `
+      <div class="ws-operative-strip">
+        ${RADIANT_CLASS_KEYS.map((key) => {
+          const item = prog.getOperative(key);
+          const isInSquad = activeKeys.has(key);
+          const isSelected = key === this.workshopSelectedClass;
+          const pts = prog.getUnspentPoints(key);
+          const theme = getWeaponTheme(item.loadout.themeId, key);
+          return `
+            <button class="ws-op-pill ${isInSquad ? 'is-active' : ''} ${isSelected ? 'is-selected' : ''}" data-ws-op="${key}" type="button">
+              <div class="ws-op-head">
+                <span>${esc(item.name)}</span>
+                <span class="unit-rank-pill">R${item.rank}${pts > 0 ? ` +${pts}` : ''}</span>
+              </div>
+              <div class="ws-op-sub">${isInSquad ? 'SQUAD' : 'BENCH 1.5×'} · ${esc(theme.slotLabel)} [T${getWeaponTierData(item.loadout.tier).roman}]</div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+    `;
+
+    let bodyHtml = '';
+    if (tab === 'squad') {
+      const bpRows = ['str', 'dex', 'int', 'fai']
+        .map((stat) => {
+          const val = op.attributes[stat] || 0;
+          const bps = ATTRIBUTE_BREAKPOINTS[stat]
+            .map((bp) => `<span class="bp-pip" style="${val >= bp.threshold ? '' : 'opacity:0.35;border-color:rgba(148,163,184,0.3);color:#94a3b8;'}" title="${esc(bp.desc)}">${bp.threshold}: ${esc(bp.name)}</span>`)
+            .join(' ');
+          return `
+            <div class="ws-stat-row">
+              <strong>${stat.toUpperCase()}</strong>
+              <span style="font-family:var(--font-mono);font-weight:700">${val}</span>
+              <div style="display:flex;gap:4px;flex-wrap:wrap">${bps}</div>
+              <button class="ws-btn is-primary" data-alloc-stat="${stat}" type="button" ${unspent <= 0 || val >= 12 ? 'disabled' : ''}>+1</button>
+            </div>
+          `;
+        })
+        .join('');
+
+      const rankRows = GUILD_RANKS.map((r) => {
+        const unlocked = op.rank >= r.rank;
+        return `<div style="font-size:0.72rem;padding:4px 6px;border-radius:4px;background:rgba(20,30,46,0.6);opacity:${unlocked ? '1' : '0.45'};display:flex;justify-content:space-between;gap:8px;">
+          <span><strong>R${r.rank} ${esc(r.title)}</strong> (${r.xpRequired} XP)</span>
+          <span>${esc(r.unlock)}</span>
+        </div>`;
+      }).join('');
+
+      const isActive = activeKeys.has(op.classKey);
+      const squadSlots = prog.getActiveSquadKeys()
+        .map((k, idx) => `<option value="${idx}" ${k === op.classKey ? 'selected' : ''}>Slot ${idx + 1}: ${esc(prog.getOperative(k)?.name)}</option>`)
+        .join('');
+
+      bodyHtml = `
+        ${topBar}${opStrip}
+        <div class="ws-layout-two">
+          <div class="ws-panel-box">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div>
+                <h3 style="margin:0">${esc(op.name)} · R${op.rank} ${esc(rankMeta.title)}</h3>
+                <div class="ws-op-sub">${nextRank ? `${op.xp}/${nextRank.xpRequired} XP to R${nextRank.rank}` : `${op.xp} XP (MAX PARAGON)`} · Unspent Pts: <strong>${unspent}</strong></div>
+              </div>
+              ${isActive
+                ? `<span class="currency-pill aether">Active Squad</span>`
+                : `<div style="display:flex;gap:4px;align-items:center;">
+                    <select id="ws-swap-slot" class="top-select">${squadSlots}</select>
+                    <button id="ws-btn-swap-in" class="ws-btn is-primary" type="button">Swap Into Squad</button>
+                  </div>`
+              }
+            </div>
+            ${bpRows}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+              <button id="ws-btn-auto-assign" class="ws-btn is-primary" type="button" ${unspent <= 0 ? 'disabled' : ''}>Auto-Assign Build (${unspent} pts)</button>
+              <button id="ws-btn-respec" class="ws-btn" type="button" ${spent <= 0 ? 'disabled' : ''}>Respec (${RESPEC_COST.gold}G / ${RESPEC_COST.rawAether}AE)</button>
+              <button id="ws-btn-reset-campaign" class="ws-btn is-danger" type="button">${this.resetConfirmArmed ? 'Confirm Reset All?' : 'Reset Campaign'}</button>
+            </div>
+            <div class="ws-op-sub">${esc(CLASS_RECOMMENDED_BUILDS[op.classKey]?.summary || '')}</div>
+          </div>
+          <div class="ws-panel-box">
+            <h4 style="margin:0;color:var(--accent-cyan)">7-Rank Progression & Skill Unlocks</h4>
+            ${rankRows}
+          </div>
+        </div>
+      `;
+    } else if (tab === 'armory') {
+      const themes = getThemesForClass(op.classKey);
+      const curTheme = getWeaponTheme(op.loadout.themeId, op.classKey);
+      const forgedMax = prog.getForgedTier(curTheme.id);
+      const nextTierData = forgedMax < 5 ? WEAPON_TIERS[forgedMax + 1] : null;
+      const tierData = WEAPON_TIERS[op.loadout.tier];
+      const offHandAllowed = canEquipOffHand(curTheme, op.attributes);
+      const satchelCap = getBeltSatchelCapacity(op.attributes.str);
+      const unlockedSkillsCount = getUnlockedSkillCount(op.rank);
+
+      const themeOptions = themes
+        .map((t) => `<option value="${t.id}" ${t.id === curTheme.id ? 'selected' : ''}>${t.slotLabel}: ${esc(t.name)} (${t.hands}H · ${t.primaryStat.toUpperCase()})</option>`)
+        .join('');
+      const tierOptions = [1, 2, 3, 4, 5]
+        .filter((n) => n <= forgedMax)
+        .map((n) => `<option value="${n}" ${n === op.loadout.tier ? 'selected' : ''}>Tier ${WEAPON_TIERS[n].roman}: ${WEAPON_TIERS[n].name} (${Math.round((WEAPON_TIERS[n].dmgMult - 1) * 100)}% DMG · Floor ${WEAPON_TIERS[n].statFloor})</option>`)
+        .join('');
+      const catOptions = `<option value="">None (Base Element)</option>${prog.state.unlockedCatalysts
+        .map((cid) => `<option value="${cid}" ${op.loadout.catalystId === cid ? 'selected' : ''}>${esc(CATALYSTS[cid].name)} (${CATALYSTS[cid].element})</option>`)
+        .join('')}`;
+      const offHandOptions = Object.values(OFF_HANDS)
+        .map((o) => `<option value="${o.id}" ${op.loadout.offHandId === o.id ? 'selected' : ''}>${esc(o.name)} — ${esc(o.desc)}</option>`)
+        .join('');
+      const armorOptions = Object.values(ARMOR_RIGS)
+        .map((a) => `<option value="${a.id}" ${op.loadout.armorId === a.id ? 'selected' : ''}>${esc(a.name)} — ${esc(a.desc)}</option>`)
+        .join('');
+      const trophyOptions = `<option value="">None Equipped</option>${prog.state.unlockedTrophies
+        .map((tid) => `<option value="${tid}" ${op.loadout.trophyId === tid ? 'selected' : ''}>${esc(TROPHY_TOMES[tid].name)} (3T CD)</option>`)
+        .join('')}`;
+
+      const satchelSelects = Array.from({ length: satchelCap }, (_, idx) => {
+        const curCid = op.loadout.consumables?.[idx] || 'concussion_flask';
+        const opts = Object.values(CONSUMABLES)
+          .map((c) => `<option value="${c.id}" ${curCid === c.id ? 'selected' : ''}>${esc(c.name)} (${c.apCost}AP)</option>`)
+          .join('');
+        return `<select class="top-select ws-satchel-select" data-satchel-idx="${idx}">${opts}</select>`;
+      }).join('');
+
+      const kitArtsHtml = curTheme.skills
+        .map((sid, idx) => {
+          const sk = SKILLS[sid];
+          const unlk = idx < unlockedSkillsCount;
+          return `<span class="bp-pip" style="${unlk ? '' : 'opacity:0.45;border-color:#64748b;color:#cbd5e1;'}">${idx + 1}. ${esc(sk?.name || sid)} ${unlk ? '' : `(R${idx === 1 ? 2 : idx === 2 ? 3 : 5})`}</span>`;
+        })
+        .join(' ');
+
+      const floorWarnHtml = profile.softFloor.hasPenalty
+        ? `<div class="ws-warn-box">${profile.softFloor.warnings.map((w) => `<div>⚠ ${esc(w)}</div>`).join('')}</div>`
+        : '';
+
+      bodyHtml = `
+        ${topBar}${opStrip}
+        ${floorWarnHtml}
+        <div class="ws-layout-two">
+          <div class="ws-panel-box">
+            <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>1. Primary Weapon Kit (${curTheme.hands}H · ${curTheme.primaryStat.toUpperCase()}+${curTheme.secondaryStat.toUpperCase()})</span></div>
+              <select id="ws-gear-theme" class="top-select">${themeOptions}</select>
+              <div class="ws-op-sub">${esc(curTheme.desc)}</div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap">${kitArtsHtml}</div>
+            </div>
+            <div class="ws-slot-row">
+              <div class="ws-slot-label">
+                <span>Chassis Upgrade Tier (${tierData.roman}: ${esc(tierData.name)})</span>
+                <span>Forged: ${WEAPON_TIERS[forgedMax].roman}/V</span>
+              </div>
+              <select id="ws-gear-tier" class="top-select">${tierOptions}</select>
+              <div class="ws-op-sub">${esc(tierData.perk)} · Stat Floor: ${tierData.statFloor}</div>
+              ${nextTierData
+                ? `<button id="ws-btn-forge" class="ws-btn is-primary" type="button">Forge Tier ${nextTierData.roman} (${nextTierData.alloyCost} Alloy · ${nextTierData.aetherCost} AE · ${nextTierData.goldCost}G)</button>`
+                : `<span class="bp-pip">Primordial Tier V Maxed</span>`
+              }
+            </div>
+            <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>Elemental Catalyst Socket ${tierData.catalystSockets > 0 ? '(Open)' : '(Requires Tier III+)'}</span></div>
+              <select id="ws-gear-catalyst" class="top-select" ${tierData.catalystSockets <= 0 ? 'disabled' : ''}>${catOptions}</select>
+            </div>
+          </div>
+          <div class="ws-panel-box">
+            <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>2. Off-Hand Module ${offHandAllowed ? '(Available)' : '(2H Locked — Need STR 7)'}</span></div>
+              <select id="ws-gear-offhand" class="top-select" ${offHandAllowed ? '' : 'disabled'}>${offHandOptions}</select>
+            </div>
+            <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>3. Armor Rig</span></div>
+              <select id="ws-gear-armor" class="top-select">${armorOptions}</select>
+            </div>
+            <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>4. Trophy Skill Slot (Boss Soul Tome · 3T CD)</span></div>
+              <select id="ws-gear-trophy" class="top-select">${trophyOptions}</select>
+            </div>
+            <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>5. Belt Satchel (${satchelCap} Slots · +1 at STR 3 &amp; STR 6)</span></div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">${satchelSelects}</div>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (tab === 'research') {
+      const catCards = Object.values(CATALYSTS)
+        .map((c) => {
+          const unlocked = prog.state.unlockedCatalysts.includes(c.id);
+          return `
+            <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>${esc(c.name)} (${c.element})</span><span>${unlocked ? 'UNLOCKED' : '15 AE'}</span></div>
+              <div class="ws-op-sub">${esc(c.desc)}</div>
+              ${unlocked
+                ? `<span class="bp-pip">Available at Tier III+</span>`
+                : `<button class="ws-btn is-primary" data-research-cat="${c.id}" type="button">Synthesize (15 Aether)</button>`
+              }
+            </div>
+          `;
+        })
+        .join('');
+
+      const trophyCards = Object.values(TROPHY_TOMES)
+        .map((t) => {
+          const unlocked = prog.state.unlockedTrophies.includes(t.id);
+          return `
+            <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>${esc(t.name)}</span><span>${unlocked ? 'UNLOCKED' : 'Boss Drop / 35 AE'}</span></div>
+              <div class="ws-op-sub">Origin: ${esc(t.bossOrigin)} · ${esc(t.desc)}</div>
+              ${unlocked
+                ? `<span class="bp-pip">Equippable in Armory</span>`
+                : `<button class="ws-btn is-primary" data-research-trophy="${t.id}" type="button">Extract Tome (35 Aether)</button>`
+              }
+            </div>
+          `;
+        })
+        .join('');
+
+      bodyHtml = `
+        ${topBar}
+        <div class="ws-layout-two">
+          <div class="ws-panel-box">
+            <h4 style="margin:0;color:var(--accent-cyan)">Catalyst Synthesis</h4>
+            ${catCards}
+          </div>
+          <div class="ws-panel-box">
+            <h4 style="margin:0;color:var(--accent-amber)">Boss Soul Tomes (Trophy Slot)</h4>
+            ${trophyCards}
+          </div>
+        </div>
+      `;
+    } else {
+      const squadCards = prog.getActiveSquadKeys()
+        .map((key) => {
+          const p = prog.getOperativeCombatProfile(key);
+          return `
+            <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>${esc(p.name)} (R${p.rank})</span><span>${esc(p.loadout.theme.name)} [T${p.loadout.tierData.roman}]</span></div>
+              <div class="ws-op-sub">STR ${p.attributes.str} · DEX ${p.attributes.dex} · INT ${p.attributes.int} · FAI ${p.attributes.fai} | Armor: ${esc(p.loadout.armorRig.name)} | Satchel: ${p.loadout.consumables.length}/${p.satchelCapacity}</div>
+              ${p.softFloor.hasPenalty ? `<div class="understat-warn">⚠ ${esc(p.softFloor.warnings[0])}</div>` : '<span class="bp-pip">Build Ready (Meets Soft Floor)</span>'}
+            </div>
+          `;
+        })
+        .join('');
+
+      bodyHtml = `
+        ${topBar}
+        <div class="ws-layout-two">
+          <div class="ws-panel-box">
+            <h4 style="margin:0;color:var(--accent-cyan)">Active Squad Deployment Readiness (4/4)</h4>
+            ${squadCards}
+            <button id="ws-btn-deploy-now" class="action-btn is-primary" type="button">Deploy Updated Squad Now</button>
+          </div>
+          <div class="ws-panel-box">
+            <h4 style="margin:0;color:var(--accent-cyan)">Combat Controls & Mechanics</h4>
+            <div class="ws-op-sub">1–8: Move / Basic Attacks / 4 Weapon Arts · T: Boss Trophy Tome · C: Belt Satchel</div>
+            <div class="ws-op-sub">H: Hunker (2× Cover) · Space: Confirm / Wait · Q/E: Camera 90° · F9: Debug</div>
+            <div class="ws-op-sub">Posture Break -> STAGGERED (2.25× DMG Cap) · Tile Volatility 100 -> 3×3 Rupture Burst</div>
+          </div>
+        </div>
+      `;
+    }
+
+    this.academyContentEl.innerHTML = bodyHtml;
+
+    // Bind interactive Workshop events
+    this.academyContentEl.querySelectorAll('[data-ws-op]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.workshopSelectedClass = btn.dataset.wsOp;
+        this.workshopToast = '';
+        this.resetConfirmArmed = false;
+        this._renderAcademyTab(this.activeAcademyTab);
+      });
+    });
+
+    this.academyContentEl.querySelectorAll('[data-alloc-stat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = prog.allocateAttribute(op.classKey, btn.dataset.allocStat, 1);
+        notifyWorkshop(res.ok ? `${op.name}: +1 ${btn.dataset.allocStat.toUpperCase()}` : res.reason);
+      });
+    });
+
+    this.academyContentEl.querySelector('#ws-btn-auto-assign')?.addEventListener('click', () => {
+      const res = prog.autoAssignBuild(op.classKey);
+      notifyWorkshop(res.ok ? `${op.name}: Auto-assigned Class Build!` : res.reason);
+    });
+
+    this.academyContentEl.querySelector('#ws-btn-respec')?.addEventListener('click', () => {
+      const res = prog.respecOperative(op.classKey);
+      notifyWorkshop(res.ok ? `${op.name}: Attributes reset for reallocation.` : res.reason);
+    });
+
+    this.academyContentEl.querySelector('#ws-btn-reset-campaign')?.addEventListener('click', () => {
+      if (!this.resetConfirmArmed) {
+        this.resetConfirmArmed = true;
+        this._renderAcademyTab(this.activeAcademyTab);
+        return;
+      }
+      this.resetConfirmArmed = false;
+      prog.resetCampaign();
+      notifyWorkshop('Campaign reset to Rank 1 Initiates.');
+    });
+
+    this.academyContentEl.querySelector('#ws-btn-swap-in')?.addEventListener('click', () => {
+      const slotIdx = Number(this.academyContentEl.querySelector('#ws-swap-slot')?.value ?? 3);
+      const next = prog.getActiveSquadKeys();
+      next[slotIdx] = op.classKey;
+      const res = prog.setActiveSquad(next);
+      notifyWorkshop(res.ok ? `${op.name} assigned to Active Slot ${slotIdx + 1}.` : res.reason);
+    });
+
+    this.academyContentEl.querySelector('#ws-gear-theme')?.addEventListener('change', (e) => {
+      const res = prog.equipLoadout(op.classKey, { themeId: e.target.value });
+      notifyWorkshop(res.ok ? 'Primary Weapon Kit equipped.' : res.reason);
+    });
+
+    this.academyContentEl.querySelector('#ws-gear-tier')?.addEventListener('change', (e) => {
+      const res = prog.equipLoadout(op.classKey, { tier: Number(e.target.value) });
+      notifyWorkshop(res.ok ? `Chassis set to Tier ${e.target.value}.` : res.reason);
+    });
+
+    this.academyContentEl.querySelector('#ws-btn-forge')?.addEventListener('click', () => {
+      const curT = getWeaponTheme(op.loadout.themeId, op.classKey);
+      const res = prog.forgeWeaponTier(curT.id);
+      notifyWorkshop(res.ok ? `${curT.name} forged to Tier ${WEAPON_TIERS[res.newTier].roman}!` : res.reason);
+    });
+
+    this.academyContentEl.querySelector('#ws-gear-catalyst')?.addEventListener('change', (e) => {
+      const res = prog.equipLoadout(op.classKey, { catalystId: e.target.value || null });
+      notifyWorkshop(res.ok ? 'Catalyst updated.' : res.reason);
+    });
+
+    this.academyContentEl.querySelector('#ws-gear-offhand')?.addEventListener('change', (e) => {
+      const res = prog.equipLoadout(op.classKey, { offHandId: e.target.value });
+      notifyWorkshop(res.ok ? 'Off-Hand updated.' : res.reason);
+    });
+
+    this.academyContentEl.querySelector('#ws-gear-armor')?.addEventListener('change', (e) => {
+      const res = prog.equipLoadout(op.classKey, { armorId: e.target.value });
+      notifyWorkshop(res.ok ? 'Armor Rig equipped.' : res.reason);
+    });
+
+    this.academyContentEl.querySelector('#ws-gear-trophy')?.addEventListener('change', (e) => {
+      const res = prog.equipLoadout(op.classKey, { trophyId: e.target.value || null });
+      notifyWorkshop(res.ok ? 'Trophy Tome slotted.' : res.reason);
+    });
+
+    this.academyContentEl.querySelectorAll('.ws-satchel-select').forEach((sel) => {
+      sel.addEventListener('change', () => {
+        const list = [...this.academyContentEl.querySelectorAll('.ws-satchel-select')].map((s) => s.value);
+        const res = prog.equipLoadout(op.classKey, { consumables: list });
+        notifyWorkshop(res.ok ? 'Belt Satchel updated.' : res.reason);
+      });
+    });
+
+    this.academyContentEl.querySelectorAll('[data-research-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = prog.researchCatalyst(btn.dataset.researchCat);
+        notifyWorkshop(res.ok ? 'Catalyst synthesized!' : res.reason);
+      });
+    });
+
+    this.academyContentEl.querySelectorAll('[data-research-trophy]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = prog.synthesizeTrophy(btn.dataset.researchTrophy);
+        notifyWorkshop(res.ok ? 'Boss Soul Tome extracted!' : res.reason);
+      });
+    });
+
+    this.academyContentEl.querySelector('#ws-btn-deploy-now')?.addEventListener('click', () => {
+      this.animateModalClose(this.academyModalEl);
+      this.onDeployActiveSquad?.();
+    });
   }
 }

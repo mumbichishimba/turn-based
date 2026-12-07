@@ -1,27 +1,43 @@
-import { Faction, UNIT_BLUEPRINTS, DUMMY_BLUEPRINTS } from '../data/units.js';
+import { Faction, RADIANT_CLASS_KEYS, UNIT_BLUEPRINTS, DUMMY_BLUEPRINTS } from '../data/units.js';
 import { BASIC_ATTACKS } from '../data/basicAttacks.js';
 import { StatusType } from '../data/statuses.js';
 import { CoverType } from '../battle/gridManager.js';
 import { calculateAttackPreview } from '../battle/damageCalculator.js';
-
-const RADIANT_CLASSES = ['knight', 'ranger', 'stormcaller', 'lithomancer'];
+import {
+  WEAPON_TIERS,
+  CATALYSTS,
+  OFF_HANDS,
+  ARMOR_RIGS,
+  TROPHY_TOMES,
+  getThemesForClass
+} from '../data/equipment.js';
+import { canEquipOffHand } from '../data/breakpoints.js';
+import { GUILD_RANKS } from '../data/progression.js';
 
 const RANK_DISTRIBUTIONS = {
   knight: {
-    r4: { str: 4, dex: 1, int: 0, fai: 2 },
-    r7: { str: 8, dex: 3, int: 1, fai: 6 }
+    r4: { str: 4, dex: 0, int: 0, fai: 3 },
+    r7: { str: 7, dex: 3, int: 1, fai: 7 }
   },
-  ranger: {
-    r4: { str: 1, dex: 5, int: 1, fai: 0 },
-    r7: { str: 2, dex: 10, int: 3, fai: 3 }
+  pyromancer: {
+    r4: { str: 0, dex: 0, int: 4, fai: 3 },
+    r7: { str: 1, dex: 3, int: 7, fai: 7 }
   },
   stormcaller: {
-    r4: { str: 0, dex: 2, int: 5, fai: 0 },
-    r7: { str: 1, dex: 4, int: 10, fai: 3 }
+    r4: { str: 0, dex: 3, int: 4, fai: 0 },
+    r7: { str: 1, dex: 5, int: 7, fai: 5 }
   },
   lithomancer: {
-    r4: { str: 3, dex: 0, int: 3, fai: 1 },
-    r7: { str: 6, dex: 2, int: 6, fai: 4 }
+    r4: { str: 4, dex: 0, int: 3, fai: 0 },
+    r7: { str: 7, dex: 1, int: 5, fai: 5 }
+  },
+  illusionist: {
+    r4: { str: 0, dex: 1, int: 5, fai: 1 },
+    r7: { str: 1, dex: 5, int: 7, fai: 5 }
+  },
+  ranger: {
+    r4: { str: 1, dex: 5, int: 0, fai: 1 },
+    r7: { str: 3, dex: 7, int: 3, fai: 5 }
   }
 };
 
@@ -148,7 +164,38 @@ export class DamageLabPanel {
             )
             .join('')}
         </div>
+        <div class="lab-gear-grid">
+          <label class="lab-gear-field">
+            <span>Weapon Kit</span>
+            <select id="lab-gear-theme" class="top-select lab-select"></select>
+          </label>
+          <label class="lab-gear-field">
+            <span>Weapon Tier</span>
+            <select id="lab-gear-tier" class="top-select lab-select"></select>
+          </label>
+          <label class="lab-gear-field">
+            <span>Catalyst (T3+)</span>
+            <select id="lab-gear-catalyst" class="top-select lab-select"></select>
+          </label>
+          <label class="lab-gear-field">
+            <span>Off-Hand</span>
+            <select id="lab-gear-offhand" class="top-select lab-select"></select>
+          </label>
+          <label class="lab-gear-field">
+            <span>Armor Rig</span>
+            <select id="lab-gear-armor" class="top-select lab-select"></select>
+          </label>
+          <label class="lab-gear-field">
+            <span>Trophy Tome</span>
+            <select id="lab-gear-trophy" class="top-select lab-select"></select>
+          </label>
+          <label class="lab-gear-field">
+            <span>Guild Rank</span>
+            <select id="lab-gear-rank" class="top-select lab-select"></select>
+          </label>
+        </div>
         <div id="lab-derived-grid" class="lab-derived-grid"></div>
+        <div id="lab-softfloor-warn"></div>
         <div class="lab-overrides-row">
           <label class="lab-mini-field"><span>Pwr±</span><input id="lab-ovr-power" class="lab-num-in" type="number" min="-10" max="30" step="1" /></label>
           <label class="lab-mini-field"><span>Armor</span><input id="lab-ovr-armor" class="lab-num-in" type="number" min="0" max="15" step="1" /></label>
@@ -256,6 +303,34 @@ export class DamageLabPanel {
     this.el.querySelector('#lab-ovr-armor')?.addEventListener('change', (e) => applyOverride('armor', e.target.value));
     this.el.querySelector('#lab-ovr-move')?.addEventListener('change', (e) => applyOverride('moveBonus', e.target.value));
 
+    const bindGearSelect = (selId, getPatch) => {
+      this.el.querySelector(selId)?.addEventListener('change', (e) => {
+        this.combatManager.updateLabPlayerLoadout(getPatch(e.target.value));
+        this.lastResult = null;
+        this._syncPlayerSection();
+        this._renderFormulaCard();
+        this.onRefreshOverlays();
+      });
+    };
+    bindGearSelect('#lab-gear-theme', (v) => ({ themeId: v }));
+    bindGearSelect('#lab-gear-tier', (v) => ({ tier: Number(v) || 1 }));
+    bindGearSelect('#lab-gear-catalyst', (v) => ({ catalystId: v || null }));
+    bindGearSelect('#lab-gear-offhand', (v) => ({ offHandId: v || 'none' }));
+    bindGearSelect('#lab-gear-armor', (v) => ({ armorId: v || null }));
+    bindGearSelect('#lab-gear-trophy', (v) => ({ trophyId: v || null }));
+
+    this.el.querySelector('#lab-gear-rank')?.addEventListener('change', (e) => {
+      const raw = e.target.value;
+      if (raw === 'sandbox') {
+        this.combatManager.setLabPlayerRank(7, false);
+      } else {
+        this.combatManager.setLabPlayerRank(Number(raw) || 7, true);
+      }
+      this._syncPlayerSection();
+      this._renderFormulaCard();
+      this.onRefreshOverlays();
+    });
+
     // Sandbox & Auto-Heal toggles
     this.el.querySelector('#lab-chk-sandbox')?.addEventListener('change', (e) => {
       this.combatManager.damageLabConfig.sandboxInfiniteAp = Boolean(e.target.checked);
@@ -328,18 +403,76 @@ export class DamageLabPanel {
 
     const classRow = this.el.querySelector('#lab-class-pills');
     if (classRow) {
-      classRow.innerHTML = RADIANT_CLASSES.map((key) => {
+      classRow.innerHTML = RADIANT_CLASS_KEYS.map((key) => {
         const bp = UNIT_BLUEPRINTS[key];
         return `<button data-class="${key}" class="lab-pill ${player.data.archetype === key ? 'is-active' : ''}" type="button">${bp.name}</button>`;
       }).join('');
       classRow.querySelectorAll('[data-class]').forEach((btn) => {
         btn.addEventListener('click', () => {
           this.combatManager.swapLabPlayer(btn.dataset.class, false);
+          this.lastResult = null;
           this._syncPlayerSection();
           this._renderFormulaCard();
           this.onRefreshOverlays();
         });
       });
+    }
+
+    const themeSel = this.el.querySelector('#lab-gear-theme');
+    if (themeSel) {
+      const themes = getThemesForClass(player.data.archetype);
+      const activeTheme = player.getWeaponTheme();
+      themeSel.innerHTML = themes
+        .map((t) => `<option value="${t.id}">${esc(t.name)} (${t.hands}H)</option>`)
+        .join('');
+      themeSel.value = activeTheme?.id || themes[0]?.id || '';
+    }
+
+    const tierSel = this.el.querySelector('#lab-gear-tier');
+    const curTier = player.loadout?.tier || 1;
+    if (tierSel) {
+      tierSel.innerHTML = Object.values(WEAPON_TIERS)
+        .map((t) => `<option value="${t.tier}">T${t.roman} ${esc(t.name)} (×${t.dmgMult.toFixed(2)})</option>`)
+        .join('');
+      tierSel.value = String(curTier);
+    }
+
+    const catSel = this.el.querySelector('#lab-gear-catalyst');
+    if (catSel) {
+      const lockNote = curTier < 3 ? ' [T3+]' : '';
+      catSel.innerHTML = `<option value="">None (No Catalyst)</option>` +
+        Object.values(CATALYSTS)
+          .map((c) => `<option value="${c.id}">${esc(c.name)} (${c.element})${lockNote}</option>`)
+          .join('');
+      catSel.value = player.loadout?.catalystId || '';
+    }
+
+    this._syncOffHandOptions(player);
+
+    const armorSel = this.el.querySelector('#lab-gear-armor');
+    if (armorSel) {
+      armorSel.innerHTML = `<option value="">Class Default</option>` +
+        Object.values(ARMOR_RIGS)
+          .map((a) => `<option value="${a.id}">${esc(a.name)} (A${a.armor}/S${a.shield})</option>`)
+          .join('');
+      armorSel.value = player.loadout?.armorId || '';
+    }
+
+    const trophySel = this.el.querySelector('#lab-gear-trophy');
+    if (trophySel) {
+      trophySel.innerHTML = `<option value="">None</option>` +
+        Object.values(TROPHY_TOMES)
+          .map((t) => `<option value="${t.id}">${esc(t.name)}</option>`)
+          .join('');
+      trophySel.value = player.loadout?.trophyId || '';
+    }
+
+    const rankSel = this.el.querySelector('#lab-gear-rank');
+    if (rankSel) {
+      rankSel.innerHTML =
+        `<option value="sandbox">Free Test (All Skills)</option>` +
+        GUILD_RANKS.map((r) => `<option value="${r.rank}">R${r.rank} · ${esc(r.title)}</option>`).join('');
+      rankSel.value = player.useProgressionMastery ? String(player.rank || 7) : 'sandbox';
     }
 
     ['str', 'dex', 'int', 'fai'].forEach((stat) => {
@@ -415,22 +548,47 @@ export class DamageLabPanel {
     this._syncDerivedOnly(player);
   }
 
+  _syncOffHandOptions(player) {
+    const offSel = this.el.querySelector('#lab-gear-offhand');
+    if (!offSel || !player) return;
+    const activeTheme = player.getWeaponTheme();
+    const allowed = canEquipOffHand(activeTheme, player.attributes);
+    const curOff = player.loadout?.offHandId || 'none';
+    offSel.innerHTML = Object.values(OFF_HANDS)
+      .map((o) => {
+        const disabled = !allowed && o.id !== 'none' ? ' disabled' : '';
+        const note = !allowed && o.id !== 'none' ? ' (2H Req STR 7)' : '';
+        return `<option value="${o.id}"${disabled}>${esc(o.name)}${note}</option>`;
+      })
+      .join('');
+    offSel.value = allowed ? curOff : 'none';
+  }
+
   _syncDerivedOnly(player) {
+    this._syncOffHandOptions(player);
     const grid = this.el.querySelector('#lab-derived-grid');
-    if (!grid || !player) return;
-    const s = player.getResolvedStats();
-    grid.innerHTML = `
-      <span>HP <strong>${player.hp}/${s.maxHp}</strong></span>
-      <span>AIM <strong>${player.getEffectiveAim()}%</strong></span>
-      <span>EVA <strong>${s.evasion}%</strong></span>
-      <span>CRIT <strong>${s.critChance}%</strong></span>
-      <span>FIN <strong>${s.critMultFinesse.toFixed(2)}×</strong></span>
-      <span>ELEM <strong>${s.elemMult.toFixed(2)}×</strong></span>
-      <span>SUPP <strong>${s.supportMult.toFixed(2)}×</strong></span>
-      <span>WARD <strong>${s.antiWardMult.toFixed(2)}×</strong></span>
-      <span>+PHYS <strong>+${s.flatPhysBonus}</strong></span>
-      <span>HAZ-R <strong>${s.hazardResistPct}%</strong></span>
-    `;
+    if (grid && player) {
+      const s = player.getResolvedStats();
+      grid.innerHTML = `
+        <span>HP <strong>${player.hp}/${s.maxHp}</strong></span>
+        <span>AIM <strong>${player.getEffectiveAim()}%</strong></span>
+        <span>EVA <strong>${s.evasion}%</strong></span>
+        <span>CRIT <strong>${s.critChance}%</strong></span>
+        <span>FIN <strong>${s.critMultFinesse.toFixed(2)}×</strong></span>
+        <span>ELEM <strong>${s.elemMult.toFixed(2)}×</strong></span>
+        <span>SUPP <strong>${s.supportMult.toFixed(2)}×</strong></span>
+        <span>WARD <strong>${s.antiWardMult.toFixed(2)}×</strong></span>
+        <span>+PHYS <strong>+${s.flatPhysBonus}</strong></span>
+        <span>HAZ-R <strong>${s.hazardResistPct}%</strong></span>
+      `;
+    }
+    const warnEl = this.el.querySelector('#lab-softfloor-warn');
+    if (warnEl && player) {
+      const warnings = player.getResolvedStats()?.softFloor?.warnings || [];
+      warnEl.innerHTML = warnings.length
+        ? `<div class="ws-warn-box">${warnings.map(esc).join('<br>')}</div>`
+        : '';
+    }
   }
 
   _syncDummySection() {
@@ -520,12 +678,12 @@ export class DamageLabPanel {
       lastStrikeNote = `Last: ${lr.outcome} ${lr.totalDamage} DMG (SHD -${lr.shieldDamage}, HP -${lr.hpDamage})`;
     }
 
+    const player = this.getPlayer();
     if (!preview) {
-      const player = this.getPlayer();
       const selDummy = this.getSelectedDummy();
       if (player && selDummy && !selDummy.isDead()) {
         target = selDummy;
-        skill = this.lastResult?.skill || BASIC_ATTACKS[player.data.basicProjectile] || BASIC_ATTACKS[player.data.basicMelee];
+        skill = this.lastResult?.skill || BASIC_ATTACKS[player.getBasicProjectileId()] || BASIC_ATTACKS[player.getBasicMeleeId()];
         const grid = this.combatManager.grid;
         const dist = Math.abs(player.gridPos.x - selDummy.gridPos.x) + Math.abs(player.gridPos.y - selDummy.gridPos.y);
         const cover = grid.getCoverAgainst(player.gridPos, selDummy.gridPos);
@@ -572,8 +730,14 @@ export class DamageLabPanel {
       ? `<span class="lab-badge-cap">${fb.isBossStagger ? 'STAGGER' : ''} CAP ${fb.multCap.toFixed(2)}×</span>`
       : `<span>Cap ${fb.multCap.toFixed(2)}×</span>`;
 
+    const tierMult = fb.tierMult ?? 1.0;
+    const masterArtMult = fb.masterArtMult ?? 1.0;
+    const poiseDmg = fb.poiseDamage ?? 0;
+    const tierPart = tierMult !== 1 ? ` × ${tierMult.toFixed(2)} (Tier)` : '';
+    const masterPart = masterArtMult !== 1 ? ` × ${masterArtMult.toFixed(2)} (R6)` : '';
     const physStr = fb.flatPhysBonus > 0 ? ` + ${fb.flatPhysBonus} (STR)` : '';
     const extraStr = fb.extraFlat !== 0 ? ` ${fb.extraFlat > 0 ? '+' : '-'} ${Math.abs(fb.extraFlat)}` : '';
+    const softWarnings = player?.getResolvedStats?.()?.softFloor?.warnings || [];
 
     card.innerHTML = `
       <div class="lab-sec-head">
@@ -590,7 +754,11 @@ export class DamageLabPanel {
         </div>
         <div>
           <span>ScaledBase:</span>
-          ${fb.basePower} × ${fb.statScaleMult.toFixed(3)}${physStr}${extraStr} = <strong>${fb.scaledBase}</strong>
+          ${fb.basePower} × ${fb.statScaleMult.toFixed(3)}${tierPart}${masterPart}${physStr}${extraStr} = <strong>${fb.scaledBase}</strong>
+        </div>
+        <div>
+          <span>Gear / Poise:</span>
+          Tier <strong>${tierMult.toFixed(2)}×</strong> · Master <strong>${masterArtMult.toFixed(2)}×</strong> · Poise <strong>-${poiseDmg}</strong>
         </div>
         <div class="lab-formula-mults">
           <span class="${affClass}">${fb.affinity.label} ${fb.affinity.dmgMult.toFixed(2)}×</span>
@@ -602,6 +770,7 @@ export class DamageLabPanel {
           <span class="lab-wf-sub">Crit: ${fb.critSplit.totalDamage} DMG (SHD -${fb.critSplit.shieldDamage}, HP -${fb.critSplit.hpDamage}) · Graze: ${fb.grazeSplit.totalDamage} DMG · Ward ×${fb.normalSplit.wardFactor.toFixed(2)}</span>
           ${lastStrikeNote ? `<span class="lab-wf-sub" style="color:#fcd34d">${esc(lastStrikeNote)}</span>` : ''}
         </div>
+        ${softWarnings.length ? `<div class="ws-warn-box">${softWarnings.map(esc).join('<br>')}</div>` : ''}
       </div>
     `;
   }

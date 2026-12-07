@@ -4,6 +4,7 @@ import { Faction, UNIT_BLUEPRINTS, DUMMY_BLUEPRINTS } from '../data/units.js';
 import { SKILLS, EffectType } from '../data/skills.js';
 import { BASIC_ATTACKS } from '../data/basicAttacks.js';
 import { StatusType } from '../data/statuses.js';
+import { CONSUMABLES, TROPHY_TOMES } from '../data/equipment.js';
 import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
 import { generateDungeonFloor, generateSingleRoomPreview } from './dungeonGenerator.js';
@@ -57,6 +58,8 @@ export class CombatManager {
     this.onShake = opts.onShake || null;
     this.onFocusCell = opts.onFocusCell || null;
     this.onEncounterCleared = opts.onEncounterCleared || null;
+    this.progression = opts.progression || null;
+    this.onMissionCompleted = opts.onMissionCompleted || null;
 
     this.state = CombatState.BATTLE_START;
     this.isBusy = false;
@@ -65,6 +68,7 @@ export class CombatManager {
     this.pods = []; // { id, enemies: UnitController[], activated: boolean }
     this.timeline = []; // { kind: 'unit'|'rift', at: number, ref: UnitController|string }
     this.lingeringZones = [];
+    this.tileVolatility = new Map();
     this.activeUnit = null;
     this.pendingSkill = null;
     this._riftCounter = 0;
@@ -77,6 +81,11 @@ export class CombatManager {
     this.runRelics = [];
     this.persistedSquadState = null;
     this.winner = null;
+    this.missionStats = {
+      enemiesKilled: 0,
+      bossesDefeated: [],
+      rewardSummary: null
+    };
 
     // Live 3D Damage Lab Sandbox state
     this.damageLabMode = false;
@@ -127,8 +136,29 @@ export class CombatManager {
   saveSquadRunState() {
     const radiant = this.units.filter((u) => u.data.faction === Faction.RADIANT);
     this.persistedSquadState = new Map(
-      radiant.map((u) => [u.data.archetype, { hp: u.hp, armor: u.armor }])
+      radiant.map((u) => [
+        u.data.archetype,
+        {
+          hp: u.hp,
+          armor: u.armor,
+          shield: u.shield,
+          satchelCharges: (u.satchelCharges || []).map((c) => ({ ...c }))
+        }
+      ])
     );
+  }
+
+  _spawnRadiantUnit(id, key, spawnPos) {
+    const u = new UnitController(id, UNIT_BLUEPRINTS[key], spawnPos, this.grid, this.scene);
+    if (this.progression) {
+      const profile = this.progression.getOperativeCombatProfile(key);
+      if (profile) u.applyOperativeProfile(profile);
+    }
+    if (this.missionOptions.acceleratedAT) {
+      u.spd = Math.round(u.spd * 1.2);
+      u.at = Math.round(1000 / u.spd);
+    }
+    return u;
   }
 
   getLingeringZoneAt(x, y) {
@@ -136,6 +166,10 @@ export class CombatManager {
       if (z.cells.some((c) => c.x === x && c.y === y)) return z;
     }
     return null;
+  }
+
+  getTileVolatility(x, y) {
+    return this.tileVolatility.get(`${x},${y}`) ?? 0;
   }
 
   setupRoamArena(roomType = this.roomType, options = this.missionOptions, wave = 1) {
@@ -151,6 +185,7 @@ export class CombatManager {
       this.runRelics = [];
       this.persistedSquadState = null;
     }
+    this.missionStats = { enemiesKilled: 0, bossesDefeated: [], rewardSummary: null };
 
     for (const u of this.units) u.dispose();
 
@@ -164,22 +199,21 @@ export class CombatManager {
     this.pods = [];
     this.units = [];
     this.timeline = [];
+    this.tileVolatility.clear();
     this.clearLingeringZones();
 
     this.dungeonFloor = null;
     this.dungeonState = null;
-    const playerRoster = ['knight', 'ranger', 'stormcaller', 'lithomancer'];
+    const playerRoster = this.progression
+      ? this.progression.getActiveSquadKeys()
+      : (this.missionOptions.playerRoster || ['knight', 'ranger', 'stormcaller', 'lithomancer']);
     const playerUnits = [];
 
     if (roomType === 'ancient_fortress') {
       const fortress = buildAncientFortress(this.grid);
       playerRoster.forEach((key, idx) => {
         const sp = fortress.playerSpawns[idx];
-        const u = new UnitController(`p_${idx}`, UNIT_BLUEPRINTS[key], sp, this.grid, this.scene);
-        if (this.missionOptions.acceleratedAT) {
-          u.spd = Math.round(u.spd * 1.2);
-          u.at = Math.round(1000 / u.spd);
-        }
+        const u = this._spawnRadiantUnit(`p_${idx}`, key, sp);
         playerUnits.push(u);
         this.units.push(u);
       });
@@ -394,11 +428,7 @@ export class CombatManager {
         const off = spawnOffsets[idx];
         const cand = { x: floor.playerSpawn.x + off.x, y: floor.playerSpawn.y + off.y };
         const sp = !this.grid.inBounds(cand.x, cand.y) || this.grid.isSolid(cand.x, cand.y) ? floor.playerSpawn : cand;
-        const u = new UnitController(`p_${idx}`, UNIT_BLUEPRINTS[key], sp, this.grid, this.scene);
-        if (this.missionOptions.acceleratedAT) {
-          u.spd = Math.round(u.spd * 1.2);
-          u.at = Math.round(1000 / u.spd);
-        }
+        const u = this._spawnRadiantUnit(`p_${idx}`, key, sp);
         playerUnits.push(u);
         this.units.push(u);
       });
@@ -481,11 +511,7 @@ export class CombatManager {
       }
 
       playerRoster.forEach((key, idx) => {
-        const u = new UnitController(`p_${idx}`, UNIT_BLUEPRINTS[key], playerSpawns[idx], this.grid, this.scene);
-        if (this.missionOptions.acceleratedAT) {
-          u.spd = Math.round(u.spd * 1.2);
-          u.at = Math.round(1000 / u.spd);
-        }
+        const u = this._spawnRadiantUnit(`p_${idx}`, key, playerSpawns[idx]);
         playerUnits.push(u);
         this.units.push(u);
       });
@@ -510,13 +536,17 @@ export class CombatManager {
       });
     }
 
-    // Strict roguelike persistence: restore squad HP/armor/dead state across floors (no free heal on Exit)
+    // Strict roguelike persistence: restore squad HP/armor/satchel/dead state across floors (no free heal on Exit)
     if (this.wave > 1 && this.persistedSquadState) {
       for (const u of playerUnits) {
         const saved = this.persistedSquadState.get(u.data.archetype);
         if (!saved) continue;
         u.hp = Math.min(u.maxHp, saved.hp);
         u.armor = saved.armor;
+        if (saved.shield !== undefined) u.shield = saved.shield;
+        if (Array.isArray(saved.satchelCharges)) {
+          u.satchelCharges = saved.satchelCharges.map((c) => ({ ...c }));
+        }
         if (u.hp <= 0) {
           this.scene.remove(u.mesh);
         }
@@ -555,6 +585,7 @@ export class CombatManager {
     this.pods = [];
     this.units = [];
     this.timeline = [];
+    this.tileVolatility.clear();
     this.clearLingeringZones();
 
     const floor = generateDamageLabRoom();
@@ -640,6 +671,9 @@ export class CombatManager {
     const pos = { x: oldPlayer.gridPos.x, y: oldPlayer.gridPos.y, surfaceId: oldPlayer.surfaceId || 'surface_0' };
     const oldAttrs = { ...oldPlayer.attributes };
     const oldOverrides = { ...oldPlayer.statOverrides };
+    const oldLoadout = oldPlayer.loadout ? { ...oldPlayer.loadout, themeId: bp.defaultThemeId } : null;
+    const oldRank = oldPlayer.rank;
+    const oldMastery = oldPlayer.useProgressionMastery;
     const wasActive = this.activeUnit === oldPlayer || this.damageLabMode;
 
     this.grid.setOccupant(pos.x, pos.y, null, pos.surfaceId);
@@ -647,7 +681,14 @@ export class CombatManager {
 
     const next = new UnitController(oldPlayer.id, bp, pos, this.grid, this.scene);
     if (preserveCustomStats) {
-      next.applyStatUpdate({ attributes: oldAttrs, statOverrides: oldOverrides, resetHp: true });
+      next.applyStatUpdate({
+        attributes: oldAttrs,
+        statOverrides: oldOverrides,
+        loadout: oldLoadout,
+        rank: oldRank,
+        useProgressionMastery: oldMastery,
+        resetHp: true
+      });
     }
     next.at = 0;
     next.ap = 2;
@@ -670,6 +711,43 @@ export class CombatManager {
     this._refreshVisibility();
     this._notifyHud();
     return next;
+  }
+
+  updateLabPlayerLoadout(patch = {}) {
+    const player = this.units.find((u) => u.data.faction === Faction.RADIANT);
+    if (!player) return null;
+    const cur = player.loadout || {
+      themeId: player.data.defaultThemeId,
+      tier: 1,
+      catalystId: null,
+      offHandId: 'none',
+      armorId: 'medium_carapace',
+      trophyId: null,
+      consumables: ['concussion_flask', 'catalyst_vial', 'field_bandage', 'aether_capacitor_cell']
+    };
+    const nextLoadout = { ...cur, ...patch };
+    player.applyOperativeProfile(
+      {
+        rank: player.rank,
+        attributes: player.attributes,
+        loadout: nextLoadout
+      },
+      { preserveHp: false, enableMastery: player.useProgressionMastery }
+    );
+    player.ap = 2;
+    player.canMove = true;
+    player.canAct = true;
+    player.cooldowns.clear();
+    this._notifyHud();
+    return player;
+  }
+
+  setLabPlayerRank(rank = 7, enableMastery = true) {
+    const player = this.units.find((u) => u.data.faction === Faction.RADIANT);
+    if (!player) return null;
+    player.applyStatUpdate({ rank, useProgressionMastery: enableMastery, resetHp: true });
+    this._notifyHud();
+    return player;
   }
 
   healOrRespawnLabDummies() {
@@ -1275,10 +1353,15 @@ export class CombatManager {
           });
         }
       } else if (action.type === 'overwatch') {
-        if (!unit.hasStatus(StatusType.PINNED)) {
+        if (!unit.hasStatus(StatusType.PINNED) && !unit.hasStatus(StatusType.PANICKED)) {
           unit.isOverwatching = true;
+          const resolved = unit.getResolvedStats();
+          unit.reactionCharges = resolved.breakpoints?.dex7 ? 2 : 1;
           unit.spendAp(unit.ap, 20); // 2C: Overwatch = +20
-          this._log(`${unit.data.name} enters Overwatch.`, 'player');
+          this._log(
+            `${unit.data.name} enters Overwatch${unit.reactionCharges > 1 ? ' (Shadow Reflex ×2)' : ''}.`,
+            'player'
+          );
         }
       } else if (action.type === 'hunker') {
         unit.addStatus(StatusType.HUNKERED, 1, 0, unit);
@@ -1288,6 +1371,8 @@ export class CombatManager {
         this._log(`${unit.data.name} hunkers down (2× Cover + Status Resist).`, 'player');
       } else if (action.type === 'skill') {
         await this._executeSkill(unit, SKILLS[action.skillId], action.targetCell, action.targetUnit);
+      } else if (action.type === 'consumable') {
+        await this._executeConsumable(unit, action.consumableId, action.targetCell, action.targetUnit);
       } else if (action.type === 'wait') {
         unit.canMove = false;
         unit.canAct = false;
@@ -1305,6 +1390,7 @@ export class CombatManager {
       unit.canMove = true;
       unit.canAct = true;
       unit.cooldowns.clear();
+      for (const ch of unit.satchelCharges || []) ch.used = false;
     }
 
     this._notifyHud();
@@ -1329,7 +1415,13 @@ export class CombatManager {
 
   async _executeMove(unit, path, ignoresOverwatch = false, freeMove = false, apCost = 1) {
     unit.clearSuppressionLink();
-    if (!freeMove) unit.spendMove(apCost * 15, apCost >= 2);
+    if (!freeMove) {
+      const baseRange = unit.getResolvedStats().moveRange;
+      if (path.length - 1 > baseRange && unit.getResolvedStats().breakpoints?.dex3) {
+        unit.quickStepUsedThisTurn = true;
+      }
+      unit.spendMove(apCost * 15, apCost >= 2);
+    }
     const startElev = this.grid.getElevation(unit.gridPos.x, unit.gridPos.y);
     unit._justDropped = false;
     this.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null);
@@ -1355,7 +1447,8 @@ export class CombatManager {
       if (!ignoresOverwatch) {
         const watcher = this._findTriggeredWatcher(unit);
         if (watcher) {
-          watcher.isOverwatching = false;
+          watcher.reactionCharges = Math.max(0, (watcher.reactionCharges ?? 1) - 1);
+          if (watcher.reactionCharges <= 0) watcher.isOverwatching = false;
           this._log(`${watcher.data.name} triggers reaction shot on ${unit.data.name}!`, 'system');
           await this._resolveAttack(watcher, unit, { damageMult: 1.0, isReactionShot: true });
           if (unit.isDead()) break;
@@ -1405,6 +1498,152 @@ export class CombatManager {
     this._refreshVisibility();
   }
 
+  async _triggerSanctifiedSurge(caster, target) {
+    if (!caster || !target || target.isDead()) return false;
+    if (!caster.getResolvedStats?.()?.breakpoints?.fai5) return false;
+    const targets = [StatusType.BURNING, StatusType.POISONED, StatusType.BLEEDING];
+    const hit = target.statuses?.find((s) => targets.includes(s.type));
+    if (!hit) return false;
+    target.removeStatus(hit.type);
+    if (target.mesh) this._emitFloat(target.mesh.position.clone(), 'PURIFIED', 'heal');
+    this._log(`${caster.data.name}'s Sanctified Surge cleanses ${hit.type} from ${target.data.name}!`, 'player');
+    return true;
+  }
+
+  _onElementalReactionOrRupture(unit) {
+    if (!unit || unit.isDead()) return false;
+    if (!unit.getResolvedStats?.()?.breakpoints?.int7) return false;
+    const sigId = unit.getSignatureSkillId?.();
+    let targetSkillId = sigId && (unit.cooldowns.get(sigId) ?? 0) > 0 ? sigId : null;
+    if (!targetSkillId) {
+      for (const [sid, cd] of unit.cooldowns.entries()) {
+        if (cd > 0) {
+          targetSkillId = sid;
+          break;
+        }
+      }
+    }
+    if (!targetSkillId) return false;
+    const cur = unit.cooldowns.get(targetSkillId) ?? 0;
+    if (cur <= 1) unit.cooldowns.delete(targetSkillId);
+    else unit.cooldowns.set(targetSkillId, cur - 1);
+    if (unit.mesh) this._emitFloat(unit.mesh.position.clone(), 'OVERCLOCK -1 CD', 'shield');
+    this._log(`${unit.data.name}'s Overclocked Mind reduces ${SKILLS[targetSkillId]?.name || targetSkillId} CD by 1!`, 'player');
+    return true;
+  }
+
+  async addTileVolatility(x, y, amount, sourceUnit = null, element = 'ARCANE') {
+    if (!this.grid.inBounds(x, y) || this.grid.cells[x][y].isVoid || amount <= 0) return { volatility: 0, ruptured: false };
+    const key = `${x},${y}`;
+    const nextVal = (this.tileVolatility.get(key) ?? 0) + amount;
+    if (nextVal < 100) {
+      this.tileVolatility.set(key, nextVal);
+      return { volatility: nextVal, ruptured: false };
+    }
+
+    this.tileVolatility.set(key, 0);
+    if (this.vfx) {
+      const col = element === 'FIRE' ? 0xf97316 : element === 'ICE' ? 0x38bdf8 : element === 'LIGHTNING' ? 0x22d3ee : 0xa855f7;
+      this.vfx.spawnShockwave(this.grid.gridToWorld(x, y, 0.1), col, 3.8, 0.55);
+    }
+    if (this.onShake) this.onShake(0.2, 130);
+    const casterStats = sourceUnit?.getResolvedStats?.();
+    const dmg = Math.max(1, Math.round(4 * (casterStats?.elemMult ?? 1)));
+
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const occ = this.grid.getOccupant(x + dx, y + dy);
+        if (!occ || occ.isDead()) continue;
+        if (sourceUnit && occ.data.faction === sourceUnit.data.faction) continue;
+        const dealt = occ.takeDamage(dmg, false, true);
+        occ.takePoiseDamage(2);
+        if (occ.mesh) this._emitFloat(occ.mesh.position.clone(), `RUPTURE -${dealt}`, 'crit');
+      }
+    }
+    this._log(`VOLATILITY RUPTURE at (${x},${y}) triggers a 3×3 ${element} burst (${dmg} Base DMG, 2 Poise)!`, 'rift');
+    this._onElementalReactionOrRupture(sourceUnit);
+    return { volatility: 0, ruptured: true };
+  }
+
+  async _executeConsumable(unit, consumableId, targetCell, targetUnit) {
+    const item = CONSUMABLES[consumableId];
+    if (!item) return;
+    const charge = (unit.satchelCharges || []).find((c) => c.id === consumableId && !c.used);
+    if (!charge) return;
+    charge.used = true;
+
+    if (item.apCost > 0) {
+      unit.spendAction(15, false);
+    }
+    this._log(`${unit.data.name} uses Belt Item: ${item.name}.`, 'player');
+
+    const anchor = targetUnit?.gridPos || targetCell || unit.gridPos;
+    const stats = unit.getResolvedStats();
+
+    if (item.id === 'concussion_flask' || item.id === 'catalyst_vial') {
+      const rad = item.aoeRadius ?? 1;
+      if (this.vfx) {
+        this.vfx.spawnShockwave(this.grid.gridToWorld(anchor.x, anchor.y, 0.1), item.element === 'FIRE' ? 0xf97316 : 0x38bdf8, 3.2, 0.45);
+      }
+      for (const victim of this.units) {
+        if (victim.isDead() || victim.data.faction === unit.data.faction) continue;
+        if (Math.abs(victim.gridPos.x - anchor.x) <= rad && Math.abs(victim.gridPos.y - anchor.y) <= rad) {
+          const dealt = victim.takeDamage(item.baseDamage, false, item.element === 'FIRE');
+          const pRes = victim.takePoiseDamage(item.poiseDamage || 1);
+          if (item.applyStatus && !victim.isDead()) {
+            victim.addStatus(item.applyStatus, 2, 2, unit, this.rng);
+          }
+          if (victim.mesh) {
+            this._emitFloat(victim.mesh.position.clone(), pRes.broke ? 'STAGGERED!' : `-${dealt}`, 'crit');
+          }
+          if (victim.isDead()) {
+            this._recordEnemyKill(unit, victim);
+          }
+        }
+      }
+      if (item.volatilityDelta > 0) {
+        await this.addTileVolatility(anchor.x, anchor.y, item.volatilityDelta, unit, item.element);
+      }
+      return;
+    }
+
+    if (item.id === 'field_bandage') {
+      const target = targetUnit || unit;
+      const healAmt = scaleSupportAmount(item.healAmount || 6, stats);
+      target.heal(healAmt);
+      if (item.cleanseNegative) target.cleanseNegativeStatuses();
+      await this._triggerSanctifiedSurge(unit, target);
+      if (target.mesh) this._emitFloat(target.mesh.position.clone(), `+${healAmt} CLEANSE`, 'heal');
+      this._log(`${target.data.name} restores +${healAmt} HP and cleanses status effects!`, 'player');
+      return;
+    }
+
+    if (item.id === 'aether_capacitor_cell') {
+      const target = targetUnit || unit;
+      target.ap = Math.min(2, target.ap + (item.grantAp || 1));
+      target.canAct = true;
+      if (item.grantShield) target.addShield(item.grantShield);
+      const entry = this.timeline.find((e) => e.kind === 'unit' && e.ref === target);
+      if (entry && item.advanceAt) entry.at = Math.max(0, entry.at - item.advanceAt);
+      if (target.mesh) this._emitFloat(target.mesh.position.clone(), '+1 AP SURGE', 'shield');
+      this._log(`${target.data.name} surges (+1 AP, -${item.advanceAt} AT, +${item.grantShield} Shield)!`, 'player');
+      return;
+    }
+
+    if (item.id === 'smoke_canister') {
+      const rad = item.aoeRadius ?? 1;
+      for (const ally of this.units) {
+        if (ally.isDead() || ally.data.faction !== unit.data.faction) continue;
+        if (Math.abs(ally.gridPos.x - anchor.x) <= rad && Math.abs(ally.gridPos.y - anchor.y) <= rad) {
+          ally.addStatus(StatusType.HUNKERED, 1, 0, unit);
+          if (item.grantShield) ally.addShield(item.grantShield);
+          if (ally.mesh) this._emitFloat(ally.mesh.position.clone(), 'SMOKE SCREEN', 'shield');
+        }
+      }
+      this._log(`${unit.data.name} deploys Refraction Smoke (Hunkered + Shield)!`, 'player');
+    }
+  }
+
   async _executeSkill(unit, skill, targetCell, targetUnit) {
     // 2C: 1-AP Skill = +25, 2-AP Skill = +40; 1B: ZERO AP makes first skill cost 0 AP
     const delay = skill.apCost >= 2 ? 40 : 25;
@@ -1426,39 +1665,101 @@ export class CombatManager {
       unit.data.faction === Faction.RADIANT ? 'player' : 'enemy'
     );
 
+    const casterStats = unit.getResolvedStats();
+    const effectiveAoe = (skill.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0);
+    const hasInt5 = Boolean(casterStats.breakpoints?.int5);
+    const hasStr3 = Boolean(casterStats.breakpoints?.str3);
+    const volAmount = (hasInt5 ? 50 : 35) + (casterStats.offHand?.volatilityBonus ?? 0);
+
+    if (!skill.isSupport && casterStats.softFloor?.underInt) {
+      await this.addTileVolatility(unit.gridPos.x, unit.gridPos.y, 15, unit, skill.element || 'ARCANE');
+      if (unit.isDead()) return;
+    }
+
     switch (skill.effectType) {
-      case EffectType.DAMAGE:
+      case EffectType.DAMAGE: {
         if (skill.id === 'phase_lunge' && targetUnit) {
           const path = this.grid.getMovePath(unit.gridPos, targetCell, skill.range);
           if (path.length > 1) await this._executeMove(unit, path, true, true, 0);
         }
-        if (targetUnit && !unit.isDead()) {
+        if (effectiveAoe > 0) {
+          const anchor = targetCell || targetUnit?.gridPos || unit.gridPos;
+          if (skill.destroysCoverOnCast) {
+            for (let dx = -effectiveAoe; dx <= effectiveAoe; dx++) {
+              for (let dy = -effectiveAoe; dy <= effectiveAoe; dy++) {
+                this.grid.shatterCoverAt(anchor.x + dx, anchor.y + dy);
+              }
+            }
+          }
+          if (this.vfx) {
+            const col = skill.element === 'FIRE' ? 0xf97316 : skill.element === 'RADIANT' ? 0xfacc15 : 0x38bdf8;
+            this.vfx.spawnShockwave(this.grid.gridToWorld(anchor.x, anchor.y, 0.1), col, 3.2, 0.45);
+          }
+          const enemiesInAoe = this.units.filter(
+            (u) => !u.isDead() && u.data.faction !== unit.data.faction &&
+            Math.abs(u.gridPos.x - anchor.x) <= effectiveAoe && Math.abs(u.gridPos.y - anchor.y) <= effectiveAoe
+          );
+          let idx = 0;
+          for (const victim of enemiesInAoe) {
+            if (unit.isDead()) break;
+            const isPrimary = targetUnit ? victim === targetUnit : idx === 0;
+            await this._resolveAttack(unit, victim, {
+              ...skill,
+              skipProjectile: !isPrimary,
+              isSecondarySplash: !isPrimary
+            });
+            idx += 1;
+          }
+          if (skill.element || casterStats.catalyst) {
+            await this.addTileVolatility(anchor.x, anchor.y, volAmount, unit, skill.element || casterStats.catalyst?.element);
+          }
+        } else if (targetUnit && !unit.isDead()) {
           await this._resolveAttack(unit, targetUnit, skill);
+          if ((skill.element || casterStats.catalyst) && targetUnit) {
+            await this.addTileVolatility(targetUnit.gridPos.x, targetUnit.gridPos.y, Math.round(volAmount * 0.6), unit, skill.element || casterStats.catalyst?.element);
+          }
         }
         break;
+      }
 
-      case EffectType.KNOCKBACK:
-        if (skill.aoeRadius > 0) {
+      case EffectType.KNOCKBACK: {
+        const pushCount = hasStr3 ? 2 : 1;
+        if (effectiveAoe > 0) {
           if (this.vfx) {
             this.vfx.spawnShockwave(this.grid.gridToWorld(targetCell.x, targetCell.y, 0), 0x38bdf8, 3.6, 0.55);
           }
-          for (let dx = -skill.aoeRadius; dx <= skill.aoeRadius; dx++) {
-            for (let dy = -skill.aoeRadius; dy <= skill.aoeRadius; dy++) {
+          if (skill.destroysCoverOnCast) {
+            for (let dx = -effectiveAoe; dx <= effectiveAoe; dx++) {
+              for (let dy = -effectiveAoe; dy <= effectiveAoe; dy++) {
+                this.grid.shatterCoverAt(targetCell.x + dx, targetCell.y + dy);
+              }
+            }
+          }
+          for (let dx = -effectiveAoe; dx <= effectiveAoe; dx++) {
+            for (let dy = -effectiveAoe; dy <= effectiveAoe; dy++) {
               const victim = this.grid.getOccupant(targetCell.x + dx, targetCell.y + dy);
               if (victim && victim.data.faction !== unit.data.faction) {
                 await this._resolveAttack(unit, victim, { ...skill, skipProjectile: true });
                 if (!victim.isDead()) {
-                  const kb = this.grid.resolveKnockback(victim.gridPos, { x: dx || 1, y: dy });
-                  await this._applyKnockbackResult(victim, kb, 2);
+                  const victimAnchor = Boolean(victim.getResolvedStats?.()?.breakpoints?.str3);
+                  if (victimAnchor && pushCount <= 1) {
+                    this._emitFloat(victim.mesh.position.clone(), 'ANCHORED', 'shield');
+                  } else {
+                    const pDir = { x: dx || Math.sign(victim.gridPos.x - unit.gridPos.x) || 1, y: dy };
+                    for (let step = 0; step < pushCount && !victim.isDead(); step++) {
+                      const kb = this.grid.resolveKnockback(victim.gridPos, pDir);
+                      await this._applyKnockbackResult(victim, kb, skill.flatAmount || 2, pDir);
+                      if (!kb.moved) break;
+                    }
+                  }
                 }
               }
             }
           }
           if (skill.id === 'gale_surge') {
-            const rad = skill.aoeRadius;
             const aoeCells = [];
-            for (let dx = -rad; dx <= rad; dx++) {
-              for (let dy = -rad; dy <= rad; dy++) {
+            for (let dx = -effectiveAoe; dx <= effectiveAoe; dx++) {
+              for (let dy = -effectiveAoe; dy <= effectiveAoe; dy++) {
                 const ax = targetCell.x + dx;
                 const ay = targetCell.y + dy;
                 if (this.grid.inBounds(ax, ay) && !this.grid.cells[ax][ay].isVoid) {
@@ -1480,12 +1781,132 @@ export class CombatManager {
         } else if (targetUnit) {
           await this._resolveAttack(unit, targetUnit, skill);
           if (!targetUnit.isDead()) {
-            const dir = { x: targetUnit.gridPos.x - unit.gridPos.x, y: targetUnit.gridPos.y - unit.gridPos.y };
-            const kb = this.grid.resolveKnockback(targetUnit.gridPos, dir);
-            await this._applyKnockbackResult(targetUnit, kb, skill.flatAmount || 2);
+            const victimAnchor = Boolean(targetUnit.getResolvedStats?.()?.breakpoints?.str3);
+            if (victimAnchor && pushCount <= 1) {
+              this._emitFloat(targetUnit.mesh.position.clone(), 'ANCHORED', 'shield');
+            } else {
+              const dir = { x: targetUnit.gridPos.x - unit.gridPos.x, y: targetUnit.gridPos.y - unit.gridPos.y };
+              for (let step = 0; step < pushCount && !targetUnit.isDead(); step++) {
+                const kb = this.grid.resolveKnockback(targetUnit.gridPos, dir);
+                await this._applyKnockbackResult(targetUnit, kb, skill.flatAmount || 2, dir);
+                if (!kb.moved) break;
+              }
+            }
           }
         }
         break;
+      }
+
+      case EffectType.PULL: {
+        const pullStepsBase = (skill.pullTiles ?? 2) + (hasStr3 ? 1 : 0);
+        const pullOneUnit = async (victim, towardPos, steps) => {
+          if (!victim || victim.isDead()) return;
+          if (victim.getResolvedStats?.()?.breakpoints?.str3 && steps <= 1) {
+            this._emitFloat(victim.mesh.position.clone(), 'ANCHORED', 'shield');
+            return;
+          }
+          for (let s = 0; s < steps && !victim.isDead(); s++) {
+            const dx = Math.sign(towardPos.x - victim.gridPos.x);
+            const dy = Math.sign(towardPos.y - victim.gridPos.y);
+            const candidates = [];
+            if (dx !== 0) candidates.push({ x: victim.gridPos.x + dx, y: victim.gridPos.y });
+            if (dy !== 0) candidates.push({ x: victim.gridPos.x, y: victim.gridPos.y + dy });
+            let movedCell = null;
+            for (const cand of candidates) {
+              if (
+                this.grid.inBounds(cand.x, cand.y) &&
+                this.grid.canStep(victim.gridPos.x, victim.gridPos.y, cand.x, cand.y) &&
+                !this.grid.getOccupant(cand.x, cand.y)
+              ) {
+                movedCell = cand;
+                break;
+              }
+            }
+            if (!movedCell) break;
+            this.grid.setOccupant(victim.gridPos.x, victim.gridPos.y, null);
+            victim.gridPos = { x: movedCell.x, y: movedCell.y, surfaceId: victim.surfaceId || 'surface_0' };
+            this.grid.setOccupant(movedCell.x, movedCell.y, victim);
+            await victim.tweenToCell(movedCell, 100);
+            if (!victim.isDead() && this.getLingeringZoneAt(victim.gridPos.x, victim.gridPos.y)) {
+              this._tickLingeringZonesForUnit(victim);
+            }
+          }
+        };
+
+        if (effectiveAoe > 0) {
+          if (this.vfx) {
+            this.vfx.spawnShockwave(this.grid.gridToWorld(targetCell.x, targetCell.y, 0.1), 0x818cf8, 3.6, 0.5);
+          }
+          const enemiesInPull = this.units.filter(
+            (u) => !u.isDead() && u.data.faction !== unit.data.faction &&
+            Math.abs(u.gridPos.x - targetCell.x) <= effectiveAoe && Math.abs(u.gridPos.y - targetCell.y) <= effectiveAoe
+          );
+          for (const victim of enemiesInPull) {
+            await this._resolveAttack(unit, victim, { ...skill, skipProjectile: true });
+            await pullOneUnit(victim, targetCell, hasStr3 ? 2 : (skill.pullTiles ?? 1));
+          }
+        } else if (targetUnit) {
+          await this._resolveAttack(unit, targetUnit, skill);
+          await pullOneUnit(targetUnit, unit.gridPos, pullStepsBase);
+        }
+        break;
+      }
+
+      case EffectType.SWAP_STEP:
+        if (targetUnit && targetUnit !== unit && !targetUnit.isDead()) {
+          const pA = { ...unit.gridPos };
+          const pB = { ...targetUnit.gridPos };
+          this.grid.setOccupant(pA.x, pA.y, targetUnit, targetUnit.surfaceId);
+          this.grid.setOccupant(pB.x, pB.y, unit, unit.surfaceId);
+          unit.gridPos = { x: pB.x, y: pB.y };
+          targetUnit.gridPos = { x: pA.x, y: pA.y };
+          await Promise.all([unit.tweenToCell(pB, 140), targetUnit.tweenToCell(pA, 140)]);
+          if (skill.applyStatus) {
+            targetUnit.addStatus(skill.applyStatus, skill.statusDuration ?? 1, 0, unit);
+            unit.addStatus(skill.applyStatus, skill.statusDuration ?? 1, 0, unit);
+          }
+          this._emitFloat(unit.mesh.position.clone(), 'SWAP!', 'shield');
+          this._emitFloat(targetUnit.mesh.position.clone(), 'FOCUSED', 'shield');
+          this._log(`${unit.data.name} & ${targetUnit.data.name} trade positions cleanly!`, 'player');
+        }
+        break;
+
+      case EffectType.DECOY: {
+        this.grid.spawnFerricBulwark(targetCell.x, targetCell.y, unit.id, 2);
+        const decoyShield = scaleSupportAmount(skill.flatAmount || 4, casterStats);
+        unit.addShield(decoyShield);
+        if (skill.applyStatus) unit.addStatus(skill.applyStatus, skill.statusDuration ?? 1, 0, unit);
+        if (this.vfx) {
+          this.vfx.spawnShockwave(this.grid.gridToWorld(targetCell.x, targetCell.y, 0.1), 0x818cf8, 2.0, 0.45);
+        }
+        this._emitFloat(unit.mesh.position.clone(), `+${decoyShield} SHD + DECOY`, 'shield');
+        this._log(`${unit.data.name} projects Prismatic Ward-Decoy (+${decoyShield} Shield + Hunkered)!`, 'player');
+        break;
+      }
+
+      case EffectType.COMPRESS_HAZARD: {
+        const anchor = targetCell || targetUnit?.gridPos || unit.gridPos;
+        const rad = Math.max(1, effectiveAoe || 1);
+        if (this.vfx) {
+          this.vfx.spawnShockwave(this.grid.gridToWorld(anchor.x, anchor.y, 0.1), 0xa855f7, 3.6, 0.5);
+        }
+        const enemies = this.units.filter(
+          (u) => !u.isDead() && u.data.faction !== unit.data.faction &&
+          Math.abs(u.gridPos.x - anchor.x) <= rad && Math.abs(u.gridPos.y - anchor.y) <= rad
+        );
+        for (const victim of enemies) {
+          await this._resolveAttack(unit, victim, { ...skill, skipProjectile: true });
+          const zone = !victim.isDead() ? this.getLingeringZoneAt(victim.gridPos.x, victim.gridPos.y) : null;
+          if (zone) {
+            for (let t = 0; t < 3 && !victim.isDead(); t++) {
+              const compDmg = victim.takeDamage(zone.tickDamage || 2, zone.kind === 'TOXIC_MIRE', zone.kind !== 'TOXIC_MIRE');
+              if (victim.mesh) this._emitFloat(victim.mesh.position.clone(), `-${compDmg} COMP`, 'crit');
+            }
+          }
+        }
+        await this.addTileVolatility(anchor.x, anchor.y, volAmount, unit, skill.element || 'ARCANE');
+        break;
+      }
 
       case EffectType.CHAIN:
         if (targetUnit) {
@@ -1493,16 +1914,24 @@ export class CombatManager {
             this.vfx.spawnBolt(unit.mesh.position.clone(), targetUnit.mesh.position.clone(), 0x38bdf8, true, 0.35);
           }
           await this._resolveAttack(unit, targetUnit, { ...skill, skipProjectile: true });
-          const secondary = this.units.find(
-            (u) => !u.isDead() && u !== targetUnit && u.data.faction !== unit.data.faction &&
-            Math.abs(u.gridPos.x - targetUnit.gridPos.x) + Math.abs(u.gridPos.y - targetUnit.gridPos.y) <= skill.chainRadius
-          );
-          if (secondary) {
+          const maxChains = skill.chainTargets ?? 1;
+          const chainHits = this.units
+            .filter(
+              (u) => !u.isDead() && u !== targetUnit && u.data.faction !== unit.data.faction &&
+              Math.abs(u.gridPos.x - targetUnit.gridPos.x) + Math.abs(u.gridPos.y - targetUnit.gridPos.y) <= (skill.chainRadius || 2)
+            )
+            .slice(0, maxChains);
+          let prev = targetUnit;
+          for (const sec of chainHits) {
             if (this.vfx) {
-              this.vfx.spawnBolt(targetUnit.mesh.position.clone(), secondary.mesh.position.clone(), 0x7dd3fc, true, 0.35);
+              this.vfx.spawnBolt(prev.mesh.position.clone(), sec.mesh.position.clone(), 0x7dd3fc, true, 0.35);
             }
-            this._log(`Arc Bolt chains to ${secondary.data.name}!`, 'player');
-            await this._resolveAttack(unit, secondary, { ...skill, skipProjectile: true, isSecondarySplash: true });
+            this._log(`${skill.name} chains to ${sec.data.name}!`, 'player');
+            await this._resolveAttack(unit, sec, { ...skill, skipProjectile: true, isSecondarySplash: true });
+            prev = sec;
+          }
+          if (skill.element) {
+            await this.addTileVolatility(targetUnit.gridPos.x, targetUnit.gridPos.y, Math.round(volAmount * 0.6), unit, skill.element);
           }
         }
         break;
@@ -1516,9 +1945,10 @@ export class CombatManager {
 
       case EffectType.HEAL_BUFF:
         if (targetUnit) {
-          const scaledHeal = scaleSupportAmount(skill.flatAmount, unit.getResolvedStats());
+          const scaledHeal = scaleSupportAmount(skill.flatAmount, casterStats);
           targetUnit.heal(scaledHeal);
           targetUnit.addStatus(skill.applyStatus, skill.statusDuration, skill.statusMagnitude, unit);
+          await this._triggerSanctifiedSurge(unit, targetUnit);
           this._emitFloat(targetUnit.mesh.position.clone(), `+${scaledHeal} HP`, 'heal');
           if (this.vfx) {
             this.vfx.spawnShockwave(this.grid.gridToWorld(targetUnit.gridPos.x, targetUnit.gridPos.y, 0), 0x10b981, 1.4, 0.4);
@@ -1531,6 +1961,7 @@ export class CombatManager {
         if (targetUnit) {
           const shieldAmt = this.wave >= 3 ? Math.min(5, (skill.flatAmount || 3) + 2) : this.wave === 2 ? Math.min(4, (skill.flatAmount || 3) + 1) : Math.min(3, skill.flatAmount || 3);
           targetUnit.addShield(shieldAmt);
+          await this._triggerSanctifiedSurge(unit, targetUnit);
           this._emitFloat(targetUnit.mesh.position.clone(), `+${shieldAmt} SHD`, 'shield');
           if (this.vfx) {
             this.vfx.spawnShockwave(this.grid.gridToWorld(targetUnit.gridPos.x, targetUnit.gridPos.y, 0), 0xd946ef, 1.4, 0.4);
@@ -1541,6 +1972,7 @@ export class CombatManager {
 
       case EffectType.STANCE:
         unit.addStatus(skill.applyStatus, skill.statusDuration, 0, unit);
+        await this._triggerSanctifiedSurge(unit, unit);
         break;
 
       case EffectType.SUPPRESS:
@@ -1562,7 +1994,7 @@ export class CombatManager {
             await this.vfx.spawnProjectile(unit.mesh.position.clone(), targetUnit.mesh.position.clone(), 0xd946ef, 48);
           }
           const dur = skill.statusDuration ?? 2;
-          targetUnit.addStatus(skill.applyStatus, dur, 0, unit);
+          targetUnit.addStatus(skill.applyStatus, dur, 0, unit, this.rng);
           this._emitFloat(targetUnit.mesh.position.clone(), 'MARKED', 'crit');
           this._log(`-> ${targetUnit.data.name} (${targetUnit.gridPos.x},${targetUnit.gridPos.y}) afflicted with +${skill.applyStatus} (${dur}T: +15% Aim, -10% Cover).`, 'enemy');
         }
@@ -1581,7 +2013,7 @@ export class CombatManager {
       }
 
       case EffectType.LINGERING_ZONE: {
-        const rad = skill.aoeRadius ?? 1;
+        const rad = Math.max(1, effectiveAoe || 1);
         const zoneCells = [];
         for (let dx = -rad; dx <= rad; dx++) {
           for (let dy = -rad; dy <= rad; dy++) {
@@ -1600,7 +2032,15 @@ export class CombatManager {
             : 0x38bdf8;
           this.vfx.spawnShockwave(this.grid.gridToWorld(targetCell.x, targetCell.y, 0.1), zCol, 3.4, 0.5);
         }
-        const casterStats = unit.getResolvedStats();
+        if (skill.basePower > 0) {
+          const enemiesInZone = this.units.filter(
+            (u) => !u.isDead() && u.data.faction !== unit.data.faction &&
+            Math.abs(u.gridPos.x - targetCell.x) <= rad && Math.abs(u.gridPos.y - targetCell.y) <= rad
+          );
+          for (const victim of enemiesInZone) {
+            await this._resolveAttack(unit, victim, { ...skill, skipProjectile: true });
+          }
+        }
         const zoneMult = skill.zoneKind === 'CONSECRATED' ? casterStats.supportMult : casterStats.elemMult;
         const scaledTickDmg = Math.max(1, Math.round((skill.tickDamage ?? 2) * zoneMult));
         const scaledHealAmt = skill.healAmount ? scaleSupportAmount(skill.healAmount, casterStats) : 2;
@@ -1616,6 +2056,9 @@ export class CombatManager {
           applyStatus: skill.applyStatus || null,
           destroysCoverOnCast: Boolean(skill.destroysCoverOnCast)
         });
+        if (skill.element && skill.zoneKind !== 'CONSECRATED') {
+          await this.addTileVolatility(targetCell.x, targetCell.y, volAmount, unit, skill.element);
+        }
         this._log(
           `-> ${skill.name} deployed at (${targetCell.x},${targetCell.y}) [${rad * 2 + 1}x${rad * 2 + 1}, ${turns}T, ${scaledTickDmg} DMG/T${skill.applyStatus ? `, +${skill.applyStatus}` : ''}].`,
           unit.data.faction === Faction.RADIANT ? 'player' : 'enemy'
@@ -1626,7 +2069,7 @@ export class CombatManager {
       case EffectType.WARD_AOE: {
         const anchor = targetUnit?.gridPos || targetCell || unit.gridPos;
         const rad = skill.aoeRadius ?? 1;
-        const scaledShield = scaleSupportAmount(skill.flatAmount || 3, unit.getResolvedStats());
+        const scaledShield = scaleSupportAmount(skill.flatAmount || 3, casterStats);
         for (const ally of this.units) {
           if (ally.isDead() || ally.data.faction !== unit.data.faction) continue;
           if (Math.abs(ally.gridPos.x - anchor.x) <= rad && Math.abs(ally.gridPos.y - anchor.y) <= rad) {
@@ -1634,6 +2077,7 @@ export class CombatManager {
             if (skill.applyStatus) {
               ally.addStatus(skill.applyStatus, skill.statusDuration ?? 1, skill.statusMagnitude ?? 1, unit);
             }
+            await this._triggerSanctifiedSurge(unit, ally);
             this._emitFloat(ally.mesh.position.clone(), `+${scaledShield} SHD`, 'shield');
           }
         }
@@ -1824,8 +2268,28 @@ export class CombatManager {
     if (result.armorShred > 0) details.push(`-${result.armorShred} Armor`);
     if (pushAt > 0) details.push(`+${pushAt} AT Delay`);
     if (!result.isGraze && !defender.isDead() && effectiveMod.applyStatus) {
-      defender.addStatus(effectiveMod.applyStatus, effectiveMod.statusDuration ?? 1, effectiveMod.statusMagnitude ?? 0, attacker);
+      defender.addStatus(effectiveMod.applyStatus, effectiveMod.statusDuration ?? 1, effectiveMod.statusMagnitude ?? 0, attacker, this.rng);
       details.push(`+${effectiveMod.applyStatus}`);
+    }
+
+    const atkStats = result.preview?.attackerStats;
+    const cat = atkStats?.catalyst;
+    if (!result.isGraze && cat && !defender.isDead()) {
+      if (!effectiveMod.applyStatus && cat.applyStatus) {
+        defender.addStatus(cat.applyStatus, cat.statusDuration ?? 1, 2, attacker, this.rng);
+        details.push(`+${cat.applyStatus}`);
+      }
+      const volAmt = (cat.volatilityDelta || 0) + (atkStats.offHand?.volatilityBonus || 0);
+      if (volAmt > 0 && !effectiveMod.effectType) {
+        await this.addTileVolatility(defender.gridPos.x, defender.gridPos.y, volAmt, attacker, cat.element);
+      }
+    }
+
+    let poiseBroke = false;
+    if (!defender.isDead() && (result.poiseDamage || 0) > 0) {
+      const pRes = defender.takePoiseDamage(result.poiseDamage);
+      details.push(`${result.poiseDamage} Poise`);
+      poiseBroke = pRes.broke;
     }
 
     this._emitFloat(
@@ -1838,8 +2302,47 @@ export class CombatManager {
       result.isCrit ? 'crit' : (attacker.data.faction === Faction.RADIANT ? 'player' : 'enemy')
     );
 
+    if (defender.triggeredMiracleLastHit) {
+      this._emitFloat(defPos, 'MIRACLE CONDUIT!', 'heal');
+      this._log(`${defender.data.name}'s Miracle Conduit prevents defeat (1 HP + Radiant Shield)!`, 'player');
+    }
+
+    if (poiseBroke && !defender.isDead()) {
+      soundManager.playCrit();
+      if (this.onShake) this.onShake(0.18, 120);
+      this._emitFloat(defPos, 'STAGGERED!', 'crit');
+      this._log(`${defender.data.name}'s Posture BREAKS — STAGGERED (2.25× DMG cap)!`, 'crit');
+    }
+
+    if (result.isCrit && atkStats?.critElemPulse && !mod.isSecondarySplash) {
+      const pulseElem = cat?.element || effectiveMod.element || 'ARCANE';
+      const pulseDmg = Math.max(2, Math.round(3 * (atkStats.elemMult ?? 1)));
+      if (this.vfx) {
+        this.vfx.spawnShockwave(this.grid.gridToWorld(defender.gridPos.x, defender.gridPos.y, 0.1), 0xa855f7, 3.4, 0.5);
+      }
+      for (const adj of this.units) {
+        if (adj.isDead() || adj.data.faction === attacker.data.faction) continue;
+        if (Math.abs(adj.gridPos.x - defender.gridPos.x) <= 1 && Math.abs(adj.gridPos.y - defender.gridPos.y) <= 1) {
+          const dealtPulse = adj.takeDamage(pulseDmg, false, true);
+          adj.takePoiseDamage(2);
+          if (adj.mesh) this._emitFloat(adj.mesh.position.clone(), `PULSE -${dealtPulse}`, 'crit');
+          if (adj.isDead()) this._recordEnemyKill(attacker, adj);
+        }
+      }
+      this._log(`Primordial Alloy CRIT triggers a 3×3 ${pulseElem} Elemental Pulse!`, 'crit');
+      await this.addTileVolatility(defender.gridPos.x, defender.gridPos.y, 40, attacker, pulseElem);
+    }
+
     if (defender.isDead()) {
       this._log(`${defender.data.name} is defeated by ${attacker.data.name}!`, 'kill');
+      this._recordEnemyKill(attacker, defender);
+      if (effectiveMod.refundApOnKill && !attacker.isDead()) {
+        attacker.ap = 2;
+        attacker.canAct = true;
+        attacker.canMove = true;
+        if (attacker.mesh) this._emitFloat(attacker.mesh.position.clone(), 'REAPER CHAIN!', 'crit');
+        this._log(`${attacker.data.name}'s Reaper Cleave refunds +1 AP & Move!`, 'player');
+      }
     }
 
     if (this.damageLabMode && this.damageLabConfig.autoHealDummies && defender.isDummy) {
@@ -1854,7 +2357,8 @@ export class CombatManager {
     if (!defender.isDead() && dist === 1 && defender.hasStatus(StatusType.AEGIS_STANCE)) {
       defender.removeStatus(StatusType.AEGIS_STANCE);
       const atkPos = attacker.mesh.position.clone();
-      const counterBase = BASIC_ATTACKS[defender.data.basicMelee]?.baseDamageOverride ?? defender.data.baseDamage;
+      const counterMeleeId = defender.getBasicMeleeId ? defender.getBasicMeleeId() : defender.data.basicMelee;
+      const counterBase = BASIC_ATTACKS[counterMeleeId]?.baseDamageOverride ?? defender.data.baseDamage;
       const counterDmg = attacker.takeDamage(counterBase, false);
       this._emitFloat(atkPos, `-${counterDmg} COUNTER`, 'crit');
       this._log(`${defender.data.name} auto-counters ${attacker.data.name} for ${counterDmg} DMG!`, 'player');
@@ -1863,6 +2367,20 @@ export class CombatManager {
       }
     }
     return true;
+  }
+
+  _recordEnemyKill(_attacker, victim) {
+    if (!victim || victim.isDummy || victim.data.faction !== Faction.MAGITECH_AI) return;
+    if (victim._countedDead) return;
+    victim._countedDead = true;
+    this.missionStats.enemiesKilled += 1;
+    const arch = victim.data.archetype;
+    if (arch && !this.missionStats.bossesDefeated.includes(arch)) {
+      const isBossPod = this.pods.some((p) => p.role === 'ANTECHAMBER' && p.enemies.includes(victim));
+      if (isBossPod || arch === 'archon_vessel') {
+        this.missionStats.bossesDefeated.push(arch);
+      }
+    }
   }
 
   toggleFoW() {
@@ -1899,11 +2417,15 @@ export class CombatManager {
       sup.sourceUnit.suppressingTarget = null;
       return sup.sourceUnit;
     }
-    return this.units.find(
-      (u) => !u.isDead() && u.isOverwatching && u.data.faction !== movingUnit.data.faction &&
-      Math.hypot(u.gridPos.x - movingUnit.gridPos.x, u.gridPos.y - movingUnit.gridPos.y) <= u.data.attackRange &&
-      this.grid.hasLineOfSight(u.gridPos, movingUnit.gridPos)
-    ) ?? null;
+    return this.units.find((u) => {
+      if (u.isDead() || !u.isOverwatching || (u.reactionCharges ?? 1) <= 0) return false;
+      if (u.data.faction === movingUnit.data.faction) return false;
+      const range = u.data.attackRange + (u.getEffectiveRangeBonus ? u.getEffectiveRangeBonus() : 0);
+      return (
+        Math.hypot(u.gridPos.x - movingUnit.gridPos.x, u.gridPos.y - movingUnit.gridPos.y) <= range &&
+        this.grid.hasLineOfSight(u.gridPos, movingUnit.gridPos)
+      );
+    }) ?? null;
   }
 
   async _runEnemyTurn(unit) {
@@ -1946,6 +2468,22 @@ export class CombatManager {
     }
   }
 
+  _finalizeMission(victory) {
+    if (this.damageLabMode || !this.progression) return null;
+    if (this.missionStats.rewardSummary) return this.missionStats.rewardSummary;
+    const alliesDowned = this.units.filter((u) => u.data.faction === Faction.RADIANT && u.isDead()).length;
+    const rewardSummary = this.progression.awardMissionRewards({
+      victory,
+      turnsTaken: Math.max(1, this._turnCounter),
+      alliesDowned,
+      enemiesKilled: this.missionStats.enemiesKilled,
+      bossesDefeated: this.missionStats.bossesDefeated
+    });
+    this.missionStats.rewardSummary = rewardSummary;
+    this.onMissionCompleted?.(rewardSummary);
+    return rewardSummary;
+  }
+
   _checkBattleEnd() {
     if (this.damageLabMode) return false;
 
@@ -1954,10 +2492,12 @@ export class CombatManager {
       this.state = CombatState.BATTLE_END;
       this.winner = Faction.MAGITECH_AI;
       for (const u of this.units) u.setActiveHighlight(false);
+      const rewardSummary = this._finalizeMission(false);
       this._notifyHud({
         winner: Faction.MAGITECH_AI,
         wave: this.wave,
-        maxWaves: this.maxWaves
+        maxWaves: this.maxWaves,
+        rewardSummary
       });
       return true;
     }
@@ -1971,10 +2511,12 @@ export class CombatManager {
       this.state = CombatState.BATTLE_END;
       this.winner = Faction.RADIANT;
       for (const u of this.units) u.setActiveHighlight(false);
+      const rewardSummary = this._finalizeMission(true);
       this._notifyHud({
         winner: Faction.RADIANT,
         wave: this.wave,
-        maxWaves: this.maxWaves
+        maxWaves: this.maxWaves,
+        rewardSummary
       });
       return true;
     }
@@ -2195,7 +2737,7 @@ export class CombatManager {
       }
     }
 
-    const overlapResult = this._resolveZoneOverlaps(kind, cells);
+    const overlapResult = this._resolveZoneOverlaps(kind, cells, ownerId);
     if (overlapResult.overrideKind) {
       kind = overlapResult.overrideKind;
       turnsRemaining = overlapResult.overrideTurns ?? turnsRemaining;
@@ -2243,7 +2785,7 @@ export class CombatManager {
     });
   }
 
-  _resolveZoneOverlaps(newKind, newCells) {
+  _resolveZoneOverlaps(newKind, newCells, ownerId = null) {
     const newKeys = new Set(newCells.map((c) => `${c.x},${c.y}`));
     const result = { reactions: [], overrideKind: null, overrideTurns: null, overrideTickDamage: null, overrideStatus: null };
 
@@ -2301,6 +2843,11 @@ export class CombatManager {
         this._stripZoneCells(i, newKeys);
         this._log('Gale Surge disperses Venomous Cloud!', 'system');
       }
+    }
+
+    if (result.reactions.length > 0 && ownerId) {
+      const caster = this.units.find((u) => u.id === ownerId && !u.isDead());
+      if (caster) this._onElementalReactionOrRupture(caster);
     }
     return result;
   }
@@ -2370,10 +2917,12 @@ export class CombatManager {
   completeDungeonFloor() {
     this.state = CombatState.BATTLE_END;
     for (const u of this.units) u.setActiveHighlight(false);
+    const rewardSummary = this._finalizeMission(true);
     this._notifyHud({
       winner: Faction.RADIANT,
       wave: this.wave,
-      maxWaves: this.maxWaves
+      maxWaves: this.maxWaves,
+      rewardSummary
     });
   }
 

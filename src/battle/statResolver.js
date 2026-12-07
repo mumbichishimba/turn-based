@@ -1,3 +1,19 @@
+import { BASIC_ATTACKS } from '../data/basicAttacks.js';
+import {
+  WEAPON_TIERS,
+  CATALYSTS,
+  OFF_HANDS,
+  ARMOR_RIGS,
+  getWeaponTheme
+} from '../data/equipment.js';
+import {
+  getActiveBreakpoints,
+  evaluateSoftStatFloor,
+  getBeltSatchelCapacity,
+  getRankMasteryBonuses,
+  canEquipOffHand
+} from '../data/breakpoints.js';
+
 export const STAT_BASELINES = Object.freeze({
   MAX_HP: 20,
   HP_PER_STR: 2,
@@ -46,6 +62,29 @@ function clampStat(val) {
   return Math.max(0, Math.round(Number(val) || 0));
 }
 
+function normalizeLoadout(rawLoadout, bp, mergedAttrs) {
+  if (!rawLoadout) return null;
+  const theme = rawLoadout.theme?.id
+    ? rawLoadout.theme
+    : getWeaponTheme(rawLoadout.themeId || bp.defaultThemeId, bp.archetype);
+  const tier = Math.max(1, Math.min(5, Math.round(Number(rawLoadout.tier || rawLoadout.tierData?.tier || 1))));
+  const tierData = WEAPON_TIERS[tier] || WEAPON_TIERS[1];
+
+  const rawCatId = rawLoadout.catalyst?.id || rawLoadout.catalystId || null;
+  const catalyst = tierData.catalystSockets > 0 && rawCatId && CATALYSTS[rawCatId]
+    ? CATALYSTS[rawCatId]
+    : null;
+
+  const rawOffId = rawLoadout.offHand?.id || rawLoadout.offHandId || 'none';
+  const offHandAllowed = canEquipOffHand(theme, mergedAttrs);
+  const offHand = offHandAllowed && OFF_HANDS[rawOffId] ? OFF_HANDS[rawOffId] : OFF_HANDS.none;
+
+  const rawArmorId = rawLoadout.armorRig?.id || rawLoadout.armorId || null;
+  const armorRig = rawArmorId && ARMOR_RIGS[rawArmorId] ? ARMOR_RIGS[rawArmorId] : null;
+
+  return { theme, tier, tierData, catalyst, offHand, armorRig };
+}
+
 export function resolveUnitStats(unitOrBlueprint, extraOverrides = {}) {
   const isUnit = Boolean(unitOrBlueprint && typeof unitOrBlueprint === 'object' && unitOrBlueprint.data);
   const bp = isUnit ? unitOrBlueprint.data : (unitOrBlueprint || {});
@@ -71,6 +110,19 @@ export function resolveUnitStats(unitOrBlueprint, extraOverrides = {}) {
     ...extraOverrides
   };
 
+  const rawLoadout = extraOverrides.loadout ?? unit?.loadout ?? null;
+  const gear = normalizeLoadout(rawLoadout, bp, { str, dex, int, fai });
+  const breakpoints = getActiveBreakpoints({ str, dex, int, fai });
+  const softFloor = gear
+    ? evaluateSoftStatFloor({ str, dex, int, fai }, gear.theme, gear.tier)
+    : evaluateSoftStatFloor({ str, dex, int, fai }, null, 1);
+
+  const rank = extraOverrides.rank ?? unit?.rank ?? 7;
+  const rankMasteryActive = Boolean(
+    extraOverrides.rankMasteryActive ?? unit?.useProgressionMastery ?? false
+  );
+  const rankMastery = getRankMasteryBonuses(rank);
+
   const waveHpMult = unit?.waveScale?.hpMult ?? 1.0;
   const baseCritOverride = unit?.waveScale?.baseCritOverride ?? null;
 
@@ -84,24 +136,60 @@ export function resolveUnitStats(unitOrBlueprint, extraOverrides = {}) {
         );
 
   const baseAimRaw = bp.baseAim ?? bp.aim ?? STAT_BASELINES.BASE_AIM;
-  const baseAim = baseAimRaw + STAT_BASELINES.AIM_PER_DEX * dex + (overrides.aimBonus ?? 0);
+  const baseAim = baseAimRaw + STAT_BASELINES.AIM_PER_DEX * dex + (gear?.offHand?.aimBonus ?? 0) + (overrides.aimBonus ?? 0);
 
   const baseEvaRaw = bp.baseEvasion ?? STAT_BASELINES.BASE_EVASION;
-  const evasion = Math.max(0, baseEvaRaw + STAT_BASELINES.EVASION_PER_DEX * dex + (overrides.evasionBonus ?? 0));
+  const evasion = Math.max(
+    0,
+    baseEvaRaw +
+      STAT_BASELINES.EVASION_PER_DEX * dex +
+      (gear?.armorRig?.evasionDelta ?? 0) +
+      (gear?.offHand?.evasionBonus ?? 0) +
+      (overrides.evasionBonus ?? 0)
+  );
 
   const baseCritRaw = baseCritOverride ?? bp.baseCritChance ?? bp.crit ?? STAT_BASELINES.BASE_CRIT;
-  const critChance = Math.max(0, baseCritRaw + STAT_BASELINES.CRIT_PER_DEX * dex + (overrides.critBonus ?? 0));
+  const critChance = Math.max(
+    0,
+    baseCritRaw +
+      STAT_BASELINES.CRIT_PER_DEX * dex +
+      (gear?.armorRig?.critDelta ?? 0) +
+      (gear?.offHand?.critBonus ?? 0) +
+      (overrides.critBonus ?? 0)
+  );
 
   const critMultFinesse = +(STAT_BASELINES.BASE_CRIT_MULT + STAT_BASELINES.CRIT_MULT_PER_DEX * dex).toFixed(4);
   const flatPhysBonus = Math.floor(STAT_BASELINES.PHYS_BONUS_PER_STR * str);
   const poiseBonus = str;
-  const poiseMult = +(1 + STAT_BASELINES.POISE_MULT_PER_STR * str).toFixed(4);
+  const poiseMult = softFloor.underStr
+    ? 1.0
+    : +(1 + STAT_BASELINES.POISE_MULT_PER_STR * str).toFixed(4);
   const elemMult = +(1 + STAT_BASELINES.ELEM_MULT_PER_INT * int).toFixed(4);
   const hazardResistPct = Math.min(STAT_BASELINES.MAX_HAZARD_RESIST, STAT_BASELINES.HAZARD_RESIST_PER_INT * int);
-  const supportMult = +(1 + STAT_BASELINES.SUPPORT_MULT_PER_FAI * fai).toFixed(4);
-  const antiWardMult = +(1 + STAT_BASELINES.ANTI_WARD_PER_FAI * fai).toFixed(4);
-  const moveRange = Math.max(1, (bp.moveRange ?? STAT_BASELINES.MOVE_RANGE) + (overrides.moveBonus ?? 0));
+  const hazardFlatResist = gear?.armorRig?.hazardResist ?? 0;
+
+  const faiUnderPenalty = softFloor.underFai ? 0.75 : 1.0;
+  const supportMult = +((1 + STAT_BASELINES.SUPPORT_MULT_PER_FAI * fai) * faiUnderPenalty).toFixed(4);
+  const antiWardMult = +((1 + STAT_BASELINES.ANTI_WARD_PER_FAI * fai) * faiUnderPenalty).toFixed(4);
+
+  const moveRange = Math.max(
+    1,
+    (bp.moveRange ?? STAT_BASELINES.MOVE_RANGE) +
+      (gear?.armorRig?.moveDelta ?? 0) +
+      (gear?.offHand?.moveBonus ?? 0) -
+      (softFloor.underStr ? 1 : 0) +
+      (overrides.moveBonus ?? 0)
+  );
   const powerBonus = overrides.powerBonus ?? 0;
+
+  const gearArmor = gear?.armorRig
+    ? gear.armorRig.armor + (gear.offHand?.armorBonus ?? 0)
+    : (bp.armor ?? 0) + (gear?.offHand?.armorBonus ?? 0);
+  const gearStartingShield = (bp.startingShield ?? 0) + (gear?.armorRig?.shield ?? 0) + (gear?.offHand?.shieldBonus ?? 0);
+  const gearPoiseBonus =
+    (softFloor.underStr ? 0 : (gear?.tierData?.poiseBonus ?? 0)) +
+    (gear?.offHand?.poiseBonus ?? 0) +
+    (rankMasteryActive ? rankMastery.poiseBonus : 0);
 
   return {
     str,
@@ -118,10 +206,30 @@ export function resolveUnitStats(unitOrBlueprint, extraOverrides = {}) {
     poiseMult,
     elemMult,
     hazardResistPct,
+    hazardFlatResist,
     supportMult,
+    supportFlatBonus: gear?.offHand?.supportBonus ?? 0,
     antiWardMult,
     moveRange,
-    powerBonus
+    powerBonus,
+    weaponDmgMult: gear?.tierData?.dmgMult ?? 1.0,
+    weaponTier: gear?.tier ?? 1,
+    catalyst: gear?.catalyst ?? null,
+    offHand: gear?.offHand ?? null,
+    armorRig: gear?.armorRig ?? null,
+    gearArmor,
+    gearStartingShield,
+    gearPoiseBonus,
+    gearRangeBonus: (gear?.tierData?.rangeBonus ?? 0) + (gear?.offHand?.rangeBonus ?? 0),
+    gearAoeBonus: gear?.tierData?.aoeBonus ?? 0,
+    critElemPulse: Boolean(gear?.tierData?.critElemPulse),
+    volatilityGearBonus: (gear?.catalyst?.volatilityDelta ?? 0) + (gear?.offHand?.volatilityBonus ?? 0),
+    breakpoints,
+    softFloor,
+    satchelCapacity: getBeltSatchelCapacity(str),
+    rank,
+    rankMasteryActive,
+    rankMastery
   };
 }
 
@@ -138,8 +246,14 @@ export function resolveAbilityScaledBase(attackerStats, skill, attackerBlueprint
     (primaryStat ? STAT_BASELINES.STAT_SCALE_PRIMARY * pVal : 0) +
     (secondaryStat ? STAT_BASELINES.STAT_SCALE_SECONDARY * sVal : 0);
 
+  const isBasicAttack = Boolean(skill?.id && BASIC_ATTACKS[skill.id]);
+  const tierMult = attackerStats?.weaponDmgMult ?? 1.0;
+  const masterArtMult = (!isBasicAttack && attackerStats?.rankMasteryActive)
+    ? (attackerStats?.rankMastery?.skillPowerMult ?? 1.0)
+    : 1.0;
+
   const flatPhysBonus = skill?.isHeavyPhysical ? (attackerStats?.flatPhysBonus ?? 0) : 0;
-  const scaledBase = Math.max(1, basePower * statScaleMult + flatPhysBonus + extraFlat);
+  const scaledBase = Math.max(1, basePower * statScaleMult * tierMult * masterArtMult + flatPhysBonus + extraFlat);
 
   return {
     basePower,
@@ -148,6 +262,8 @@ export function resolveAbilityScaledBase(attackerStats, skill, attackerBlueprint
     primaryValue: pVal,
     secondaryValue: sVal,
     statScaleMult: +statScaleMult.toFixed(4),
+    tierMult,
+    masterArtMult,
     flatPhysBonus,
     extraFlat,
     scaledBase: +scaledBase.toFixed(4)
@@ -158,10 +274,16 @@ export function resolveAffinity(skill, defender, context = {}) {
   const attackTags = new Set();
   if (skill?.primaryStat) attackTags.add(String(skill.primaryStat).toUpperCase());
   if (skill?.secondaryStat) attackTags.add(String(skill.secondaryStat).toUpperCase());
+  const catalystElem = context.catalyst?.element || context.attackerStats?.catalyst?.element || null;
+  if (catalystElem && !skill?.isSupport) {
+    attackTags.add(String(catalystElem).toUpperCase());
+  }
   if (skill?.element) attackTags.add(String(skill.element).toUpperCase());
   if (Array.isArray(skill?.tags)) {
     for (const t of skill.tags) attackTags.add(String(t).toUpperCase());
   }
+
+  const hasAnyElement = Boolean(skill?.element || (catalystElem && !skill?.isSupport));
 
   const rawWeak = defender?.weaknesses ?? defender?.data?.weaknesses ?? [];
   const rawRes = defender?.resistances ?? defender?.data?.resistances ?? [];
@@ -194,7 +316,7 @@ export function resolveAffinity(skill, defender, context = {}) {
     resistances.includes('UNFLANKED_LIGHT') &&
     !context.isFlanked &&
     !skill?.isHeavyPhysical &&
-    !skill?.element &&
+    !hasAnyElement &&
     skill?.primaryStat !== 'str'
   ) {
     return {
@@ -208,7 +330,7 @@ export function resolveAffinity(skill, defender, context = {}) {
   if (
     resistances.includes('WARDED_PHYSICAL') &&
     (defender?.shield ?? 0) > 0 &&
-    !skill?.element &&
+    !hasAnyElement &&
     (skill?.primaryStat === 'str' || skill?.primaryStat === 'dex' || !skill?.primaryStat)
   ) {
     return {
@@ -241,9 +363,13 @@ export function resolveAffinity(skill, defender, context = {}) {
 }
 
 export function scaleSupportAmount(baseAmount, casterStats) {
-  return Math.max(1, Math.round(baseAmount * (casterStats?.supportMult ?? 1)));
+  const flatBonus = casterStats?.supportFlatBonus ?? 0;
+  return Math.max(1, Math.round((baseAmount + flatBonus) * (casterStats?.supportMult ?? 1)));
 }
 
 export function scaleHazardDamage(rawDamage, defenderStats) {
-  return Math.max(1, Math.round(rawDamage * (1 - (defenderStats?.hazardResistPct ?? 0) / 100)));
+  const reduced = Math.round(rawDamage * (1 - (defenderStats?.hazardResistPct ?? 0) / 100));
+  const afterFlat = reduced - (defenderStats?.hazardFlatResist ?? 0);
+  return Math.max(1, afterFlat);
 }
+

@@ -95,3 +95,28 @@ Active zones in `combatManager.lingeringZones` (`CONSECRATED`, `TOXIC_MIRE`, `BL
   - `shatter_rounds`: Extra armor shredding / cover destruction on attacks.
   - `aether_capacitor`: Empowers lightning/conduit interactions.
   - `vanguard_plating`: Bonus durability/shielding.
+
+---
+
+## Weapons, Gear & 7-Rank Guild Progression (`src/data/equipment.js`, `src/data/breakpoints.js`, `src/data/progression.js`)
+
+- **6 Radiant Classes × 3 Weapon Themes (18 Kits, `RADIANT_CLASS_KEYS`):**
+  - Classes: `knight` (**Paladin**), `pyromancer` (**Pyromancer**), `stormcaller` (**Tempest Caller**), `lithomancer` (**Lithomancer**), `illusionist` (**Illusionist**), and `ranger` (**Pathfinder**). Active squad deploys 4 of 6; 2 benched reserve operatives earn **`1.5×` Catch-Up XP**.
+  - Each class has 3 swappable Weapon Themes (each defining `basicProjectile`, `basicMelee`, 4 Weapon Arts, `signatureSkillId`, and `1H`/`2H` handedness — totaling 30 basic attacks across `src/data/basicAttacks.js` and 42 skills including 4 Boss Soul Trophy Tomes across `src/data/skills.js`).
+- **5-Slot Operative Loadout:**
+  - **Primary Weapon Kit + Tier I–V Forging (`WEAPON_TIERS`):** Scales `dmgMult` (`1.00 / 1.15 / 1.30 / 1.50 / 1.65`), grants `+1 Poise` (T2+), unlocks 1 Elemental **Catalyst** socket (T3+ from `blazing`, `torrential`, `conductive`, `radiant`, `astral`), grants `+1 Range & +1 AoE` (T4+), and triggers `3×3` Elemental Rupture Burst on Crits (T5).
+  - **Off-Hand Module (`OFF_HANDS`):** Equipable with 1H kits, or with 2H kits only at `STR 7` (*Titan's Frame*).
+  - **Armor Rig (`ARMOR_RIGS`):** Light/Medium/Heavy/Super-Heavy rigs trading Armor, Starting Shield, Move, Evasion, and Hazard Resist.
+  - **Boss Soul Trophy Tome (`TROPHY_TOMES`):** Equipped 5th active skill on a 3-turn cooldown (`[T]` / `#hud-loadout-tray`).
+  - **Belt Satchel (`CONSUMABLES`):** Carries `2 / 3 / 4` items (`STR 0–2 / 3–5 / 6+`) in combat (`[C]` / `#hud-loadout-tray`).
+- **Soft Stat Floors & 12 Attribute Breakpoints (`src/data/breakpoints.js`):**
+  - High-tier gear (`T2–T5`, floors `2/2/4/6`) never hard-blocks equipping; under-statting applies explicit friction perks (`Under-STR`: `-1` Move & forfeits Tier Poise; `Under-DEX`: `-15%` Aim at 7+ tiles & no Crit through cover; `Under-INT`: `+15` caster tile Volatility per cast; `Under-FAI`: `-25%` Heal/Ward & `+15%` enemy Aim vs shields).
+  - Crossing **`3 / 5 / 7`** in `STR` (*Heavy Anchor*, *Armor-Breaker*, *Titan's Frame*), `DEX` (*Quick-Step*, *Deadeye*, *Shadow Reflex*), `INT` (*Catalyst Conduct*, *Volatile Mastery*, *Overclocked Mind*), and `FAI` (*Steadfast Ward*, *Sanctified Surge*, *Miracle Conduit*) unlocks 12 mechanical perks.
+- **Posture/Poise, Tile Volatility & `PANICKED`:**
+  - Every enemy has `maxPoise`; depleting Poise inflicts **`STAGGERED`** (`2.25×` damage multiplier cap).
+  - Elemental arts, Catalysts, and `catalyst_vial` build **Tile Volatility** (`0 → 100`), triggering a `3×3` Rupture blast (hovering tiles displays live `Vol %`).
+  - **`PANICKED`** (`StatusType.PANICKED`) runs a FAI Willpower save (`FAI 3` rolls `2d100` best) and imposes `-20%` Aim, `-1` Move, and Overwatch lockout.
+- **7-Rank Guild Workshop, `localStorage` Persistence & Sandboxed Damage Lab:**
+  - `CampaignProgression` tracks Ranks `1–7` (`0–1400` XP, `0–18` attr points), strict Weapon Art slot unlocks (R1=1, R2=2, R3=3, R5=4) when `applyOperativeProfile()` enables progression mastery, R4 `+10%` Overwatch Aim, R6 `+15%` Master Art skill power, R7 `-1` Signature CD & `+1` Poise, No XP Loss on Defeat, Auto-Assign builds, Respec (`25 Gold, 5 Raw Aether`), Forge upgrades, Catalyst/Trophy synthesis, and `localStorage` persistence (`aether_fracture_campaign_v1`).
+  - Interactive 4-tab **Academy Workshop** modal (`Roster & Squad`, `Forge & Kits`, `Catalysts & Tomes`, `Breakpoints`) updates active units live (`onProgressionChanged`). **Damage Lab** supports all 6 classes + live Kit/Tier/Catalyst/Off-Hand/Armor/Trophy/Rank selection (`updateLabPlayerLoadout`, `setLabPlayerRank`) while keeping campaign state 100% isolated.
+

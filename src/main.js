@@ -20,9 +20,12 @@ import { DamageLabPanel } from './ui/damageLabPanel.js';
 import { getSessionConfig } from './utils/rng.js';
 import { soundManager } from './audio/soundManager.js';
 import { getRelicById } from './data/relics.js';
+import { CampaignProgression } from './data/progression.js';
+import { CONSUMABLES } from './data/equipment.js';
 
 const session = getSessionConfig();
 const canvas = document.getElementById('scene-canvas');
+const progression = new CampaignProgression();
 
 let gameMode = 'FREE_ROAM'; // 'FREE_ROAM' | 'AMBUSH_SETUP' | 'TRANSITION_TO_COMBAT' | 'TURN_BASED_COMBAT'
 let inputMode = 'move';
@@ -38,6 +41,7 @@ const sceneCtrl = new SceneController(canvas, {
 });
 
 const hud = new BattleHUD({
+  progression,
   onActionSelected: handleActionButton,
   onConfirmAction: commitStagedAction,
   onCancelAction: cancelStagedAction,
@@ -45,6 +49,25 @@ const hud = new BattleHUD({
   onMeleeDirection: setMeleeApproachDirection,
   onRoomChange: (room, opts) => restartBattle(room, opts, 1),
   onMissionDeploy: (room, opts) => restartBattle(room, opts, 1),
+  onProgressionChanged: () => {
+    if (!combatManager.damageLabMode) {
+      for (const u of combatManager.units) {
+        if (u.data.faction === Faction.RADIANT && !u.isDead()) {
+          const profile = progression.getOperativeCombatProfile(u.data.archetype);
+          if (profile) u.applyOperativeProfile(profile, { preserveHp: true });
+        }
+      }
+      if (gameMode === 'TURN_BASED_COMBAT') {
+        refreshCombatOverlaysOnly();
+      } else {
+        refreshFreeRoamHud();
+      }
+    }
+  },
+  onDeployActiveSquad: () => {
+    exitDamageLabMode(false);
+    restartBattle(hud.selectedRoom, hud.getMissionOptions(), 1);
+  },
   onRedeploy: (room, opts, wave) => {
     if (wave > 1) {
       combatManager.saveSquadRunState();
@@ -115,6 +138,7 @@ const combatManager = new CombatManager(
   (worldPos, text, tone) => hud.spawnFloatingNumber(worldPos, text, tone, (p) => sceneCtrl.projectToScreen(p)),
   {
     rng: session.rng,
+    progression,
     onShake: (intensity, ms) => sceneCtrl.shake(intensity, ms),
     onFocusCell: (cell) => sceneCtrl.focusOnCell(cell),
     onEncounterCleared: (clearedRoomIds = []) => {
@@ -421,6 +445,8 @@ function handleActionButton(act) {
   else if (act === 'melee') selectMode('melee');
   else if (act === 'overwatch') triggerOverwatch();
   else if (act === 'hunker') triggerHunker();
+  else if (act === 'trophy') triggerTrophySkill();
+  else if (act.startsWith('consumable:')) triggerConsumable(act.slice(11));
   else if (act.startsWith('skill')) triggerSkillIndex(Number(act.slice(5)));
   else if (act === 'wait') triggerWait();
 }
@@ -446,7 +472,7 @@ function setMeleeApproachDirection(direction) {
 function triggerOverwatch() {
   const unit = combatManager.activeUnit;
   if (!unit || combatManager.isBusy || combatManager.state !== CombatState.PLAYER_INPUT) return;
-  if (unit.ap < 1 || unit.hasStatus(StatusType.PINNED)) return;
+  if (unit.ap < 1 || unit.hasStatus(StatusType.PINNED) || unit.hasStatus(StatusType.PANICKED)) return;
   cancelStagedAction();
   sceneCtrl.clearOverlays();
   combatManager.executeAction(unit, { type: 'overwatch' });
@@ -471,7 +497,7 @@ function triggerWait() {
 function triggerSkillIndex(idx) {
   const unit = combatManager.activeUnit;
   if (!unit || combatManager.isBusy || combatManager.state !== CombatState.PLAYER_INPUT) return;
-  const skillId = unit.data.skills[idx];
+  const skillId = unit.getSkillIds()[idx];
   const skill = SKILLS[skillId];
   if (!skill || !unit.canUseSkill(skillId)) return;
 
@@ -482,6 +508,37 @@ function triggerSkillIndex(idx) {
   } else {
     selectMode(`skill:${skillId}`);
   }
+}
+
+function triggerTrophySkill() {
+  const unit = combatManager.activeUnit;
+  if (!unit || combatManager.isBusy || combatManager.state !== CombatState.PLAYER_INPUT) return;
+  const trophyId = unit.getTrophySkillId?.();
+  const skill = trophyId ? SKILLS[trophyId] : null;
+  if (!skill || !unit.canUseSkill(trophyId)) return;
+  if (skill.targetType === TargetType.SELF) {
+    cancelStagedAction();
+    sceneCtrl.clearOverlays();
+    combatManager.executeAction(unit, { type: 'skill', skillId: trophyId, targetCell: unit.gridPos, targetUnit: unit });
+  } else {
+    selectMode(`skill:${trophyId}`);
+  }
+}
+
+function triggerConsumable(cid = null) {
+  const unit = combatManager.activeUnit;
+  if (!unit || combatManager.isBusy || combatManager.state !== CombatState.PLAYER_INPUT) return;
+  const charges = unit.satchelCharges || [];
+  let chosenId = cid;
+  if (!chosenId) {
+    const first = charges.find((c) => !c.used && CONSUMABLES[c.id] && unit.ap >= CONSUMABLES[c.id].apCost);
+    chosenId = first?.id || null;
+  }
+  if (!chosenId) return;
+  const item = CONSUMABLES[chosenId];
+  const hasUnused = charges.some((c) => c.id === chosenId && !c.used);
+  if (!item || !hasUnused || unit.ap < item.apCost) return;
+  selectMode(`consumable:${chosenId}`);
 }
 
 function buildCandidateAction(cell) {
@@ -506,8 +563,8 @@ function buildCandidateAction(cell) {
 
   if ((inputMode === 'projectile' || inputMode === 'melee' || (inputMode === 'move' && sceneCtrl.cachedTargets.has(key))) && sceneCtrl.cachedTargets.has(key)) {
     const { unit: targetUnit, movePath } = sceneCtrl.cachedTargets.get(key);
-    const useMeleeId = unit.data.basicMelee;
-    const attackId = inputMode === 'projectile' ? unit.data.basicProjectile : useMeleeId;
+    const useMeleeId = unit.getBasicMeleeId();
+    const attackId = inputMode === 'projectile' ? unit.getBasicProjectileId() : useMeleeId;
     const atk = BASIC_ATTACKS[attackId];
     if (movePath) {
       return {
@@ -534,6 +591,7 @@ function buildCandidateAction(cell) {
     const skillId = inputMode.slice(6);
     const skill = SKILLS[skillId];
     const { unit: targetUnit, cell: targetCell, movePath } = sceneCtrl.cachedTargets.get(key);
+    const effAoe = (skill.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0);
     if (movePath) {
       return {
         type: 'move_and_attack',
@@ -550,9 +608,25 @@ function buildCandidateAction(cell) {
       skillId,
       targetCell,
       targetUnit,
-      aoeRadius: skill.aoeRadius ?? 0,
+      aoeRadius: effAoe,
       atDelay: skill.apCost >= 2 ? 40 : 25,
       label: `${skill.name}${targetUnit ? ` → ${targetUnit.data.name}` : ''}`
+    };
+  }
+
+  if (inputMode.startsWith('consumable:') && sceneCtrl.cachedTargets.has(key)) {
+    const cid = inputMode.slice(11);
+    const item = CONSUMABLES[cid];
+    if (!item) return null;
+    const { unit: targetUnit, cell: targetCell } = sceneCtrl.cachedTargets.get(key);
+    return {
+      type: 'consumable',
+      consumableId: cid,
+      targetCell,
+      targetUnit,
+      aoeRadius: item.aoeRadius ?? 0,
+      atDelay: item.apCost === 0 ? 0 : 15,
+      label: `${item.name}${targetUnit ? ` → ${targetUnit.data.name}` : ` (${targetCell.x}, ${targetCell.y})`}`
     };
   }
   return null;
@@ -688,6 +762,8 @@ function handleTileHover(cell, pointerPos) {
   const fragileTag = gridCell?.isBridge && gridCell?.isFragileBridge && gridCell?.bridgeIntact ? ' · [Fragile Bridge]' : '';
   const zone = combatManager.getLingeringZoneAt(cell.x, cell.y);
   const zoneTag = zone ? ` · ${zone.kind} (${zone.turnsRemaining}T)` : '';
+  const volatility = combatManager.getTileVolatility(cell.x, cell.y);
+  const volTag = volatility > 0 ? ` · Vol ${volatility}%` : '';
 
   if (inputMode === 'move' && sceneCtrl.cachedReachable.has(key)) {
     damageLabPanel.clearPreview();
@@ -697,14 +773,15 @@ function handleTileHover(cell, pointerPos) {
     sceneCtrl.showHoverPath(path, isSprint);
 
     // Ghost LoS & per-enemy hit/cover badges from hovered destination tile
-    const projAtk = BASIC_ATTACKS[unit.data.basicProjectile];
+    const projAtk = BASIC_ATTACKS[unit.getBasicProjectileId()];
     if (projAtk) {
       const ghostMatches = [];
+      const projRange = projAtk.range + (unit.getEffectiveRangeBonus ? unit.getEffectiveRangeBonus(projAtk) : 0);
       for (const e of combatManager.units) {
         if (e.isDead() || e.data.faction === Faction.RADIANT) continue;
         if (!sceneCtrl.grid.isCellVisible(e.gridPos.x, e.gridPos.y)) continue;
         const dist = Math.abs(e.gridPos.x - cell.x) + Math.abs(e.gridPos.y - cell.y);
-        const effRange = sceneCtrl.grid.getElevationScaledRange(projAtk.range, cell, e.gridPos);
+        const effRange = sceneCtrl.grid.getElevationScaledRange(projRange, cell, e.gridPos);
         if (dist <= effRange && sceneCtrl.grid.hasLineOfSight(cell, e.gridPos)) {
           const eCov = sceneCtrl.grid.getCoverAgainst(cell, e.gridPos);
           const prev = calculateAttackPreview(unit, e, projAtk, {
@@ -732,19 +809,34 @@ function handleTileHover(cell, pointerPos) {
 
     const cov = sceneCtrl.grid.getBestAdjacentCover(cell.x, cell.y);
     const covText = cov === CoverType.FULL ? ' · Full Cover (+40% Def)' : cov === CoverType.HALF ? ' · Half Cover (+20% Def)' : '';
-    const extraTags = `${covText}${elevTag}${fragileTag}${zoneTag}`;
+    const extraTags = `${covText}${elevTag}${fragileTag}${zoneTag}${volTag}`;
     if (isSprint) hud.showHoverTip(`SPRINT (2 AP · Ends Turn)${extraTags}`, pointerPos);
     else if (extraTags) hud.showHoverTip(`Move (1 AP)${extraTags}`, pointerPos);
     return;
   }
 
-  if ((inputMode === 'projectile' || inputMode === 'melee' || inputMode === 'move' || inputMode.startsWith('skill:')) && sceneCtrl.cachedTargets.has(key)) {
+  if (
+    (inputMode === 'projectile' ||
+      inputMode === 'melee' ||
+      inputMode === 'move' ||
+      inputMode.startsWith('skill:') ||
+      inputMode.startsWith('consumable:')) &&
+    sceneCtrl.cachedTargets.has(key)
+  ) {
     const target = sceneCtrl.cachedTargets.get(key);
-    if (target.unit && target.unit.data.faction !== Faction.RADIANT) {
+    if (inputMode.startsWith('consumable:')) {
+      damageLabPanel.clearPreview();
+      const item = CONSUMABLES[inputMode.slice(11)];
+      if (item) {
+        sceneCtrl.showHoverArea(cell, item.aoeRadius ?? 0);
+        const tLabel = target.unit ? target.unit.data.name : `(${cell.x}, ${cell.y})`;
+        hud.showHoverTip(`${item.name} → ${tLabel}${fragileTag}${zoneTag}${volTag}`, pointerPos);
+      }
+    } else if (target.unit && target.unit.data.faction !== Faction.RADIANT) {
       const skill = inputMode === 'projectile'
-        ? BASIC_ATTACKS[unit.data.basicProjectile]
+        ? BASIC_ATTACKS[unit.getBasicProjectileId()]
         : (inputMode === 'melee' || inputMode === 'move')
-        ? BASIC_ATTACKS[unit.data.basicMelee]
+        ? BASIC_ATTACKS[unit.getBasicMeleeId()]
         : SKILLS[inputMode.slice(6)];
       const attackerPos = target.movePath ? target.movePath[target.movePath.length - 1] : unit.gridPos;
       const dist = Math.abs(attackerPos.x - target.unit.gridPos.x) + Math.abs(attackerPos.y - target.unit.gridPos.y);
@@ -800,17 +892,26 @@ function handleTileHover(cell, pointerPos) {
         }
       }
 
-      hud.showHoverTip(`${prefix}${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}${affTag}${evaTag}${capTag}${distTag}${kbTag}`, pointerPos);
+      hud.showHoverTip(`${prefix}${target.unit.data.name} · ${preview.hitChance}% HIT · ${preview.critChance}% CRIT · ${dmgStr}${affTag}${evaTag}${capTag}${distTag}${kbTag}${volTag}`, pointerPos);
       if (target.movePath) sceneCtrl.showHoverMoveAndTarget(target.movePath, cell);
-      else sceneCtrl.showHoverArea(cell, 0);
+      else {
+        const hoverRad = inputMode.startsWith('skill:')
+          ? (skill?.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0)
+          : 0;
+        sceneCtrl.showHoverArea(cell, hoverRad);
+      }
     } else if (inputMode.startsWith('skill:')) {
       damageLabPanel.clearPreview();
       const skill = SKILLS[inputMode.slice(6)];
-      sceneCtrl.showHoverArea(cell, skill?.aoeRadius ?? 0);
-      hud.showHoverTip(`${skill.name} (${cell.x}, ${cell.y})${fragileTag}${zoneTag}`, pointerPos);
+      const effAoe = (skill?.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0);
+      sceneCtrl.showHoverArea(cell, effAoe);
+      hud.showHoverTip(`${skill.name} (${cell.x}, ${cell.y})${fragileTag}${zoneTag}${volTag}`, pointerPos);
     }
   } else {
     damageLabPanel.clearPreview();
+    if (volTag || zoneTag) {
+      hud.showHoverTip(`Tile (${cell.x}, ${cell.y})${zoneTag}${volTag}`, pointerPos);
+    }
   }
 }
 
@@ -940,6 +1041,8 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === '3') selectMode('melee');
   else if (e.key === '4') triggerOverwatch();
   else if (k === 'h') triggerHunker();
+  else if (k === 't') triggerTrophySkill();
+  else if (k === 'c') triggerConsumable();
   else if (e.key === '5') triggerSkillIndex(0);
   else if (e.key === '6') triggerSkillIndex(1);
   else if (e.key === '7') triggerSkillIndex(2);

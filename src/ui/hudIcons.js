@@ -36,6 +36,14 @@ const ICONS = {
   FOCUS_BUFF: '<circle cx="12" cy="12" r="6.5" stroke="currentColor" stroke-width="1.65" fill="none"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/>',
   DAMAGE: '<path d="M18.5 4.5 10 13m-4 6 3.5-3.5M18.5 4.5 15 10.5 9.5 14l3.5-5.5 5.5-4Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"/>',
   TELEGRAPH_RIFT: '<circle cx="12" cy="12" r="7.5" stroke="currentColor" stroke-width="1.75" stroke-dasharray="4 2.5" fill="currentColor" fill-opacity="0.14"/><path d="M12 8v5M12 16v.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  ARCANE: '<polygon points="12,3 19.5,12 12,21 4.5,12" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.8" stroke="currentColor" stroke-width="1.5" fill="currentColor" fill-opacity="0.4"/>',
+  PULL: '<path d="M19.5 12h-9m0 0 3.5-3.5M10.5 12l3.5 3.5M4.5 6v12" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+  SWAP_STEP: '<path d="M5 9h13m0 0-3-3m3 3-3 3M19 15H6m0 0 3-3m-3 3 3 3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none"/>',
+  COMPRESS_HAZARD: '<circle cx="12" cy="12" r="7.5" stroke="currentColor" stroke-width="1.6" stroke-dasharray="3 2" fill="currentColor" fill-opacity="0.16"/><path d="m7.5 7.5 3 3M16.5 7.5l-3 3M7.5 16.5l3-3M16.5 16.5l-3-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+  DECOY: '<polygon points="12,3.5 18.5,8.5 16.5,19 7.5,19 5.5,8.5" fill="currentColor" fill-opacity="0.18" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 7v9M8.5 11.5h7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+  trophy: '<path d="M5 4.5h11a2 2 0 0 1 2 2V19H7a2 2 0 0 1-2-2V4.5Z" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 9.5h5M9 13h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>',
+  satchel: '<path d="M9 4h6v3.5l3.8 8.2A2.2 2.2 0 0 1 16.8 19H7.2a2.2 2.2 0 0 1-2-3.3L9 7.5V4Z" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 4h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+  forge: '<path d="M4 11h14l2-3H6L4 11Zm2 0 1.5 6.5h9L18 11M8.5 6.5 13 3.5l2 2.5-3.5 3" fill="currentColor" fill-opacity="0.2" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/>',
 
   // UI Chrome & Controls
   menu: '<path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
@@ -58,34 +66,103 @@ export function getHudIcon(name, className = '') {
 }
 
 const SKILL_ICON_OVERRIDES = {
+  // Paladin (knight)
   aether_javelin: { icon: 'RADIANT', tone: 'tone-radiant' },
   radiant_halberd: { icon: 'melee', tone: 'tone-crimson' },
+  warhammer_slam: { icon: 'KNOCKBACK', tone: 'tone-amber' },
+  divine_lance: { icon: 'RADIANT', tone: 'tone-radiant' },
+  staff_smite: { icon: 'melee', tone: 'tone-radiant' },
   shield_bash: { icon: 'KNOCKBACK', tone: 'tone-amber' },
   aegis_stance: { icon: 'STANCE', tone: 'tone-cyan' },
   radiant_sanctum: { icon: 'RADIANT', tone: 'tone-radiant' },
   bastion_ward: { icon: 'WARD_AOE', tone: 'tone-cyan' },
+  radiant_wave: { icon: 'RADIANT', tone: 'tone-radiant' },
+  reaper_cleave: { icon: 'melee', tone: 'tone-crimson' },
+  phalanx_anchor: { icon: 'WARD_AOE', tone: 'tone-amber' },
+  retribution_beam: { icon: 'RADIANT', tone: 'tone-radiant' },
 
+  // Pyromancer
+  rapture_glow: { icon: 'FIRE', tone: 'tone-fire' },
+  cinder_brand: { icon: 'FIRE', tone: 'tone-crimson' },
+  tracer_glow: { icon: 'FIRE', tone: 'tone-amber' },
+  thermal_sear: { icon: 'melee', tone: 'tone-fire' },
+  smolder_shell: { icon: 'FIRE', tone: 'tone-fire' },
+  cannon_stock: { icon: 'melee', tone: 'tone-amber' },
+  blaze_of_rapture: { icon: 'FIRE', tone: 'tone-fire' },
+  choir_conflagration: { icon: 'FIRE', tone: 'tone-fire' },
+  prism_flare: { icon: 'aim', tone: 'tone-fire' },
+  crown_conflagration: { icon: 'FIRE', tone: 'tone-amber' },
+  breach_flare: { icon: 'FIRE', tone: 'tone-crimson' },
+  plasma_conflagration: { icon: 'FIRE', tone: 'tone-fire' },
+
+  // Pathfinder (ranger)
   long_rifle_shot: { icon: 'ranged', tone: 'tone-cyan' },
   combat_knife: { icon: 'melee', tone: 'tone-amber' },
+  throwing_needle: { icon: 'POISON', tone: 'tone-venom' },
+  twin_fangs: { icon: 'melee', tone: 'tone-crimson' },
+  harpoon_bolt: { icon: 'PULL', tone: 'tone-cyan' },
+  rig_hook: { icon: 'melee', tone: 'tone-amber' },
   pinning_shot: { icon: 'aim', tone: 'tone-amber' },
   radiant_execution: { icon: 'RADIANT', tone: 'tone-radiant' },
   venomous_cloud: { icon: 'POISON', tone: 'tone-venom' },
   guiding_beacon: { icon: 'FOCUS_BUFF', tone: 'tone-emerald' },
+  broadhead_volley: { icon: 'ranged', tone: 'tone-amber' },
+  tendon_rend: { icon: 'melee', tone: 'tone-crimson' },
+  adrenaline_stim: { icon: 'HASTE_BUFF', tone: 'tone-emerald' },
+  hazard_drag: { icon: 'PULL', tone: 'tone-cyan' },
+  frost_mine: { icon: 'ICE', tone: 'tone-ice' },
 
+  // Tempest Caller (stormcaller)
   volt_lance: { icon: 'LIGHTNING', tone: 'tone-cyan' },
   arc_staff_strike: { icon: 'melee', tone: 'tone-cyan' },
+  tidal_bolt: { icon: 'ICE', tone: 'tone-ice' },
+  frost_staff: { icon: 'melee', tone: 'tone-ice' },
+  zephyr_dart: { icon: 'AIR', tone: 'tone-emerald' },
+  fan_sweep: { icon: 'AIR', tone: 'tone-cyan' },
   arc_bolt: { icon: 'CHAIN', tone: 'tone-cyan' },
   gale_surge: { icon: 'AIR', tone: 'tone-emerald' },
   glacial_rime: { icon: 'ICE', tone: 'tone-ice' },
   chrono_surge: { icon: 'HASTE_BUFF', tone: 'tone-emerald' },
+  deluge_surge: { icon: 'LIGHTNING', tone: 'tone-cyan' },
+  thunderdrop: { icon: 'LIGHTNING', tone: 'tone-cyan' },
+  sonic_chime: { icon: 'AIR', tone: 'tone-amber' },
 
+  // Lithomancer
   ferro_carbine: { icon: 'ranged', tone: 'tone-cyan' },
   iron_gauntlet: { icon: 'melee', tone: 'tone-amber' },
+  shale_hurl: { icon: 'DAMAGE', tone: 'tone-amber' },
+  magnetic_slam: { icon: 'KNOCKBACK', tone: 'tone-amber' },
+  tectonic_maul: { icon: 'KNOCKBACK', tone: 'tone-crimson' },
   ferric_bulwark: { icon: 'SPAWN_COVER', tone: 'tone-cyan' },
   iron_mend: { icon: 'HEAL_BUFF', tone: 'tone-emerald' },
   magma_fissure: { icon: 'FIRE', tone: 'tone-fire' },
   purifying_pulse: { icon: 'CLEANSE_BUFF', tone: 'tone-emerald' },
+  mud_snare: { icon: 'ICE', tone: 'tone-amber' },
+  magnetic_pull: { icon: 'PULL', tone: 'tone-cyan' },
+  shrapnel_caltrops: { icon: 'LIGHTNING', tone: 'tone-amber' },
+  seismic_slam: { icon: 'KNOCKBACK', tone: 'tone-crimson' },
 
+  // Illusionist
+  prism_shard: { icon: 'ARCANE', tone: 'tone-radiant' },
+  mirror_feint: { icon: 'SWAP_STEP', tone: 'tone-cyan' },
+  astral_dart: { icon: 'ARCANE', tone: 'tone-cyan' },
+  gravity_pulse: { icon: 'COMPRESS_HAZARD', tone: 'tone-amber' },
+  phase_bolt: { icon: 'ARCANE', tone: 'tone-cyan' },
+  cestus_jab: { icon: 'melee', tone: 'tone-amber' },
+  mirror_step: { icon: 'SWAP_STEP', tone: 'tone-cyan' },
+  holo_decoy: { icon: 'DECOY', tone: 'tone-cyan' },
+  gravity_well: { icon: 'PULL', tone: 'tone-amber' },
+  astral_compression: { icon: 'COMPRESS_HAZARD', tone: 'tone-amber' },
+  phase_strike: { icon: 'melee', tone: 'tone-crimson' },
+  gravity_lock: { icon: 'COMPRESS_HAZARD', tone: 'tone-crimson' },
+
+  // Trophy Tomes
+  trophy_archon_singularity: { icon: 'COMPRESS_HAZARD', tone: 'tone-radiant' },
+  trophy_gorgon_magma: { icon: 'FIRE', tone: 'tone-fire' },
+  trophy_fulgurite_storm: { icon: 'CHAIN', tone: 'tone-cyan' },
+  trophy_void_decree: { icon: 'RADIANT', tone: 'tone-amber' },
+
+  // Magitech-AI
   phase_lunge: { icon: 'KNOCKBACK', tone: 'tone-crimson' },
   rending_slash: { icon: 'melee', tone: 'tone-crimson' },
   suppressive_beam: { icon: 'overwatch', tone: 'tone-crimson' },
@@ -114,7 +191,8 @@ export function getSkillIcon(skillOrAttack, className = '') {
       ICE: 'tone-ice',
       LIGHTNING: 'tone-cyan',
       RADIANT: 'tone-radiant',
-      AIR: 'tone-emerald'
+      AIR: 'tone-emerald',
+      ARCANE: 'tone-amber'
     };
     tone = elemTones[skillOrAttack.element] || 'tone-cyan';
   } else if (skillOrAttack.effectType && ICONS[skillOrAttack.effectType]) {
@@ -144,9 +222,11 @@ export function getUnitPortraitSvg(archetype, faction = '') {
 
   const shapes = {
     knight: '<path d="M18 5 9 9.5v8.5c0 6 4 10.5 9 12.5 5-2 9-6.5 9-12.5V9.5L18 5Z" fill="' + fill + '" stroke="' + accent + '" stroke-width="1.8"/><path d="M12 15h12M18 11v12" stroke="' + accent + '" stroke-width="1.8" stroke-linecap="round"/>',
+    pyromancer: '<path d="M18 4.5c1.5 4.8-3 7-2.5 11.2.2 2 1.5 3.3 3 3.3 1.8 0 3.2-1.6 3-4 2.5 2 3.8 4.8 3.8 7.5a7.3 7.3 0 0 1-14.6 0c0-4.4 3.1-7.8 5.4-11.2 1-1.5 1.6-3.7 1.9-6.8Z" fill="rgba(249,115,22,0.22)" stroke="#fb923c" stroke-width="1.8" stroke-linejoin="round"/>',
     ranger: '<circle cx="18" cy="18" r="10.5" fill="' + fill + '" stroke="' + accent + '" stroke-width="1.75"/><path d="M18 4.5v5.5M18 26v5.5M4.5 18H10M26 18h5.5" stroke="' + accent + '" stroke-width="1.75" stroke-linecap="round"/><path d="m14 18 4-4 4 4-4 4-4-4Z" fill="' + accent + '"/>',
     stormcaller: '<polygon points="18,4 28,11 28,25 18,32 8,25 8,11" fill="' + fill + '" stroke="' + accent + '" stroke-width="1.75"/><path d="m20 8.5-6.5 9.5H18l-2 9.5 6.5-9.5H18l2-9.5Z" fill="' + accent + '"/>',
     lithomancer: '<polygon points="18,4.5 29,13.5 25,29 11,29 7,13.5" fill="' + fill + '" stroke="' + accent + '" stroke-width="1.75"/><path d="M12 17h12M14 23h8M15 11.5h6" stroke="' + accent + '" stroke-width="1.8" stroke-linecap="round"/>',
+    illusionist: '<polygon points="18,4 30,18 18,32 6,18" fill="rgba(129,140,248,0.22)" stroke="#a5b4fc" stroke-width="1.8"/><polygon points="18,10 24,18 18,26 12,18" fill="none" stroke="#c7d2fe" stroke-width="1.4"/><circle cx="18" cy="18" r="2.2" fill="#e0e7ff"/>',
     striker_shell: '<polygon points="18,4 29,10 26,28 18,32 10,28 7,10" fill="' + fill + '" stroke="' + accent + '" stroke-width="1.75"/><path d="M11 13l7 4 7-4M13 21h10" stroke="' + accent + '" stroke-width="1.8" stroke-linecap="round" fill="none"/>',
     aether_fusilier: '<path d="M10 8h16l4 10-4 10H10L6 18l4-10Z" fill="' + fill + '" stroke="' + accent + '" stroke-width="1.75"/><circle cx="18" cy="18" r="4" stroke="' + accent + '" stroke-width="1.7" fill="none"/><circle cx="18" cy="18" r="1.5" fill="' + accent + '"/>',
     archon_vessel: '<path d="M18 4 29 18 18 32 7 18 18 4Z" fill="' + fill + '" stroke="' + accent + '" stroke-width="1.75"/><circle cx="18" cy="18" r="4.5" stroke="' + accent + '" stroke-width="1.7" fill="none"/><path d="M18 8.5v4M18 23.5v4" stroke="' + accent + '" stroke-width="1.6" stroke-linecap="round"/>',
