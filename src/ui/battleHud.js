@@ -438,9 +438,9 @@ export class BattleHUD {
     document.getElementById('btn-start-ambush')?.addEventListener('click', () => onStartAmbush?.());
   }
 
-  renderTownHub(leader, units = []) {
+  renderTownHub(leader, units = [], stations = [], onFastTravel = null) {
     this.latestPayload = null;
-    this.setFloorReadout('GUILD HALL', 'HOME BASE');
+    this.setFloorReadout('UPPER CITADEL', 'GUILD HALL');
     this.atBarEl.hidden = true;
     this.combatLogWrapEl.hidden = true;
     this.atBarEl.classList.add('is-compact');
@@ -452,13 +452,27 @@ export class BattleHUD {
     this.renderUnitCard(leader);
     this.renderEconomyCard(leader, null, { mode: 'TOWN_HUB', units });
     this.renderCombatLog([]);
+    const travelBtns = stations
+      .map(
+        (s) =>
+          `<button class="town-travel-btn" data-station-id="${s.id}" type="button" title="Fast travel to ${esc(s.title)}">${esc(s.shortLabel || s.title)}</button>`
+      )
+      .join('');
     this.actionBarEl.innerHTML = `
-      <div class="roam-summary">
-        <span class="action-key">GUILD HUB</span>
+      <div class="roam-summary town-hub-summary">
+        <span class="action-key">AETHERHOLD HUB</span>
         <span class="action-label">WASD / Click: Move · Shift: Sprint · E: Interact · 1–4: Select</span>
-        <span class="action-meta">Visit the Guild Hall, plaza, workshop, infirmary, market, or north gate.</span>
+        ${travelBtns ? `<div class="town-fast-travel">${travelBtns}</div>` : '<span class="action-meta">Explore the districts or visit any station.</span>'}
       </div>
     `;
+    if (onFastTravel && stations.length > 0) {
+      this.actionBarEl.querySelectorAll('.town-travel-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = stations.find((s) => s.id === btn.dataset.stationId);
+          if (target) onFastTravel(target);
+        });
+      });
+    }
   }
 
   renderAmbushSetup({ units, selectedUnit, round, actedIds, busy, onSelect, onHold, onCancel, onCommit, onNextRound }) {

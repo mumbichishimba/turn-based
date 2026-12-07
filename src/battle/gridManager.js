@@ -269,14 +269,14 @@ export class GridManager {
     }
   }
 
-  setStair(x, y, dir, spawnMesh = true, baseElevation = 0) {
+  setStair(x, y, dir, spawnMesh = true, baseElevation = 0, stairColor = 0x3b4254) {
     if (!this.inBounds(x, y)) return;
     const cell = this.cells[x][y];
     cell.elevation = baseElevation;
     cell.isStair = true;
     cell.stairDir = { ...dir }; // points toward upper elevation
     if (spawnMesh) {
-      this._spawnStairMesh(x, y, dir, baseElevation);
+      this._spawnStairMesh(x, y, dir, baseElevation, stairColor);
     }
   }
 
@@ -1642,13 +1642,13 @@ export class GridManager {
     this.geometryGroup.add(border);
   }
 
-  _spawnStairMesh(x, y, dir, baseElevation = 0) {
+  _spawnStairMesh(x, y, dir, baseElevation = 0, stairColor = 0x3b4254) {
     const group = new THREE.Group();
     const steps = 6;
     const stepH = ELEVATION_HEIGHT / steps;
     const stepD = this.tileSize / steps;
     const mat = new THREE.MeshStandardMaterial({
-      color: 0x3b4254,
+      color: stairColor,
       roughness: 0.78,
       metalness: 0.15
     });

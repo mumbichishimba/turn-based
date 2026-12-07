@@ -60,7 +60,12 @@ const hud = new BattleHUD({
     if (!combatManager.damageLabMode) {
       if (gameMode === 'TOWN_HUB') {
         syncTownHubParty(true);
-        hud.renderTownHub(freeRoam.leader, combatManager.units);
+        hud.renderTownHub(
+          freeRoam.leader,
+          combatManager.units,
+          townHubLayout?.stations || [],
+          fastTravelToTownStation
+        );
         return;
       }
       for (const u of combatManager.units) {
@@ -408,6 +413,7 @@ function enterFreeRoamMode() {
   document.getElementById('app')?.classList.remove('has-ambush-dock');
   patrolMgr.setAmbushSetup(false);
   gameMode = 'FREE_ROAM';
+  freeRoam.moveSpeed = 5.5;
   sceneCtrl.panKeysEnabled = false;
   sceneCtrl.clearOverlays();
   patrolMgr.setVisible(true);
@@ -424,6 +430,7 @@ function getNearbyTownStation(maxDistance = 5.2) {
   let nearestDistance = maxDistance;
   for (const station of townHubLayout.stations) {
     const worldPos = sceneCtrl.grid.gridToWorld(station.cell.x, station.cell.y);
+    if (Math.abs((leader.mesh.position.y - 0.9) - worldPos.y) > 1.5) continue;
     const distance = Math.hypot(
       leader.mesh.position.x - worldPos.x,
       leader.mesh.position.z - worldPos.z
@@ -439,7 +446,83 @@ function getNearbyTownStation(maxDistance = 5.2) {
 function interactWithTownStation(station) {
   if (!station || gameMode !== 'TOWN_HUB') return;
   if (station.action === 'missions') hud.openMissionSetup();
+  else if (station.action === 'damage_lab') enterDamageLabMode();
   else hud.openAcademy(station.action);
+}
+
+let _lastTownDistrictId = '';
+let _lastTownMapKey = '';
+let _lastTownElev = null;
+function updateTownHubDistrictReadout() {
+  const leader = freeRoam.leader;
+  if (!leader || !townHubLayout?.districts || gameMode !== 'TOWN_HUB') return;
+  const lc = sceneCtrl.grid.worldToGrid(leader.mesh.position);
+  const match = townHubLayout.districts.find(
+    (d) => lc.x >= d.rect.x1 && lc.x <= d.rect.x2 && lc.y >= d.rect.y1 && lc.y <= d.rect.y2
+  );
+  const id = match?.id || 'commons';
+  if (id !== _lastTownDistrictId) {
+    _lastTownDistrictId = id;
+    hud.setFloorReadout(match?.name || 'AETHERHOLD', match?.subtitle || 'CITY HUB');
+  }
+}
+
+function fastTravelToTownStation(station) {
+  if (!station || !townHubLayout || gameMode !== 'TOWN_HUB') return;
+  const grid = sceneCtrl.grid;
+  const targetElev = grid.getElevation(station.cell.x, station.cell.y);
+  const offsets = [
+    [0, 0],
+    [-1, 0],
+    [1, 0],
+    [0, 1],
+    [0, -1],
+    [-1, 1],
+    [1, 1],
+    [-1, -1],
+    [1, -1]
+  ];
+  const validCells = [];
+  for (const [dx, dy] of offsets) {
+    const cx = station.cell.x + dx;
+    const cy = station.cell.y + dy;
+    if (!grid.inBounds(cx, cy)) continue;
+    if (grid.isSolid(cx, cy)) continue;
+    if (grid.getElevation(cx, cy) !== targetElev) continue;
+    validCells.push({ x: cx, y: cy });
+  }
+  if (validCells.length === 0) validCells.push({ x: station.cell.x, y: station.cell.y });
+
+  const players = combatManager.units.filter((u) => u.data.faction === Faction.RADIANT);
+  const leader = freeRoam.leader;
+  let followerIdx = 1;
+  for (const unit of players) {
+    if (unit.gridPos && grid.inBounds(unit.gridPos.x, unit.gridPos.y)) {
+      if (grid.getOccupant(unit.gridPos.x, unit.gridPos.y, unit.surfaceId) === unit) {
+        grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null, unit.surfaceId);
+      }
+    }
+    const cell = unit === leader ? validCells[0] : (validCells[followerIdx++] || validCells[0]);
+    unit.gridPos = { x: cell.x, y: cell.y };
+    unit.surfaceId = 'surface_0';
+    unit.mesh.position.copy(grid.gridToWorld(cell.x, cell.y, 0.9));
+    grid.setOccupant(cell.x, cell.y, unit);
+  }
+
+  freeRoam.clickWaypoints = [];
+  freeRoam.destMarker.visible = false;
+  if (leader) {
+    freeRoam.breadcrumbs = [{ pos: leader.mesh.position.clone(), surfaceId: 'surface_0' }];
+    const camPos = grid.gridToWorld(station.cell.x, station.cell.y, 0);
+    sceneCtrl.snapCameraTarget(camPos);
+    sceneCtrl.vfx.spawnShockwave(leader.mesh.position, station.color || 0x38bdf8, 1.8, 0.42);
+    hud.renderUnitCard(leader);
+  }
+  _lastTownMapKey = `${station.cell.x},${station.cell.y}`;
+  _lastTownElev = targetElev;
+  updateTownHubDistrictReadout();
+  updateTownHubPrompt();
+  minimap.renderTownHub(station.cell, grid);
 }
 
 function updateTownHubPrompt() {
@@ -449,7 +532,7 @@ function updateTownHubPrompt() {
     townInteractionPrompt.hidden = true;
     return;
   }
-  const position = sceneCtrl.grid.gridToWorld(station.cell.x, station.cell.y, 2.7);
+  const position = sceneCtrl.grid.gridToWorld(station.cell.x, station.cell.y, 3.5);
   const screen = sceneCtrl.projectToScreen(position);
   townInteractionPrompt.textContent = `[E] ${station.title}`;
   townInteractionPrompt.style.left = `${Math.max(140, Math.min(window.innerWidth - 140, screen.x))}px`;
@@ -538,22 +621,31 @@ function enterTownHub() {
   const players = syncTownHubParty(false);
   combatManager.tileVolatility.clear();
 
+  freeRoam.moveSpeed = 8.0;
   freeRoam.strikeRangeRing.visible = false;
   freeRoam.enterFreeRoam();
   sceneCtrl.panKeysEnabled = false;
-  sceneCtrl.desiredTarget.set(24, 0, 24);
-  sceneCtrl.desiredRadius = 66;
-  sceneCtrl.currentRadius = 66;
-  sceneCtrl.desiredPitch = Math.PI * 42 / 180;
+  const spawn = townHubLayout.spawnCells[0];
+  const camFocus = sceneCtrl.grid.gridToWorld(spawn.x, spawn.y, 0);
+  sceneCtrl.desiredTarget.copy(camFocus);
+  sceneCtrl.cameraTarget.copy(camFocus);
+  sceneCtrl.desiredRadius = 56;
+  sceneCtrl.currentRadius = 56;
+  sceneCtrl.desiredPitch = Math.PI * 38 / 180;
   sceneCtrl.cameraPitch = sceneCtrl.desiredPitch;
   sceneCtrl.scene.background.setHex(0x9eb7bc);
-  minimap.setFloor(null);
+  minimap.setTownHub(townHubLayout);
+  minimap.renderTownHub(spawn, sceneCtrl.grid);
   document.getElementById('app')?.classList.remove('has-ambush-dock');
   document.getElementById('app')?.classList.add('is-town-hub');
   if (townInteractionPrompt) townInteractionPrompt.hidden = true;
   hud.renderRelicPills([]);
-  hud.renderTownHub(freeRoam.leader, players);
+  hud.renderTownHub(freeRoam.leader, players, townHubLayout.stations, fastTravelToTownStation);
+  _lastTownDistrictId = '';
+  _lastTownMapKey = `${spawn.x},${spawn.y}`;
+  _lastTownElev = sceneCtrl.grid.getElevation(spawn.x, spawn.y);
   gameMode = 'TOWN_HUB';
+  updateTownHubDistrictReadout();
 }
 
 async function triggerCombatFromRoam(encounter) {
@@ -1285,7 +1377,14 @@ window.addEventListener('keydown', (e) => {
   if (gameMode === 'TOWN_HUB') {
     if (e.key >= '1' && e.key <= '4') {
       freeRoam.setLeader(Number(e.key) - 1);
-      hud.renderTownHub(freeRoam.leader, combatManager.units);
+      hud.renderTownHub(
+        freeRoam.leader,
+        combatManager.units,
+        townHubLayout?.stations || [],
+        fastTravelToTownStation
+      );
+      _lastTownDistrictId = '';
+      updateTownHubDistrictReadout();
     } else if (k === 'e') {
       interactWithTownStation(getNearbyTownStation());
     }
@@ -1371,7 +1470,20 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
     }
   } else if (gameMode === 'TOWN_HUB') {
     freeRoam.update(delta, sceneCtrl.keysPressed, []);
-    updateTownHubPrompt();
+    updateTownHubDistrictReadout();
+    if (freeRoam.leader) {
+      const lc = sceneCtrl.grid.worldToGrid(freeRoam.leader.mesh.position);
+      const mapKey = `${lc.x},${lc.y}`;
+      if (mapKey !== _lastTownMapKey) {
+        _lastTownMapKey = mapKey;
+        minimap.renderTownHub(lc, sceneCtrl.grid);
+      }
+      const curElev = sceneCtrl.grid.getElevation(lc.x, lc.y);
+      if (curElev !== _lastTownElev) {
+        _lastTownElev = curElev;
+        hud.renderUnitCard(freeRoam.leader);
+      }
+    }
   } else if (gameMode === 'AMBUSH_SETUP') {
     hud.updateAmbushSetupAvailability(false);
   }
@@ -1397,6 +1509,7 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
   }
 
   sceneCtrl.update(delta, elapsed);
+  if (gameMode === 'TOWN_HUB') updateTownHubPrompt();
   hud.updateUnitPlates(
     combatManager.units,
     sceneCtrl.grid,

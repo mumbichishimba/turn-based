@@ -67,7 +67,7 @@ export class SceneController {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     // Isometric Perspective Camera (45° Y / -35.264° X default)
-    this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 220);
+    this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 420);
     this.currentRadius = 42;
     this.desiredRadius = 42;
     this.cameraYaw = Math.PI / 4;
@@ -129,13 +129,14 @@ export class SceneController {
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(1024, 1024);
     dirLight.shadow.camera.near = 1;
-    dirLight.shadow.camera.far = 85;
-    const dShadow = 30;
+    dirLight.shadow.camera.far = 130;
+    const dShadow = 38;
     dirLight.shadow.camera.left = -dShadow;
     dirLight.shadow.camera.right = dShadow;
     dirLight.shadow.camera.top = dShadow;
     dirLight.shadow.camera.bottom = -dShadow;
     dirLight.shadow.bias = -0.0005;
+    this.dirLight = dirLight;
     this.scene.add(dirLight);
     this.scene.add(dirLight.target);
     dirLight.target.position.set(24, 0, 24);
@@ -217,7 +218,7 @@ export class SceneController {
     this.canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
       const factor = e.deltaY > 0 ? 1.1 : 0.9;
-      this.desiredRadius = THREE.MathUtils.clamp(this.desiredRadius * factor, 20, 82);
+      this.desiredRadius = THREE.MathUtils.clamp(this.desiredRadius * factor, 18, 118);
     }, { passive: false });
 
     window.addEventListener('resize', () => {
@@ -658,6 +659,12 @@ export class SceneController {
     this.cameraPitch = THREE.MathUtils.lerp(this.cameraPitch, Math.min(1.18, this.desiredPitch + pitchLift), smooth);
     this.cameraTarget.lerp(this.desiredTarget, Math.min(1, delta * 8));
 
+    if (this.dirLight) {
+      this.dirLight.target.position.copy(this.cameraTarget);
+      this.dirLight.position.set(this.cameraTarget.x + 26, this.cameraTarget.y + 54, this.cameraTarget.z + 18);
+      this.dirLight.target.updateMatrixWorld();
+    }
+
     if (this._shakeTime > 0) {
       this._shakeTime = Math.max(0, this._shakeTime - delta);
       const decay = this._shakeTime / this._shakeDuration;
@@ -673,6 +680,12 @@ export class SceneController {
     this.renderer.render(this.scene, this.camera);
   }
 
+  snapCameraTarget(targetVec) {
+    this.desiredTarget.copy(targetVec);
+    this.cameraTarget.copy(targetVec);
+    this._syncCameraTransform();
+  }
+
   _syncCameraTransform() {
     const horiz = this.currentRadius * Math.cos(this.cameraPitch);
     const tx = this.cameraTarget.x + this._shakeOffset.x;
@@ -684,6 +697,7 @@ export class SceneController {
       tz + horiz * Math.cos(this.cameraYaw)
     );
     this.camera.lookAt(tx, ty, tz);
+    this.camera.updateMatrixWorld();
   }
 
   _addTileOverlay(group, x, y, fillMat, edgeMat = null, yOffset = 0.03, surfaceId = null) {

@@ -158,7 +158,6 @@ body {
 
 .is-town-hub #hud-at-bar,
 .is-town-hub #hud-combat-log-wrap,
-.is-town-hub #minimap-canvas,
 .is-town-hub #select-room-type,
 .is-town-hub #seed-badge,
 .is-town-hub #btn-speed,
@@ -1733,6 +1732,39 @@ body {
   justify-content: center;
   gap: 2px;
   min-width: 0;
+}
+
+.town-hub-summary {
+  gap: 5px;
+}
+
+.town-fast-travel {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.town-travel-btn {
+  appearance: none;
+  padding: 3px 8px;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(15, 25, 42, 0.85);
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 100ms ease;
+}
+
+.town-travel-btn:hover {
+  border-color: #38bdf8;
+  background: rgba(14, 116, 144, 0.55);
+  color: #ffffff;
+  transform: translateY(-1px);
 }
 
 .roam-actions,

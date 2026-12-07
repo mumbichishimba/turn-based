@@ -19,12 +19,90 @@ export class Minimap {
     this.canvas = canvasEl;
     this.ctx = canvasEl ? canvasEl.getContext('2d') : null;
     this.floor = null;
+    this.townHub = null;
     this.scale = 1;
     this.roomStates = new Map();
     this.revealAll = false;
   }
 
+  setTownHub(hubLayout) {
+    this.townHub = hubLayout || null;
+    this.floor = null;
+    this.roomStates.clear();
+    if (!this.canvas) return;
+    if (!hubLayout) {
+      this.canvas.hidden = true;
+      return;
+    }
+    this.canvas.hidden = false;
+    this.scale = this.canvas.width / hubLayout.width;
+  }
+
+  renderTownHub(playerGridPos, grid) {
+    if (!this.ctx || !this.townHub || this.canvas.hidden || !grid?.cells) return;
+    const { ctx, canvas, scale, townHub } = this;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const cellPx = Math.max(1.6, scale + 0.35);
+    const bounds = townHub.bounds || { minX: 0, maxX: grid.width - 1, minY: 0, maxY: grid.height - 1 };
+
+    for (let x = bounds.minX; x <= bounds.maxX; x++) {
+      const colArr = grid.cells[x];
+      if (!colArr) continue;
+      for (let y = bounds.minY; y <= bounds.maxY; y++) {
+        const cell = colArr[y];
+        if (!cell) continue;
+        if (cell.isVoid) {
+          ctx.fillStyle = '#0369a1';
+        } else if (cell.cover === 3) {
+          ctx.fillStyle = '#475569';
+        } else if (cell.cover > 0) {
+          ctx.fillStyle = '#78716c';
+        } else if (cell.isStair) {
+          ctx.fillStyle = '#fde68a';
+        } else if (cell.elevation > 0) {
+          ctx.fillStyle = '#d6cbb5';
+        } else {
+          ctx.fillStyle = '#94a3b8';
+        }
+        ctx.fillRect(x * scale, y * scale, cellPx, cellPx);
+      }
+    }
+
+    ctx.font = 'bold 7px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const station of townHub.stations || []) {
+      const sx = (station.cell.x + 0.5) * scale;
+      const sy = (station.cell.y + 0.5) * scale;
+      ctx.fillStyle = `#${station.color.toString(16).padStart(6, '0')}`;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#090d14';
+      ctx.fillText(station.code || station.title[0], sx, sy + 0.4);
+    }
+
+    if (playerGridPos) {
+      const px = (playerGridPos.x + 0.5) * scale;
+      const py = (playerGridPos.y + 0.5) * scale;
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(px, py, 4.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(px, py, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
   setFloor(floor) {
+    this.townHub = null;
     this.floor = floor;
     this.roomStates.clear();
     if (!this.canvas) return;
