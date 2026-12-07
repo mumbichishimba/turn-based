@@ -40,7 +40,7 @@ export function buildPortalFrames(grid, edges) {
       const anchors = p.frameAnchors || [];
       for (const a of anchors) {
         const key = `${a.x},${a.y}`;
-        if (seen.has(key) || !grid.inBounds(a.x, a.y)) continue;
+        if (seen.has(key) || !grid.inBounds(a.x, a.y) || grid.cells[a.x][a.y].isVoid) continue;
         seen.add(key);
         const elevY = grid.getElevation(a.x, a.y) * ELEVATION_HEIGHT;
         pillars.push({

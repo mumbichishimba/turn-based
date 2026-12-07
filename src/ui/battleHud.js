@@ -33,6 +33,8 @@ import { downloadActionLog } from '../utils/actionLog.js';
 import { DUNGEON_FLOOR_TYPES } from '../data/floorTypes.js';
 import { getHudIcon, getSkillIcon, getUnitPortraitSvg, getLogIcon } from './hudIcons.js';
 
+const MAP_PREFS_STORAGE_KEY = 'aether_fracture_map_prefs_v1';
+
 function esc(val) {
   return String(val ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;',
@@ -130,6 +132,7 @@ export class BattleHUD {
     this._lastAtSignature = '';
     this._logCollapsed = false;
 
+    this._loadMapPrefs();
     this._bindEvents();
   }
 
@@ -195,6 +198,52 @@ export class BattleHUD {
     if (this.latestPayload) {
       this.renderActionBar(this.latestPayload.activeUnit, this.latestPayload.state);
     }
+  }
+
+  _loadMapPrefs() {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(MAP_PREFS_STORAGE_KEY) : null;
+      if (!raw) return;
+      const prefs = JSON.parse(raw);
+      const applySelect = (id, val) => {
+        const el = document.getElementById(id);
+        if (!el || !val) return;
+        if ([...el.options].some((o) => o.value === val)) {
+          el.value = val;
+        }
+      };
+      applySelect('opt-exterior-mode', prefs.exteriorMode);
+      applySelect('opt-dungeon-size', prefs.dungeonSize);
+      applySelect('opt-room-size', prefs.roomSize);
+      applySelect('opt-verticality', prefs.verticality);
+      applySelect('opt-cover-density', prefs.coverDensity);
+    } catch {
+      // Ignore storage failures in non-browser or restricted environments
+    }
+  }
+
+  _saveMapPrefs() {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      const prefs = {
+        exteriorMode: document.getElementById('opt-exterior-mode')?.value || 'walled',
+        dungeonSize: document.getElementById('opt-dungeon-size')?.value || '3x3',
+        roomSize: document.getElementById('opt-room-size')?.value || 'mixed',
+        verticality: document.getElementById('opt-verticality')?.value || 'standard',
+        coverDensity: document.getElementById('opt-cover-density')?.value || 'normal'
+      };
+      localStorage.setItem(MAP_PREFS_STORAGE_KEY, JSON.stringify(prefs));
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
+  setExteriorMode(mode) {
+    const el = document.getElementById('opt-exterior-mode');
+    if (el) {
+      el.value = mode === 'cliffside' ? 'cliffside' : 'walled';
+    }
+    this._saveMapPrefs();
   }
 
   getMissionOptions() {
@@ -1354,7 +1403,12 @@ export class BattleHUD {
       });
     });
 
+    ['opt-exterior-mode', 'opt-dungeon-size', 'opt-room-size', 'opt-verticality', 'opt-cover-density'].forEach((id) => {
+      document.getElementById(id)?.addEventListener('change', () => this._saveMapPrefs());
+    });
+
     this.btnDeployMission?.addEventListener('click', () => {
+      this._saveMapPrefs();
       this.animateModalClose(this.missionModalEl);
       this.selectRoomType.value = this.selectedRoom;
       this.onMissionDeploy?.(this.selectedRoom, this.getMissionOptions());

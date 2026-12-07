@@ -4,8 +4,10 @@ import { GridManager } from '../battle/gridManager.js';
 import { ROOM_ARCHETYPES, generateSingleRoomPreview } from '../battle/dungeonGenerator.js';
 
 export class RoomViewer {
-  constructor(onSpawnRoom) {
+  constructor(onSpawnRoom, opts = {}) {
     this.onSpawnRoom = onSpawnRoom;
+    this.getCliffside = opts.getCliffside || null;
+    this.onToggleCliffside = opts.onToggleCliffside || null;
     this.modalEl = document.getElementById('hud-room-viewer-modal');
     this.modalTitleEl = document.getElementById('room-viewer-title');
     this.listEl = document.getElementById('room-viewer-list');
@@ -14,6 +16,7 @@ export class RoomViewer {
     this.metaEl = document.getElementById('room-preview-meta');
     this.descEl = document.getElementById('room-preview-desc');
     this.btnSpawn = document.getElementById('btn-spawn-preview-room');
+    this.btnExterior = document.getElementById('btn-room-viewer-exterior');
 
     if (this.modalTitleEl) {
       this.modalTitleEl.textContent = `3D Room Type Viewer (${ROOM_ARCHETYPES.length} Archetypes)`;
@@ -21,6 +24,7 @@ export class RoomViewer {
 
     this.selectedId = ROOM_ARCHETYPES[0].id;
     this.activeFilter = 'All';
+    this.cliffside = Boolean(this.getCliffside?.());
 
     this.renderer = null;
     this.scene = null;
@@ -31,10 +35,23 @@ export class RoomViewer {
     this._rafId = null;
 
     this._bindEvents();
+    this._syncExteriorBtn();
+  }
+
+  _syncExteriorBtn() {
+    if (!this.btnExterior) return;
+    this.btnExterior.textContent = this.cliffside ? 'Exterior: Cliffside' : 'Exterior: Walled';
+    this.btnExterior.classList.toggle('is-active', this.cliffside);
   }
 
   _bindEvents() {
     document.getElementById('btn-close-room-viewer')?.addEventListener('click', () => this.close());
+    this.btnExterior?.addEventListener('click', () => {
+      this.cliffside = !this.cliffside;
+      this._syncExteriorBtn();
+      this.onToggleCliffside?.(this.cliffside);
+      this._renderPreview();
+    });
     this.modalEl?.querySelectorAll('.room-filter-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.activeFilter = btn.dataset.filter;
@@ -115,6 +132,10 @@ export class RoomViewer {
 
   open() {
     if (!this.modalEl) return;
+    if (this.getCliffside) {
+      this.cliffside = Boolean(this.getCliffside());
+      this._syncExteriorBtn();
+    }
     this.modalEl.hidden = false;
     this._init3D();
     this._renderList();
@@ -167,13 +188,13 @@ export class RoomViewer {
   _renderPreview() {
     const meta = ROOM_ARCHETYPES.find((r) => r.id === this.selectedId) || ROOM_ARCHETYPES[0];
     if (this.titleEl) this.titleEl.textContent = meta.name;
-    if (this.metaEl) this.metaEl.textContent = `${meta.role} · Biome: ${meta.biome}`;
+    if (this.metaEl) this.metaEl.textContent = `${meta.role} · Biome: ${meta.biome}${this.cliffside ? ' · Cliffside' : ''}`;
     if (this.descEl) this.descEl.textContent = meta.desc;
 
     if (!this.grid || !this.renderer) return;
     this._clearProps();
 
-    const floor = generateSingleRoomPreview(meta.id, () => 0.45);
+    const floor = generateSingleRoomPreview(meta.id, () => 0.45, { cliffside: this.cliffside });
     this.grid.initialize(floor.width, floor.height);
 
     for (let y = 0; y < floor.height; y++) {
@@ -198,7 +219,7 @@ export class RoomViewer {
 
     const theme = meta.biome === 'cliffside' ? 'cliffside' : meta.biome === 'orrery' ? 'orrery' : meta.biome === 'sanctum' ? 'sanctum' : 'default';
     const roomBiomes = new Map(floor.rooms.map((r) => [r.id, r.biome]));
-    this.grid.buildThemedFloor(theme, roomBiomes);
+    this.grid.buildThemedFloor(theme, roomBiomes, { cliffside: this.cliffside });
     this.grid.setFogEnabled(false);
 
     const conduitGeo = new THREE.CylinderGeometry(0.22, 0.32, 1.35, 8);

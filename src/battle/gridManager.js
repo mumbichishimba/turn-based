@@ -1014,11 +1014,12 @@ export class GridManager {
       this.abyssMistPlane = null;
     }
 
-    // Instanced floor tiles only on non-void cells
+    // Instanced floor tiles only on non-void cells (skip elevated/open cliffside bridges to avoid bridge overlap)
     const nonVoid = [];
     for (let x = 0; x < this.width; x++) {
       for (let y = 0; y < this.height; y++) {
-        if (!this.cells[x][y].isVoid) nonVoid.push({ x, y });
+        const c = this.cells[x][y];
+        if (!c.isVoid && !(this.cliffsideMode && c.isBridge)) nonVoid.push({ x, y });
       }
     }
 
@@ -1123,8 +1124,8 @@ export class GridManager {
     this.walkableMeshes.push(bridgeInst);
     this.geometryGroup.add(bridgeInst);
 
-    const cliffRockGeo = new THREE.DodecahedronGeometry(this.tileSize * 0.56, 0);
-    const cliffRockMat = new THREE.MeshStandardMaterial({ color: 0x3f3a36, roughness: 0.9, metalness: 0.08 });
+    const cliffRockGeo = new THREE.DodecahedronGeometry(this.tileSize * 0.46, 0);
+    const cliffRockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.08 });
     const cliffRockInst = new THREE.InstancedMesh(cliffRockGeo, cliffRockMat, maxCells * 2);
     cliffRockInst.castShadow = true;
     cliffRockInst.receiveShadow = true;
@@ -1133,7 +1134,7 @@ export class GridManager {
     this.cliffRockInstanced = cliffRockInst;
     this.geometryGroup.add(cliffRockInst);
 
-    const pierGeo = new THREE.BoxGeometry(this.tileSize * 0.24, 1, this.tileSize * 0.24);
+    const pierGeo = new THREE.BoxGeometry(this.tileSize * 0.38, 1, this.tileSize * 0.38);
     const pierMat = new THREE.MeshStandardMaterial({ color: 0x525c6b, roughness: 0.78, metalness: 0.16 });
     const pierInst = new THREE.InstancedMesh(pierGeo, pierMat, maxCells);
     pierInst.castShadow = true;
@@ -1207,21 +1208,29 @@ export class GridManager {
           this.bridgeInstanced.setColorAt(bCount, tierColor);
           this.bridgeInstanced.setMatrixAt(bCount++, _dummy.matrix);
 
-          if (this.cliffsideMode && this.bridgePierInstanced && (x + y) % 2 === 0 && pierCount < this.bridgePierInstanced.instanceMatrix.count) {
-            const pierH = Math.max(1.5, bridgeTopY - cliffBottomY);
-            _dummy.position.set(
-              (x + 0.5) * this.tileSize,
-              cliffBottomY + pierH * 0.5,
-              (y + 0.5) * this.tileSize
-            );
-            _dummy.rotation.set(0, 0, 0);
-            _dummy.scale.set(1, pierH, 1);
-            _dummy.updateMatrix();
-            this.bridgePierInstanced.setMatrixAt(pierCount++, _dummy.matrix);
+          if (this.cliffsideMode && this.bridgePierInstanced && pierCount < this.bridgePierInstanced.instanceMatrix.count) {
+            const isOuterBridgeEdge = CARDINAL_DIRS.some((d) => {
+              const nx = x + d.x;
+              const ny = y + d.y;
+              return this.inBounds(nx, ny) && this.cells[nx][ny].isVoid;
+            });
+            if (isOuterBridgeEdge && (x + y) % 3 === 0) {
+              const pierH = Math.max(1.5, bridgeTopY - cliffBottomY);
+              _dummy.position.set(
+                (x + 0.5) * this.tileSize,
+                cliffBottomY + pierH * 0.5,
+                (y + 0.5) * this.tileSize
+              );
+              _dummy.rotation.set(0, 0, 0);
+              _dummy.scale.set(1, pierH, 1);
+              _dummy.updateMatrix();
+              this.bridgePierInstanced.setMatrixAt(pierCount++, _dummy.matrix);
+            }
           }
         } else if (this.cliffsideMode && !cell.isVoid) {
-          const topY = cell.elevation * ELEVATION_HEIGHT;
-          const totalHeight = Math.max(ELEVATION_HEIGHT, topY - cliffBottomY);
+          const floorTopY = cell.elevation * ELEVATION_HEIGHT;
+          const plinthTopY = cell.elevation <= 0 ? floorTopY - 0.24 : floorTopY;
+          const totalHeight = Math.max(0.5, plinthTopY - cliffBottomY);
           const scaleY = totalHeight / ELEVATION_HEIGHT;
           _dummy.position.set(
             (x + 0.5) * this.tileSize,
@@ -1235,7 +1244,7 @@ export class GridManager {
           this.platformInstanced.setColorAt(count, tierColor);
           this.platformInstanced.setMatrixAt(count++, _dummy.matrix);
 
-          // Spawn craggy cliff-rock skirts along outer edges bordering abyssal void
+          // Spawn craggy cliff-rock skirts tucked cleanly below the floor rim along outer void edges
           if (this.cliffRockInstanced && rockCount < this.cliffRockInstanced.instanceMatrix.count) {
             let edgeDir = null;
             for (const d of CARDINAL_DIRS) {
@@ -1248,15 +1257,20 @@ export class GridManager {
             }
             if (edgeDir) {
               const hash = ((x * 73856093) ^ (y * 19349663)) >>> 0;
-              const dropOffset = 1.2 + (hash % 3) * 1.1;
+              const rockRadius = this.tileSize * 0.46;
+              const rockScaleY = 1.6 + (hash % 3) * 0.4;
+              const rockCenterY = floorTopY - 0.36 - rockRadius * rockScaleY;
+              const rockPalette = [0x3c3734, 0x4a433e, 0x2f2d2c];
               _dummy.position.set(
-                (x + 0.5 + edgeDir.x * 0.34) * this.tileSize,
-                topY - dropOffset,
-                (y + 0.5 + edgeDir.y * 0.34) * this.tileSize
+                (x + 0.5 + edgeDir.x * 0.42) * this.tileSize,
+                rockCenterY,
+                (y + 0.5 + edgeDir.y * 0.42) * this.tileSize
               );
-              _dummy.rotation.set((hash % 5) * 0.12, (hash % 7) * 0.45, 0);
-              _dummy.scale.set(0.85 + (hash % 3) * 0.15, 2.2 + (hash % 4) * 0.65, 0.85 + ((hash >> 2) % 3) * 0.15);
+              _dummy.rotation.set(0, (hash % 7) * 0.55, 0);
+              _dummy.scale.set(0.95 + (hash % 3) * 0.12, rockScaleY, 0.95 + ((hash >> 2) % 3) * 0.12);
               _dummy.updateMatrix();
+              tierColor.setHex(rockPalette[hash % rockPalette.length]);
+              this.cliffRockInstanced.setColorAt(rockCount, tierColor);
               this.cliffRockInstanced.setMatrixAt(rockCount++, _dummy.matrix);
             }
           }
@@ -1309,6 +1323,9 @@ export class GridManager {
     if (this.cliffRockInstanced) {
       this.cliffRockInstanced.count = rockCount;
       this.cliffRockInstanced.instanceMatrix.needsUpdate = true;
+      if (rockCount > 0 && this.cliffRockInstanced.instanceColor) {
+        this.cliffRockInstanced.instanceColor.needsUpdate = true;
+      }
       this.cliffRockInstanced.computeBoundingSphere();
     }
     if (this.bridgePierInstanced) {

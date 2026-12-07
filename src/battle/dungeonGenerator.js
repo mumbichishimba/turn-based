@@ -232,6 +232,7 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
   }
 
   for (const slot of slots) {
+    if (slot.role === 'START' || slot.role === 'EXIT') continue;
     const waypoints = buildSafePatrolWaypoints(tiles, slot, rng);
     pods.push({
       roomId: slot.id,
@@ -289,7 +290,7 @@ function applyCliffsideTransform(tiles, slots, rng = Math.random) {
   }
 
   // 2. Stamp partial fortified cliff perimeters (corner pillars, braziers & half-cover parapets)
-  //    while leaving open cliff drop-off gaps and keeping all doors/stairs/patrols clear.
+  //    while leaving open cliff drop-off gaps and keeping all doors/stairs/spawns clear.
   for (const slot of slots) {
     const { x, y, w: rw, h: rh } = slot.rect;
     for (let ty = y; ty < y + rh; ty++) {
@@ -299,8 +300,17 @@ function applyCliffsideTransform(tiles, slots, rng = Math.random) {
         const cell = tiles[ty]?.[tx];
         if (!cell || cell.isVoid || cell.isStair || cell.isBridge || cell.cover !== CoverType.NONE) continue;
         if (isNearDoor(slot, tx, ty)) continue;
+        if (slot.role === 'START' && Math.abs(tx - slot.center.x) <= 1 && Math.abs(ty - slot.center.y) <= 1) continue;
         if (slot.terminal && Math.abs(slot.terminal.x - tx) <= 1 && Math.abs(slot.terminal.y - ty) <= 1) continue;
         if (slot.mechanism && Math.abs(slot.mechanism.x - tx) <= 1 && Math.abs(slot.mechanism.y - ty) <= 1) continue;
+
+        const isStairLanding = DIRS.some((d) => {
+          const nx = tx + d.dx;
+          const ny = ty + d.dy;
+          const nc = tiles[ny]?.[nx];
+          return Boolean(nc?.isStair && nc.stairDir && nx + nc.stairDir.x === tx && ny + nc.stairDir.y === ty);
+        });
+        if (isStairLanding) continue;
 
         // Ensure an adjacent interior tile at the same elevation is walkable so we never trap a neighbor
         const hasWalkableNeighbor = DIRS.some((d) => {
@@ -1269,7 +1279,7 @@ export const ROOM_ARCHETYPES = Object.freeze([
 
 const ROOM_ARCHETYPE_BY_ID = new Map(ROOM_ARCHETYPES.map((r) => [r.id, r]));
 
-export function generateSingleRoomPreview(archetypeId, rng = Math.random) {
+export function generateSingleRoomPreview(archetypeId, rng = Math.random, opts = {}) {
   const SIZE = 16;
   const tiles = Array.from({ length: SIZE }, () =>
     Array.from({ length: SIZE }, () => ({
@@ -1323,6 +1333,9 @@ export function generateSingleRoomPreview(archetypeId, rng = Math.random) {
   else stampCombatArchetype(tiles, slot, meta.id, rng);
 
   ensureRoomInternalTraversal(tiles, slot);
+  if (opts.cliffside) {
+    applyCliffsideTransform(tiles, [slot], rng);
+  }
 
   let playerSpawn = { x: slot.center.x, y: oy + h - 2 };
   if (tiles[playerSpawn.y][playerSpawn.x].isVoid || tiles[playerSpawn.y][playerSpawn.x].cover !== CoverType.NONE) {
@@ -1334,10 +1347,26 @@ export function generateSingleRoomPreview(archetypeId, rng = Math.random) {
   }
 
   const waypoints = buildSafePatrolWaypoints(tiles, slot, rng);
+  if (waypoints.length > 1) {
+    let bestIdx = 0;
+    let bestDist = -1;
+    waypoints.forEach((wp, idx) => {
+      const dist = Math.hypot(wp.x - playerSpawn.x, wp.y - playerSpawn.y);
+      if (dist > bestDist) {
+        bestDist = dist;
+        bestIdx = idx;
+      }
+    });
+    if (bestIdx > 0) {
+      const head = waypoints.splice(bestIdx);
+      waypoints.unshift(...head);
+    }
+  }
 
   return {
     width: SIZE,
     height: SIZE,
+    cliffside: Boolean(opts.cliffside),
     tiles,
     rooms: [slot],
     edges: [],

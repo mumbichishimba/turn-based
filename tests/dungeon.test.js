@@ -11,6 +11,8 @@ import { GridManager, CoverType } from '../src/battle/gridManager.js';
 import { CombatManager } from '../src/battle/combatManager.js';
 import { createSeededRng } from '../src/utils/rng.js';
 import { DUNGEON_FLOOR_TYPES } from '../src/data/floorTypes.js';
+import { buildTownHub } from '../src/scene/townHubBuilder.js';
+import { Faction } from '../src/data/units.js';
 
 function buildGridFromFloor(floor) {
   const grid = new GridManager(new THREE.Scene(), 2);
@@ -297,33 +299,54 @@ describe('Dungeon Generator, Multi-Portal Edges & Room Archetypes', () => {
 
   it('supports Cliffside (Open-Air) exterior mode while preserving BSP layout, connectivity, and 3D cliff plinths', () => {
     for (const seed of ['cliff-01', 'cliff-02', 'cliff-03']) {
-      const floor = generateDungeonFloor(createSeededRng(seed), 7, 'mixed', {
-        dungeonSize: '3x3',
-        roomSize: 'mixed',
-        cliffside: true
-      });
-      assert.equal(floor.cliffside, true);
+      for (const cliffside of [false, true]) {
+        const floor = generateDungeonFloor(createSeededRng(seed), 7, 'mixed', {
+          dungeonSize: '3x3',
+          roomSize: 'mixed',
+          cliffside
+        });
+        assert.equal(floor.cliffside, cliffside);
 
-      const flat = floor.tiles.flat();
-      assert.ok(flat.every((t) => t.roomId !== -1 || (t.isVoid && t.cover === CoverType.NONE)), 'Outer roomId=-1 tiles become abyssal void');
-      assert.ok(flat.some((t) => t.roomId === -2 && t.isBridge), 'Inter-room corridors convert to stone bridges');
+        assert.equal(floor.pods.some((p) => p.role === 'START' || p.role === 'EXIT'), false, `${seed}: no enemy pods in START/EXIT rooms`);
 
-      const entry = floor.rooms.find((r) => r.role === 'START');
-      assert.equal(validateFloorConnectivity(floor.tiles, entry, floor.rooms), true, `Cliffside connectivity (${seed})`);
+        if (cliffside) {
+          const flat = floor.tiles.flat();
+          assert.ok(flat.every((t) => t.roomId !== -1 || (t.isVoid && t.cover === CoverType.NONE)), 'Outer roomId=-1 tiles become abyssal void');
+          assert.ok(flat.some((t) => t.roomId === -2 && t.isBridge), 'Inter-room corridors convert to stone bridges');
+        }
 
-      const grid = buildGridFromFloor(floor);
-      const seen = bfsReachable(grid, floor.playerSpawn);
-      assert.ok(seen.has(`${floor.exitCell.x},${floor.exitCell.y}`), `Cliffside BFS reaches exit (${seed})`);
+        const entry = floor.rooms.find((r) => r.role === 'START');
+        assert.equal(validateFloorConnectivity(floor.tiles, entry, floor.rooms), true, `Connectivity (${seed}, cliff=${cliffside})`);
+
+        const grid = buildGridFromFloor(floor);
+        const seen = bfsReachable(grid, floor.playerSpawn);
+        assert.ok(seen.has(`${floor.exitCell.x},${floor.exitCell.y}`), `BFS reaches exit (${seed}, cliff=${cliffside})`);
+      }
     }
+
+    const preview = generateSingleRoomPreview('abyssal_sky_spire', () => 0.45, { cliffside: true });
+    assert.equal(preview.cliffside, true);
+    assert.ok(preview.tiles.flat().some((t) => t.roomId === -1 && t.isVoid), 'Single room preview supports cliffside outer void');
 
     const scene = new THREE.Scene();
     const grid = new GridManager(scene, 2);
+    // Simulate launching Town Hub first (which disables fogEnabled), then deploying into a Cliffside dungeon
+    buildTownHub(grid);
+    assert.equal(grid.fogEnabled, false);
+
     const cm = new CombatManager(grid, null, scene, () => {}, { reset: () => {}, spawnImpact: () => {}, spawnBolt: () => {} });
     const res = cm.setupRoamArena('dungeon_floor', { dungeonSize: '3x3', cliffside: true, seed: 'cliff-3d-01' }, 1);
+    assert.equal(grid.fogEnabled, true, 'Deploying dungeon restores Fog of War after Town Hub');
     assert.equal(grid.cliffsideMode, true);
     assert.ok(grid.cliffRockInstanced && grid.cliffRockInstanced.count > 0, 'Cliffside mode populates cliffRockInstanced skirts');
     assert.ok(grid.abyssMistPlane, 'Cliffside mode adds abyssal mist plane');
     assert.equal(res.playerUnits.length, 4);
+
+    const startRoom = res.floor.rooms.find((r) => r.role === 'START');
+    const enemiesInStart = cm.units.filter(
+      (u) => u.data.faction === Faction.MAGITECH_AI && grid.cells[u.gridPos.x]?.[u.gridPos.y]?.roomId === startRoom.id
+    );
+    assert.equal(enemiesInStart.length, 0, 'No enemy unit may spawn inside the START sanctuary room');
   });
 });
 

@@ -279,7 +279,7 @@ export class CombatManager {
       const targetRooms =
         this.missionOptions.dungeonSize === '5x5' ? 14 : this.missionOptions.dungeonSize === '4x4' ? 10 : 7;
       const floor = isPreview
-        ? generateSingleRoomPreview(roomType.slice(8), this.rng)
+        ? generateSingleRoomPreview(roomType.slice(8), this.rng, { cliffside: Boolean(this.missionOptions.cliffside) })
         : generateDungeonFloor(this.rng, targetRooms, floorTheme, this.missionOptions);
       if (typeof window !== 'undefined' && this.missionOptions?.seed) {
         try {
@@ -312,7 +312,8 @@ export class CombatManager {
           }
         }
       }
-      if (floor.bounds) this.grid.setActiveBounds(floor.bounds);
+      const bounds = floor.activeBounds || floor.bounds;
+      if (bounds) this.grid.setActiveBounds(bounds);
       const previewBiome = isPreview ? floor.rooms[0]?.biome : null;
       const floorTypeBiome = getDungeonFloorType(floorTheme)?.biome;
       const gridTheme =
@@ -564,6 +565,8 @@ export class CombatManager {
         this.pods.push({ id: podIdx, enemies: podUnits, activated: false });
       });
     }
+
+    this.grid.setFogEnabled(!this.fowDisabled);
 
     // Strict roguelike persistence: restore squad HP/armor/satchel/dead state across floors (no free heal on Exit)
     if (this.wave > 1 && this.persistedSquadState) {

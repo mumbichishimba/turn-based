@@ -53,6 +53,11 @@ const hud = new BattleHUD({
   onReturnToHub: () => enterTownHub(),
   onProgressionChanged: () => {
     if (!combatManager.damageLabMode) {
+      if (gameMode === 'TOWN_HUB') {
+        syncTownHubParty(true);
+        hud.renderTownHub(freeRoam.leader, combatManager.units);
+        return;
+      }
       for (const u of combatManager.units) {
         if (u.data.faction === Faction.RADIANT && !u.isDead()) {
           const profile = progression.getOperativeCombatProfile(u.data.archetype);
@@ -215,8 +220,15 @@ function enterDamageLabMode(playerKey = 'knight') {
   minimap.setFloor(null);
   const atBar = document.getElementById('hud-at-bar');
   if (atBar) atBar.hidden = true;
+  document.getElementById('app')?.classList.remove('is-town-hub');
+  if (townInteractionPrompt) townInteractionPrompt.hidden = true;
   document.getElementById('app')?.classList.add('is-damage-lab');
   document.getElementById('btn-damage-lab')?.classList.add('is-active');
+  sceneCtrl.scene.background.setHex(0x0d1118);
+  sceneCtrl.desiredRadius = 42;
+  sceneCtrl.currentRadius = 42;
+  sceneCtrl.desiredPitch = Math.atan(1 / Math.SQRT2);
+  sceneCtrl.cameraPitch = sceneCtrl.desiredPitch;
   hud.setFloorReadout('DAMAGE LAB', '1-ROOM');
 
   sceneCtrl.panKeysEnabled = true;
@@ -439,7 +451,67 @@ function updateTownHubPrompt() {
   townInteractionPrompt.hidden = false;
 }
 
+function syncTownHubParty(preserveHp = false) {
+  if (!townHubLayout) return [];
+  const desiredKeys = progression.getActiveSquadKeys();
+  const existingRadiants = combatManager.units.filter((u) => u.data.faction === Faction.RADIANT);
+  for (const unit of combatManager.units) {
+    if (unit.data.faction !== Faction.RADIANT) {
+      if (unit.gridPos) sceneCtrl.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null, unit.surfaceId || 'surface_0');
+      unit.dispose();
+    }
+  }
+
+  const rosterMatches =
+    existingRadiants.length === desiredKeys.length &&
+    existingRadiants.every((u, idx) => u.data.archetype === desiredKeys[idx]);
+
+  let players;
+  if (!rosterMatches) {
+    for (const unit of existingRadiants) {
+      if (unit.gridPos) sceneCtrl.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null, unit.surfaceId || 'surface_0');
+      unit.dispose();
+    }
+    players = combatManager.createHubParty(townHubLayout.spawnCells);
+  } else {
+    players = existingRadiants;
+    combatManager.units = players;
+    combatManager.pods = [];
+    combatManager.timeline = [];
+    combatManager.activeUnit = null;
+    combatManager.dungeonFloor = null;
+    combatManager.dungeonState = null;
+    combatManager.state = CombatState.BATTLE_START;
+    for (const unit of players) {
+      unit.clearStatuses?.();
+      const profile = progression.getOperativeCombatProfile(unit.data.archetype);
+      if (profile) unit.applyOperativeProfile(profile, { preserveHp });
+      if (unit.isDead()) unit.applyStatUpdate({ resetHp: true });
+      unit.reviveVisuals?.();
+      unit.setActiveHighlight(false);
+    }
+  }
+
+  players.forEach((unit, index) => {
+    const spawn = townHubLayout.spawnCells[index] || townHubLayout.spawnCells[0];
+    if (unit.gridPos && sceneCtrl.grid.inBounds(unit.gridPos.x, unit.gridPos.y)) {
+      if (sceneCtrl.grid.getOccupant(unit.gridPos.x, unit.gridPos.y, unit.surfaceId) === unit) {
+        sceneCtrl.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null, unit.surfaceId);
+      }
+    }
+    unit.gridPos = { x: spawn.x, y: spawn.y };
+    unit.surfaceId = 'surface_0';
+    unit.mesh.position.copy(sceneCtrl.grid.gridToWorld(spawn.x, spawn.y, 0.9));
+    unit.mesh.visible = true;
+    sceneCtrl.grid.setOccupant(spawn.x, spawn.y, unit);
+  });
+
+  freeRoam.setUnits(players);
+  return players;
+}
+
 function enterTownHub() {
+  exitDamageLabMode(false);
   cancelStagedAction();
   hud.closeModals();
   freeRoam.exitFreeRoam();
@@ -450,40 +522,15 @@ function enterTownHub() {
   sceneCtrl.vfx.reset();
   sceneCtrl.clearOverlays();
 
-  const players = combatManager.units.filter((unit) => unit.data.faction === Faction.RADIANT);
   for (const unit of combatManager.units) {
     if (unit.data.faction !== Faction.RADIANT) unit.dispose();
   }
+  combatManager.units = combatManager.units.filter((unit) => unit.data.faction === Faction.RADIANT);
 
   townHubLayout = buildTownHub(sceneCtrl.grid);
-  if (players.length === 0) {
-    players.push(...combatManager.createHubParty(townHubLayout.spawnCells));
-  } else {
-    combatManager.units = players;
-    combatManager.pods = [];
-    combatManager.timeline = [];
-    combatManager.activeUnit = null;
-    combatManager.dungeonFloor = null;
-    combatManager.dungeonState = null;
-    combatManager.state = CombatState.BATTLE_START;
-    for (const unit of players) unit.setActiveHighlight(false);
-  }
+  const players = syncTownHubParty(false);
   combatManager.tileVolatility.clear();
 
-  players.forEach((unit, index) => {
-    const spawn = townHubLayout.spawnCells[index] || townHubLayout.spawnCells[0];
-    unit.gridPos = { x: spawn.x, y: spawn.y };
-    unit.surfaceId = 'surface_0';
-    unit.mesh.position.copy(sceneCtrl.grid.gridToWorld(spawn.x, spawn.y, 0.9));
-    if (unit.isDead()) {
-      unit.mesh.visible = false;
-    } else {
-      unit.mesh.visible = true;
-      sceneCtrl.grid.setOccupant(spawn.x, spawn.y, unit);
-    }
-  });
-
-  freeRoam.setUnits(players);
   freeRoam.strikeRangeRing.visible = false;
   freeRoam.enterFreeRoam();
   sceneCtrl.panKeysEnabled = false;
@@ -546,6 +593,8 @@ function restartBattle(room, opts, wave = 1) {
   sceneCtrl.desiredPitch = Math.atan(1 / Math.SQRT2);
   sceneCtrl.cameraPitch = sceneCtrl.desiredPitch;
   const { playerUnits, pods, floor } = combatManager.setupRoamArena(room, opts, wave);
+  minimap.revealAll = Boolean(combatManager.fowDisabled);
+  if (btnFowToggle) btnFowToggle.textContent = combatManager.fowDisabled ? 'FoW: Off' : 'FoW: On';
   hud.renderRelicPills(combatManager.runRelics.map(getRelicById).filter(Boolean));
   freeRoam.setUnits(playerUnits);
   patrolMgr.initPods(pods);
@@ -1109,7 +1158,10 @@ let roomViewer = null;
 document.getElementById('btn-room-viewer')?.addEventListener('click', () => {
   hud.closeMenuDrawer();
   if (!roomViewer) {
-    roomViewer = new RoomViewer((previewRoom) => restartBattle(previewRoom, hud.getMissionOptions(), 1));
+    roomViewer = new RoomViewer((previewRoom) => restartBattle(previewRoom, hud.getMissionOptions(), 1), {
+      getCliffside: () => hud.getMissionOptions().cliffside,
+      onToggleCliffside: (val) => hud.setExteriorMode(val ? 'cliffside' : 'walled')
+    });
   }
   roomViewer.open();
 });
