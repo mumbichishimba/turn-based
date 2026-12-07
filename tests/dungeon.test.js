@@ -115,12 +115,21 @@ describe('Dungeon Generator, Multi-Portal Edges & Room Archetypes', () => {
     assert.ok([-1, 0, 1, 2, 3].every((e) => labElevs.has(e)), 'Aether Lab Bastion spans elevations -1..3');
     assert.ok(labTiles.some((t) => t.isBridge && t.elevation === 2), 'Aether Lab Bastion has elev 2 stone bridges');
     assert.ok(labTiles.some((t) => t.isConduit), 'Aether Lab Bastion has Aether conduits');
+
+    const skySpire = generateSingleRoomPreview('abyssal_sky_spire', () => 0.45);
+    const skyTiles = skySpire.tiles.flat().filter((t) => t.roomId === 0);
+    const skyElevs = new Set(skyTiles.map((t) => t.elevation));
+    assert.ok([-1, 0, 1, 2].every((e) => skyElevs.has(e)), 'Abyssal Sky-Spire spans elevations -1..2');
+    assert.ok(skyTiles.some((t) => t.isBridge && t.elevation === 2), 'Abyssal Sky-Spire has high elev 2 bridge');
+    assert.ok(skyTiles.some((t) => t.isBridge && t.elevation === 1), 'Abyssal Sky-Spire has mid elev 1 bridge');
+    assert.ok(skyTiles.some((t) => t.isVoid), 'Abyssal Sky-Spire has abyssal void chasm');
+    assert.ok(skyTiles.some((t) => t.isBrazier), 'Abyssal Sky-Spire has lit braziers');
   });
 
-  it('validates all 46 ROOM_ARCHETYPES previews for full GridManager BFS traversal and geometry', () => {
-    assert.equal(ROOM_ARCHETYPES.length, 46, 'Expected 46 total curated room archetypes');
+  it('validates all 47 ROOM_ARCHETYPES previews for full GridManager BFS traversal and geometry', () => {
+    assert.equal(ROOM_ARCHETYPES.length, 47, 'Expected 47 total curated room archetypes');
     const uniqueIds = new Set(ROOM_ARCHETYPES.map((r) => r.id));
-    assert.equal(uniqueIds.size, 46, 'All archetype IDs must be unique');
+    assert.equal(uniqueIds.size, 47, 'All archetype IDs must be unique');
 
     for (const meta of ROOM_ARCHETYPES) {
       const floor = generateSingleRoomPreview(meta.id, createSeededRng(`preview_${meta.id}`));
@@ -284,6 +293,37 @@ describe('Dungeon Generator, Multi-Portal Edges & Room Archetypes', () => {
       assert.ok(grid.fogUnseenInstanced, `${roomType}: mounts fogUnseenInstanced`);
       assert.ok(grid.fogExploredInstanced, `${roomType}: mounts fogExploredInstanced`);
     }
+  });
+
+  it('supports Cliffside (Open-Air) exterior mode while preserving BSP layout, connectivity, and 3D cliff plinths', () => {
+    for (const seed of ['cliff-01', 'cliff-02', 'cliff-03']) {
+      const floor = generateDungeonFloor(createSeededRng(seed), 7, 'mixed', {
+        dungeonSize: '3x3',
+        roomSize: 'mixed',
+        cliffside: true
+      });
+      assert.equal(floor.cliffside, true);
+
+      const flat = floor.tiles.flat();
+      assert.ok(flat.every((t) => t.roomId !== -1 || (t.isVoid && t.cover === CoverType.NONE)), 'Outer roomId=-1 tiles become abyssal void');
+      assert.ok(flat.some((t) => t.roomId === -2 && t.isBridge), 'Inter-room corridors convert to stone bridges');
+
+      const entry = floor.rooms.find((r) => r.role === 'START');
+      assert.equal(validateFloorConnectivity(floor.tiles, entry, floor.rooms), true, `Cliffside connectivity (${seed})`);
+
+      const grid = buildGridFromFloor(floor);
+      const seen = bfsReachable(grid, floor.playerSpawn);
+      assert.ok(seen.has(`${floor.exitCell.x},${floor.exitCell.y}`), `Cliffside BFS reaches exit (${seed})`);
+    }
+
+    const scene = new THREE.Scene();
+    const grid = new GridManager(scene, 2);
+    const cm = new CombatManager(grid, null, scene, () => {}, { reset: () => {}, spawnImpact: () => {}, spawnBolt: () => {} });
+    const res = cm.setupRoamArena('dungeon_floor', { dungeonSize: '3x3', cliffside: true, seed: 'cliff-3d-01' }, 1);
+    assert.equal(grid.cliffsideMode, true);
+    assert.ok(grid.cliffRockInstanced && grid.cliffRockInstanced.count > 0, 'Cliffside mode populates cliffRockInstanced skirts');
+    assert.ok(grid.abyssMistPlane, 'Cliffside mode adds abyssal mist plane');
+    assert.equal(res.playerUnits.length, 4);
   });
 });
 

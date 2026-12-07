@@ -14,7 +14,8 @@ export const DUNGEON_FLOOR_TYPES = Object.freeze([
       'stepped_aqueduct_hall',
       'split_gorge',
       'collapsing_bridge_vault',
-      'turntable_rotunda'
+      'turntable_rotunda',
+      'abyssal_sky_spire'
     ]
   },
   {
@@ -44,7 +45,8 @@ export const DUNGEON_FLOOR_TYPES = Object.freeze([
       'multi_tier_cliff',
       'sunken_courtyard',
       'chasm_causeway',
-      'pillared_hall'
+      'pillared_hall',
+      'abyssal_sky_spire'
     ]
   },
   {
@@ -63,7 +65,8 @@ export const DUNGEON_FLOOR_TYPES = Object.freeze([
       'pillared_hall',
       'baffle_ambush_hall',
       'twin_bridge_towers',
-      'aether_lab_bastion'
+      'aether_lab_bastion',
+      'abyssal_sky_spire'
     ]
   },
   {

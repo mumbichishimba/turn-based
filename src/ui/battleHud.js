@@ -204,6 +204,7 @@ export class BattleHUD {
       roomSize: document.getElementById('opt-room-size')?.value || 'mixed',
       verticality: document.getElementById('opt-verticality')?.value || 'standard',
       coverDensity: document.getElementById('opt-cover-density')?.value || 'normal',
+      cliffside: (document.getElementById('opt-exterior-mode')?.value || 'walled') === 'cliffside',
       fortifiedEnemies: Boolean(this.modFortifiedEl?.checked),
       acceleratedAT: Boolean(this.modAcceleratedEl?.checked)
     };

@@ -91,8 +91,12 @@ export class GridManager {
     this._lastFogVis = null;
     this.platformInstanced = null;
     this.bridgeInstanced = null;
+    this.cliffRockInstanced = null;
+    this.bridgePierInstanced = null;
     this.coverInstanced = { half: null, full: null, wall: null };
     this.abyssPlane = null;
+    this.abyssMistPlane = null;
+    this.cliffsideMode = false;
     this.animatedProps = [];
     this._clearGroup(this.geometryGroup);
     this._clearGroup(this.vfxGroup);
@@ -686,8 +690,15 @@ export class GridManager {
     const stepY = Math.sign(pushDir.y);
     const dest = { x: targetCell.x + stepX, y: targetCell.y + stepY };
 
-    if (!this.inBounds(dest.x, dest.y) || this.isSolid(dest.x, dest.y)) {
-      return { moved: false, newCell: targetCell, hitObstacle: true, ledgeDrop: false };
+    if (!this.inBounds(dest.x, dest.y)) {
+      return { moved: false, newCell: targetCell, hitObstacle: true, cliffEdge: false, ledgeDrop: false };
+    }
+    const destCell = this.cells[dest.x][dest.y];
+    if (destCell.isVoid && destCell.cover === CoverType.NONE) {
+      return { moved: false, newCell: targetCell, hitObstacle: false, cliffEdge: true, ledgeDrop: false };
+    }
+    if (this.isSolid(dest.x, dest.y)) {
+      return { moved: false, newCell: targetCell, hitObstacle: true, cliffEdge: false, ledgeDrop: false };
     }
 
     const srcElev = this.getElevation(targetCell.x, targetCell.y);
@@ -946,9 +957,11 @@ export class GridManager {
     this.geometryGroup.add(floor);
   }
 
-  buildThemedFloor(theme = 'default', roomBiomes = null) {
+  buildThemedFloor(theme = 'default', roomBiomes = null, opts = {}) {
+    this.cliffsideMode = Boolean(opts.cliffside);
     if (this.floorInstanced) this.geometryGroup.remove(this.floorInstanced);
     if (this.abyssPlane) this.geometryGroup.remove(this.abyssPlane);
+    if (this.abyssMistPlane) this.geometryGroup.remove(this.abyssMistPlane);
 
     const floorColors = {
       default: 0x222630,
@@ -970,15 +983,36 @@ export class GridManager {
     };
 
     // Thematic abyss / water plane beneath chasms and sunken basins
-    const abyssGeo = new THREE.PlaneGeometry(this.width * this.tileSize * 1.6, this.height * this.tileSize * 1.6);
+    const abyssGeo = new THREE.PlaneGeometry(this.width * this.tileSize * 1.8, this.height * this.tileSize * 1.8);
     const abyssMat = new THREE.MeshBasicMaterial({
-      color: abyssColors[theme] ?? abyssColors.default
+      color: this.cliffsideMode ? 0x061018 : (abyssColors[theme] ?? abyssColors.default)
     });
     const abyss = new THREE.Mesh(abyssGeo, abyssMat);
     abyss.rotation.x = -Math.PI / 2;
-    abyss.position.set(this.width * this.tileSize * 0.5, -3.2, this.height * this.tileSize * 0.5);
+    abyss.position.set(
+      this.width * this.tileSize * 0.5,
+      this.cliffsideMode ? -8.8 : -3.2,
+      this.height * this.tileSize * 0.5
+    );
     this.abyssPlane = abyss;
     this.geometryGroup.add(abyss);
+
+    if (this.cliffsideMode) {
+      const mistGeo = new THREE.PlaneGeometry(this.width * this.tileSize * 1.8, this.height * this.tileSize * 1.8);
+      const mistMat = new THREE.MeshBasicMaterial({
+        color: 0x1e3a5f,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false
+      });
+      const mist = new THREE.Mesh(mistGeo, mistMat);
+      mist.rotation.x = -Math.PI / 2;
+      mist.position.set(this.width * this.tileSize * 0.5, -5.4, this.height * this.tileSize * 0.5);
+      this.abyssMistPlane = mist;
+      this.geometryGroup.add(mist);
+    } else {
+      this.abyssMistPlane = null;
+    }
 
     // Instanced floor tiles only on non-void cells
     const nonVoid = [];
@@ -1089,6 +1123,26 @@ export class GridManager {
     this.walkableMeshes.push(bridgeInst);
     this.geometryGroup.add(bridgeInst);
 
+    const cliffRockGeo = new THREE.DodecahedronGeometry(this.tileSize * 0.56, 0);
+    const cliffRockMat = new THREE.MeshStandardMaterial({ color: 0x3f3a36, roughness: 0.9, metalness: 0.08 });
+    const cliffRockInst = new THREE.InstancedMesh(cliffRockGeo, cliffRockMat, maxCells * 2);
+    cliffRockInst.castShadow = true;
+    cliffRockInst.receiveShadow = true;
+    cliffRockInst.frustumCulled = false;
+    cliffRockInst.count = 0;
+    this.cliffRockInstanced = cliffRockInst;
+    this.geometryGroup.add(cliffRockInst);
+
+    const pierGeo = new THREE.BoxGeometry(this.tileSize * 0.24, 1, this.tileSize * 0.24);
+    const pierMat = new THREE.MeshStandardMaterial({ color: 0x525c6b, roughness: 0.78, metalness: 0.16 });
+    const pierInst = new THREE.InstancedMesh(pierGeo, pierMat, maxCells);
+    pierInst.castShadow = true;
+    pierInst.receiveShadow = true;
+    pierInst.frustumCulled = false;
+    pierInst.count = 0;
+    this.bridgePierInstanced = pierInst;
+    this.geometryGroup.add(pierInst);
+
     const halfGeo = new THREE.BoxGeometry(this.tileSize * 0.86, 0.82, this.tileSize * 0.34);
     const halfMat = new THREE.MeshStandardMaterial({ color: 0x8c8573, roughness: 0.78, metalness: 0.08 });
     const halfInst = new THREE.InstancedMesh(halfGeo, halfMat, maxCells);
@@ -1134,23 +1188,78 @@ export class GridManager {
     if (!this.platformInstanced) return;
     let count = 0;
     let bCount = 0;
+    let rockCount = 0;
+    let pierCount = 0;
     const tierColor = new THREE.Color();
     const { minX, maxX, minY, maxY } = this.activeBounds || { minX: 0, maxX: this.width - 1, minY: 0, maxY: this.height - 1 };
+    const cliffBottomY = -7.0;
+
     for (let x = minX; x <= maxX; x++) {
       for (let y = minY; y <= maxY; y++) {
         const cell = this.cells[x][y];
         if (cell.isBridge && cell.bridgeIntact && this.bridgeInstanced) {
-          _dummy.position.set(
-            (x + 0.5) * this.tileSize,
-            cell.elevation * ELEVATION_HEIGHT - 0.14,
-            (y + 0.5) * this.tileSize
-          );
+          const bridgeTopY = cell.elevation * ELEVATION_HEIGHT - 0.14;
+          _dummy.position.set((x + 0.5) * this.tileSize, bridgeTopY, (y + 0.5) * this.tileSize);
           _dummy.rotation.set(0, 0, 0);
           _dummy.scale.set(1, 1, 1);
           _dummy.updateMatrix();
           tierColor.setHex(cell.isFragileBridge ? 0x927858 : 0x64748b);
           this.bridgeInstanced.setColorAt(bCount, tierColor);
           this.bridgeInstanced.setMatrixAt(bCount++, _dummy.matrix);
+
+          if (this.cliffsideMode && this.bridgePierInstanced && (x + y) % 2 === 0 && pierCount < this.bridgePierInstanced.instanceMatrix.count) {
+            const pierH = Math.max(1.5, bridgeTopY - cliffBottomY);
+            _dummy.position.set(
+              (x + 0.5) * this.tileSize,
+              cliffBottomY + pierH * 0.5,
+              (y + 0.5) * this.tileSize
+            );
+            _dummy.rotation.set(0, 0, 0);
+            _dummy.scale.set(1, pierH, 1);
+            _dummy.updateMatrix();
+            this.bridgePierInstanced.setMatrixAt(pierCount++, _dummy.matrix);
+          }
+        } else if (this.cliffsideMode && !cell.isVoid) {
+          const topY = cell.elevation * ELEVATION_HEIGHT;
+          const totalHeight = Math.max(ELEVATION_HEIGHT, topY - cliffBottomY);
+          const scaleY = totalHeight / ELEVATION_HEIGHT;
+          _dummy.position.set(
+            (x + 0.5) * this.tileSize,
+            cliffBottomY + totalHeight * 0.5,
+            (y + 0.5) * this.tileSize
+          );
+          _dummy.rotation.set(0, 0, 0);
+          _dummy.scale.set(1, scaleY, 1);
+          _dummy.updateMatrix();
+          tierColor.setHex(cell.elevation >= 3 ? 0x94a3b8 : cell.elevation === 2 ? 0x64748b : cell.elevation === 1 ? 0x475569 : 0x3b3836);
+          this.platformInstanced.setColorAt(count, tierColor);
+          this.platformInstanced.setMatrixAt(count++, _dummy.matrix);
+
+          // Spawn craggy cliff-rock skirts along outer edges bordering abyssal void
+          if (this.cliffRockInstanced && rockCount < this.cliffRockInstanced.instanceMatrix.count) {
+            let edgeDir = null;
+            for (const d of CARDINAL_DIRS) {
+              const nx = x + d.x;
+              const ny = y + d.y;
+              if (!this.inBounds(nx, ny) || this.cells[nx][ny].isVoid) {
+                edgeDir = d;
+                break;
+              }
+            }
+            if (edgeDir) {
+              const hash = ((x * 73856093) ^ (y * 19349663)) >>> 0;
+              const dropOffset = 1.2 + (hash % 3) * 1.1;
+              _dummy.position.set(
+                (x + 0.5 + edgeDir.x * 0.34) * this.tileSize,
+                topY - dropOffset,
+                (y + 0.5 + edgeDir.y * 0.34) * this.tileSize
+              );
+              _dummy.rotation.set((hash % 5) * 0.12, (hash % 7) * 0.45, 0);
+              _dummy.scale.set(0.85 + (hash % 3) * 0.15, 2.2 + (hash % 4) * 0.65, 0.85 + ((hash >> 2) % 3) * 0.15);
+              _dummy.updateMatrix();
+              this.cliffRockInstanced.setMatrixAt(rockCount++, _dummy.matrix);
+            }
+          }
         } else if (cell.elevation > 0) {
           const tiers = cell.elevation + 1; // Full-depth plinth down to y = -1
           _dummy.position.set(
@@ -1196,6 +1305,16 @@ export class GridManager {
       this.bridgeInstanced.instanceMatrix.needsUpdate = true;
       if (this.bridgeInstanced.instanceColor) this.bridgeInstanced.instanceColor.needsUpdate = true;
       this.bridgeInstanced.computeBoundingSphere();
+    }
+    if (this.cliffRockInstanced) {
+      this.cliffRockInstanced.count = rockCount;
+      this.cliffRockInstanced.instanceMatrix.needsUpdate = true;
+      this.cliffRockInstanced.computeBoundingSphere();
+    }
+    if (this.bridgePierInstanced) {
+      this.bridgePierInstanced.count = pierCount;
+      this.bridgePierInstanced.instanceMatrix.needsUpdate = true;
+      this.bridgePierInstanced.computeBoundingSphere();
     }
   }
 
@@ -1324,9 +1443,14 @@ export class GridManager {
         const elevY = this.getElevationY(x, y);
 
         if (vis === VisibilityState.UNSEEN) {
-          // Stage 0: Pitch-black opaque shroud
-          _dummy.position.set(wx, elevY + 1.4, wz);
-          _dummy.scale.set(1, 1, 1);
+          // Stage 0: Pitch-black opaque shroud (keep void tiles low in cliffside mode)
+          if (this.cliffsideMode && cell.isVoid) {
+            _dummy.position.set(wx, -6.5, wz);
+            _dummy.scale.set(1, 0.35, 1);
+          } else {
+            _dummy.position.set(wx, elevY + 1.4, wz);
+            _dummy.scale.set(1, 1, 1);
+          }
           _dummy.updateMatrix();
           this.fogUnseenInstanced.setMatrixAt(idx, _dummy.matrix);
 

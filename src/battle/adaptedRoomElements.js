@@ -192,6 +192,14 @@ export const ADAPTED_ROOM_ARCHETYPES = Object.freeze([
     biome: 'cliffside',
     flatSafe: false,
     desc: 'Walkable sunken impact crater, raised East cliff ledge, and scattered boulder cover.'
+  },
+  {
+    id: 'abyssal_sky_spire',
+    name: 'Abyssal Sky-Spire',
+    role: 'Combat',
+    biome: 'cliffside',
+    flatSafe: false,
+    desc: 'Multi-tier floating citadel & flanking terraces linked by twin energy bridges over an abyssal chasm with sunken pools.'
   }
 ]);
 
@@ -203,7 +211,8 @@ export const ADAPTED_THEME_WEIGHTS = Object.freeze({
     'baffle_ambush_hall',
     'cell_block_ward',
     'l_bend_keep',
-    'armory_bastion'
+    'armory_bastion',
+    'abyssal_sky_spire'
   ],
   cliffside_bridge: [
     'split_gorge',
@@ -211,7 +220,8 @@ export const ADAPTED_THEME_WEIGHTS = Object.freeze({
     'cantilever_overlook',
     'foundry_slag_deck',
     'collapsing_bridge_vault',
-    'cave_rubble_arena'
+    'cave_rubble_arena',
+    'abyssal_sky_spire'
   ],
   sunken_orrery: [
     'sunken_cistern_plaza',
@@ -973,6 +983,108 @@ export function stampAdaptedArchetype(tiles, slot, arch, rng = Math.random) {
     for (const [ox, oy, cType] of rockOffsets) {
       if (rng() < 0.9) setCoverPropSafe(tiles, slot, cx + ox, cy + oy, cType);
     }
+    return true;
+  }
+
+  if (arch === 'abyssal_sky_spire') {
+    const t0 = clampElev(base);
+    const t1 = clampElev(base + 1);
+    const t2 = clampElev(base + (h >= 11 && w >= 11 ? 2 : 1));
+    const tPit = clampElev(base - 1);
+
+    // 1. Carve inner abyssal void chasm (leaving 1-tile outer catwalk rim at t0)
+    for (let ty = y + 2; ty <= y + h - 3; ty++) {
+      for (let tx = x + 2; tx <= x + w - 3; tx++) {
+        setVoidSafe(tiles, slot, tx, ty);
+      }
+    }
+
+    // 2. North High Citadel Plateau (t2) + North entry step (t1)
+    const citTop = y + 3;
+    const citBot = Math.min(cy - 1, y + 4);
+    const citL = Math.max(x + 5, cx - 1);
+    const citR = Math.min(x + w - 5, cx + 1);
+    for (let ty = citTop; ty <= citBot; ty++) {
+      for (let tx = citL; tx <= citR; tx++) {
+        setElevSafe(tiles, slot, tx, ty, t2);
+      }
+    }
+    // Step down north to y+2 (t1) & stair from y+1 (t0 -> t1 -> t2) if not near door
+    for (let tx = citL; tx <= citR; tx++) {
+      setElevSafe(tiles, slot, tx, y + 2, t1);
+    }
+    setStairSafe(tiles, slot, cx - 1, y + 2, 0, 1);
+    setStairSafe(tiles, slot, cx + 1, y + 2, 0, 1);
+    setStairSafe(tiles, slot, cx - 1, y + 1, 0, 1);
+
+    // 3. Central Mid-Tier Island (t1) linked south from North Citadel
+    const midTop = citBot + 1;
+    const midBot = Math.min(y + h - 4, midTop + 2);
+    for (let ty = midTop; ty <= midBot; ty++) {
+      for (let tx = cx - 1; tx <= cx + 1; tx++) {
+        setElevSafe(tiles, slot, tx, ty, t1);
+      }
+    }
+    setStairSafe(tiles, slot, cx, midTop, 0, -1); // Central stair up to North Citadel (t1 -> t2)
+
+    // 4. West Rune Gatehouse Wing (t2 upper + t1 terrace)
+    for (let ty = y + 2; ty <= y + 4; ty++) {
+      for (let tx = x + 1; tx <= x + 2; tx++) {
+        setElevSafe(tiles, slot, tx, ty, ty <= y + 3 || tx === x + 2 ? t2 : t1);
+      }
+    }
+    for (let ty = y + 5; ty <= Math.min(y + h - 4, cy + 1); ty++) {
+      for (let tx = x + 1; tx <= x + 2; tx++) {
+        setElevSafe(tiles, slot, tx, ty, t1);
+      }
+    }
+    setStairSafe(tiles, slot, x + 2, y + 5, 0, -1); // Terrace up to West Gatehouse
+    setStairSafe(tiles, slot, x + 1, Math.min(y + h - 4, cy + 1) + 1, 0, -1); // Lower rim up to West Terrace
+
+    // 5. East Bastion Wing (t2 upper + t1 lower terrace)
+    for (let ty = y + 3; ty <= y + 4; ty++) {
+      for (let tx = x + w - 3; tx <= x + w - 2; tx++) {
+        setElevSafe(tiles, slot, tx, ty, t2);
+      }
+    }
+    for (let ty = y + 5; ty <= Math.min(y + h - 4, cy + 1); ty++) {
+      for (let tx = x + w - 3; tx <= x + w - 2; tx++) {
+        setElevSafe(tiles, slot, tx, ty, t1);
+      }
+    }
+    setStairSafe(tiles, slot, x + w - 3, y + 5, 0, -1); // East terrace up to East Bastion
+    setStairSafe(tiles, slot, x + w - 2, Math.min(y + h - 4, cy + 1) + 1, 0, -1); // Lower rim up to East Terrace
+
+    // 6. Twin Glowing Energy Bridges spanning the Abyssal Chasm
+    // West high bridge (t2) linking West Wing <-> North Citadel
+    for (let tx = x + 3; tx < citL; tx++) {
+      setBridgeSafe(tiles, slot, tx, y + 4, t2, false);
+    }
+    // East mid-tier bridge (t1) linking Central Island <-> East Wing
+    for (let tx = cx + 2; tx <= x + w - 4; tx++) {
+      setBridgeSafe(tiles, slot, tx, midTop, t1, false);
+    }
+
+    // 7. Lower Abyssal Catwalk & Sunken Toxic/Aether Pools (tPit = -1)
+    const southDeckY = y + h - 3;
+    for (let tx = x + 2; tx <= x + w - 3; tx++) {
+      setElevSafe(tiles, slot, tx, southDeckY, tPit);
+    }
+    setStairSafe(tiles, slot, cx, midBot + 1, 0, -1); // Lower south rim -> Central Island (t0 -> t1)
+    setStairSafe(tiles, slot, x + 2, y + h - 2, 0, -1); // SW rim -> sunken pool (tPit -> t0? wait: tPit -> t0 needs stair ON tPit)
+    setStairSafe(tiles, slot, x + 2, southDeckY, 0, 1); // Sunken pool -> SW rim (tPit -> t0)
+    setStairSafe(tiles, slot, x + w - 3, southDeckY, 0, 1); // Sunken pool -> SE rim (tPit -> t0)
+
+    // 8. Ruins, Pillars, Scaffolding & Torches (Braziers)
+    setCoverPropSafe(tiles, slot, citL, citTop, CoverType.FULL);
+    setCoverPropSafe(tiles, slot, citR, citTop, CoverType.FULL);
+    setCoverPropSafe(tiles, slot, cx, citTop + 1, CoverType.HALF);
+    setCoverPropSafe(tiles, slot, x + 1, y + 2, CoverType.FULL);
+    setCoverPropSafe(tiles, slot, x + w - 2, y + 3, CoverType.FULL);
+    setCoverPropSafe(tiles, slot, cx - 1, midBot, CoverType.HALF);
+    setCoverPropSafe(tiles, slot, citL, citBot, CoverType.HALF, { isBrazier: true });
+    setCoverPropSafe(tiles, slot, x + 2, y + 2, CoverType.HALF, { isBrazier: true });
+    setCoverPropSafe(tiles, slot, cx, southDeckY, CoverType.HALF, { isConduit: true });
     return true;
   }
 

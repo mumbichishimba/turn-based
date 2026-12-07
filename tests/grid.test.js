@@ -186,4 +186,22 @@ describe('GridManager Elevation, Bridges, Knockback & World Collision', () => {
     grid.setFogEnabled(true);
     assert.equal(grid.getCellVisibility(2, 2), VisibilityState.EXPLORED);
   });
+
+  it('distinguishes open cliff-edge void tiles from solid wall slams in resolveKnockback', () => {
+    const grid = new GridManager(new THREE.Scene(), 2);
+    grid.initialize(6, 6);
+    grid.setVoid(3, 2, true);
+    grid.cells[3][2].cover = CoverType.NONE; // open cliff edge (not walled void)
+    grid.cells[1][2].cover = CoverType.WALL;
+
+    const cliffKb = grid.resolveKnockback({ x: 2, y: 2 }, { x: 1, y: 0 });
+    assert.equal(cliffKb.moved, false);
+    assert.equal(cliffKb.cliffEdge, true);
+    assert.equal(cliffKb.hitObstacle, false);
+
+    const wallKb = grid.resolveKnockback({ x: 2, y: 2 }, { x: -1, y: 0 });
+    assert.equal(wallKb.moved, false);
+    assert.equal(wallKb.cliffEdge, false);
+    assert.equal(wallKb.hitObstacle, true);
+  });
 });

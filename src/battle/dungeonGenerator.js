@@ -225,6 +225,13 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
     }
 
     ensureRoomInternalTraversal(tiles, slot);
+  }
+
+  if (config.cliffside) {
+    applyCliffsideTransform(tiles, slots, rng);
+  }
+
+  for (const slot of slots) {
     const waypoints = buildSafePatrolWaypoints(tiles, slot, rng);
     pods.push({
       roomId: slot.id,
@@ -248,6 +255,7 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
   return {
     width: gridSize,
     height: gridSize,
+    cliffside: Boolean(config.cliffside),
     activeBounds: { minX, maxX, minY, maxY },
     tiles,
     rooms: slots,
@@ -257,6 +265,67 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
     playerSpawn: entry.center,
     exitCell: exit.center
   };
+}
+
+function applyCliffsideTransform(tiles, slots, rng = Math.random) {
+  const h = tiles.length;
+  const w = tiles[0]?.length || 0;
+
+  // 1. Convert uncarved outer space (roomId === -1) to open abyssal void
+  //    and convert inter-room corridors (roomId === -2) to stone bridges.
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const cell = tiles[y][x];
+      if (cell.roomId === -1) {
+        cell.cover = CoverType.NONE;
+        cell.isVoid = true;
+        cell.elevation = 0;
+      } else if (cell.roomId === -2 && !cell.isVoid) {
+        cell.isBridge = true;
+        cell.isFragileBridge = false;
+        cell.bridgeIntact = true;
+      }
+    }
+  }
+
+  // 2. Stamp partial fortified cliff perimeters (corner pillars, braziers & half-cover parapets)
+  //    while leaving open cliff drop-off gaps and keeping all doors/stairs/patrols clear.
+  for (const slot of slots) {
+    const { x, y, w: rw, h: rh } = slot.rect;
+    for (let ty = y; ty < y + rh; ty++) {
+      for (let tx = x; tx < x + rw; tx++) {
+        const isEdge = tx === x || tx === x + rw - 1 || ty === y || ty === y + rh - 1;
+        if (!isEdge) continue;
+        const cell = tiles[ty]?.[tx];
+        if (!cell || cell.isVoid || cell.isStair || cell.isBridge || cell.cover !== CoverType.NONE) continue;
+        if (isNearDoor(slot, tx, ty)) continue;
+        if (slot.terminal && Math.abs(slot.terminal.x - tx) <= 1 && Math.abs(slot.terminal.y - ty) <= 1) continue;
+        if (slot.mechanism && Math.abs(slot.mechanism.x - tx) <= 1 && Math.abs(slot.mechanism.y - ty) <= 1) continue;
+
+        // Ensure an adjacent interior tile at the same elevation is walkable so we never trap a neighbor
+        const hasWalkableNeighbor = DIRS.some((d) => {
+          const nx = tx + d.dx;
+          const ny = ty + d.dy;
+          if (nx <= x || nx >= x + rw - 1 || ny <= y || ny >= y + rh - 1) return false;
+          const n = tiles[ny]?.[nx];
+          return n && !n.isVoid && n.cover === CoverType.NONE && n.elevation === cell.elevation;
+        });
+        if (!hasWalkableNeighbor) continue;
+
+        const isCorner = (tx === x || tx === x + rw - 1) && (ty === y || ty === y + rh - 1);
+        if (isCorner) {
+          if (rng() < 0.35) {
+            cell.cover = CoverType.HALF;
+            cell.isBrazier = true;
+          } else {
+            cell.cover = CoverType.FULL;
+          }
+        } else if ((tx + ty) % 2 === 0 && rng() < 0.5) {
+          cell.cover = CoverType.HALF;
+        }
+      }
+    }
+  }
 }
 
 function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false) {

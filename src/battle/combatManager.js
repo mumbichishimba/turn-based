@@ -324,7 +324,7 @@ export class CombatManager {
           ? 'sanctum'
           : 'default';
       const roomBiomes = new Map(floor.rooms.map((r) => [r.id, r.biome]));
-      this.grid.buildThemedFloor(gridTheme, roomBiomes);
+      this.grid.buildThemedFloor(gridTheme, roomBiomes, { cliffside: Boolean(floor.cliffside) });
       buildPortalFrames(this.grid, floor.edges);
 
       // Signature 3D room props (Orrery Astrolabe, Relic Altar Crystals, & Gatehouse Arch)
@@ -2151,6 +2151,23 @@ export class CombatManager {
   }
 
   async _applyKnockbackResult(victim, kb, bonusDmg = 2, pushDir = null) {
+    if (kb.cliffEdge) {
+      const pos = victim.mesh.position.clone();
+      const isResistant = victim.data.archetype === 'archon_vessel' || Boolean(victim.getResolvedStats?.()?.breakpoints?.str3);
+      if (isResistant) {
+        this._emitFloat(pos, 'LEDGE GRIP', 'shield');
+        this._log(`${victim.data.name} catches the cliff edge and resists falling!`, 'system');
+      } else {
+        const fallDmg = victim.takeDamage(4, true);
+        victim.takePoiseDamage(3);
+        victim.at += 15;
+        if (this.onShake) this.onShake(0.22, 140);
+        soundManager.playMelee();
+        this._emitFloat(pos, `CLIFF FALL -${fallDmg}!`, 'crit');
+        this._log(`Cliff-edge knockback! ${victim.data.name} takes ${fallDmg} fall DMG (+3 Poise, +15 AT)!`, 'player');
+      }
+      return;
+    }
     if (kb.hitObstacle) {
       const pos = victim.mesh.position.clone();
       const slamDmg = victim.takeDamage(bonusDmg, true);
