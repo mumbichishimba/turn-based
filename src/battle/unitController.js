@@ -9,6 +9,7 @@ import { resolveUnitStats, scaleHazardDamage } from './statResolver.js';
 import gsap from 'gsap';
 import { gsapDuration, gsapPromise } from '../utils/gsapAnimation.js';
 import { SHARED_GEOS, SHARED_MATS, SHARED_TEXTURES } from '../scene/assetCache.js';
+import { DIRECTIONAL_ART_TIERS, CLASS_ULTIMATES } from './directionalCombat.js';
 
 export class UnitController {
   constructor(id, blueprint, startCell, grid, scene) {
@@ -50,6 +51,16 @@ export class UnitController {
     this.canMove = true;
     this.canAct = true;
     this.reactionCharges = 1;
+    this.focus = 0;
+    this.overdrive = 0;
+    this.overdriveExhaustionTurns = 0;
+    this._overdriveExhaustionStartId = null;
+    this._overdriveActionId = null;
+    this._overdriveActionGain = 0;
+    this.ultimateUsesThisEncounter = 0;
+    this.skipNextTurn = false;
+    this.nextTurnApPenalty = 0;
+    this.facingAngleDeg = 0;
     this.quickStepUsedThisTurn = false;
     this.miracleConduitUsed = false;
     this.triggeredMiracleLastHit = false;
@@ -197,14 +208,16 @@ export class UnitController {
   }
 
   getEffectiveMoveRange() {
+    if (this.hasStatus(StatusType.IMMOBILIZED)) return 0;
     const resolved = this.getResolvedStats();
     const pinnedPenalty = this.hasStatus(StatusType.PINNED) ? 2 : 0;
     const chilledPenalty = this.hasStatus(StatusType.CHILLED) ? 2 : 0;
     const panickedPenalty = this.hasStatus(StatusType.PANICKED) ? 1 : 0;
+    const pronePenalty = this.hasStatus(StatusType.PRONE) ? 1 : 0;
     const hastedBonus = this.hasStatus(StatusType.HASTED) ? 1 : 0;
     const quickStepBonus =
       resolved.breakpoints?.dex3 && !this.quickStepUsedThisTurn && this.isAdjacentToHalfCover() ? 1 : 0;
-    return Math.max(1, resolved.moveRange - pinnedPenalty - chilledPenalty - panickedPenalty + hastedBonus + quickStepBonus);
+    return Math.max(1, resolved.moveRange - pinnedPenalty - chilledPenalty - panickedPenalty - pronePenalty + hastedBonus + quickStepBonus);
   }
 
   getEffectiveArmor() {
@@ -223,7 +236,90 @@ export class UnitController {
   }
 
   getEffectiveEvasion() {
-    return this.getResolvedStats().evasion;
+    return Math.max(0, this.getResolvedStats().evasion - (this.overdriveExhaustionTurns > 0 ? 15 : 0));
+  }
+
+  beginOverdriveAction(actionId) {
+    this._overdriveActionId = actionId;
+    this._overdriveActionGain = 0;
+  }
+
+  endOverdriveAction(actionId) {
+    if (this._overdriveActionId !== actionId) return;
+    this._overdriveActionId = null;
+    this._overdriveActionGain = 0;
+  }
+
+  gainOverdrive(amount) {
+    if (
+      this.data.faction !== Faction.RADIANT ||
+      this.isDead() ||
+      this.overdriveExhaustionTurns > 0 ||
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) return 0;
+    const actionRoom = this._overdriveActionId === null
+      ? amount
+      : Math.max(0, 35 - this._overdriveActionGain);
+    const gained = Math.min(amount, actionRoom, 100 - this.overdrive);
+    if (gained <= 0) return 0;
+    this.overdrive += gained;
+    if (this._overdriveActionId !== null) this._overdriveActionGain += gained;
+    return gained;
+  }
+
+  gainFocus(amount = 1) {
+    if (!Number.isFinite(amount) || amount <= 0) return 0;
+    const gained = Math.min(Math.floor(amount), 4 - this.focus);
+    this.focus += gained;
+    return gained;
+  }
+
+  canUseDirectionalArt(tier) {
+    const cost = DIRECTIONAL_ART_TIERS[tier];
+    return Boolean(
+      cost &&
+      !this.isDead() &&
+      !this.hasStatus(StatusType.STAGGERED) &&
+      !this.hasStatus(StatusType.INCAPACITATED) &&
+      this.ap >= cost.apCost &&
+      this.focus >= cost.focusCost &&
+      (this.cooldowns.get(`directional_${tier.toLowerCase()}`) ?? 0) === 0
+    );
+  }
+
+  canUseUltimate(maxUses = 1) {
+    const ultimate = CLASS_ULTIMATES[this.data.archetype];
+    const focusCost = this.hasParagonUltimateCapstone() ? 0 : 2;
+    return Boolean(
+      ultimate &&
+      !this.isDead() &&
+      !this.hasStatus(StatusType.STAGGERED) &&
+      !this.hasStatus(StatusType.SILENCED) &&
+      !this.hasStatus(StatusType.INCAPACITATED) &&
+      this.overdrive >= 100 &&
+      this.ap >= 2 &&
+      this.focus >= focusCost &&
+      this.ultimateUsesThisEncounter < maxUses &&
+      (this.cooldowns.get(ultimate.id) ?? 0) === 0
+    );
+  }
+
+  hasParagonUltimateCapstone() {
+    return this.rank >= 7 && (
+      this.loadout?.capstoneId === 'paragon' ||
+      this.loadout?.paragonCapstone === true
+    );
+  }
+
+  finishTurn(turnId) {
+    if (
+      this.overdriveExhaustionTurns > 0 &&
+      this._overdriveExhaustionStartId !== turnId
+    ) {
+      this.overdriveExhaustionTurns -= 1;
+      this._overdriveExhaustionStartId = null;
+    }
   }
 
   getEffectiveCritChance() {
@@ -342,6 +438,11 @@ export class UnitController {
     this.reactionCharges = 1;
     this.quickStepUsedThisTurn = false;
     this.clearSuppressionLink();
+    if (this.nextTurnApPenalty > 0) {
+      this.nextTurnApPenalty -= 1;
+      this.canMove = false;
+      this.ap = 1;
+    }
 
     // Tick cooldowns
     for (const [skillId, cd] of this.cooldowns.entries()) {
@@ -465,6 +566,7 @@ export class UnitController {
     }
 
     const totalApplied = shieldAbsorbed + hpDmg;
+    if (totalApplied > 0) this.gainOverdrive(hpDmg > 0 ? 15 : 10);
     this._flashDamage();
 
     if (this.hp <= 0 && !this._tryTriggerMiracleConduit()) {
@@ -480,13 +582,15 @@ export class UnitController {
     this.clearSuppressionLink();
     this.shield = Math.max(0, this.shield - shieldDamage);
     this.hp = Math.max(0, this.hp - hpDamage);
+    const totalApplied = shieldDamage + hpDamage;
+    if (totalApplied > 0) this.gainOverdrive(hpDamage > 0 ? 15 : 10);
     this._flashDamage();
 
     if (this.hp <= 0 && !this._tryTriggerMiracleConduit()) {
       this.grid.setOccupant(this.gridPos.x, this.gridPos.y, null);
       this._playDeathAnimation();
     }
-    return shieldDamage + hpDamage;
+    return totalApplied;
   }
 
   takePoiseDamage(amount) {

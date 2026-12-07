@@ -40,6 +40,39 @@ function makeUnit(key, overrides = {}) {
 }
 
 describe('StatResolver & Dynamic Damage Matrix', () => {
+  it('applies Overdrive Exhaustion as a 15-point evasion penalty to rolled attacks', () => {
+    const attacker = makeUnit('ranger');
+    const defender = makeUnit('striker_shell');
+    const attack = BASIC_ATTACKS.long_rifle_shot;
+    const normal = calculateAttackPreview(attacker, defender, attack, { cover: CoverType.NONE });
+    const baseEvasion = resolveUnitStats(defender).evasion;
+    defender.getEffectiveEvasion = () => Math.max(0, baseEvasion - 15);
+
+    const exhausted = calculateAttackPreview(attacker, defender, attack, { cover: CoverType.NONE });
+    assert.equal(exhausted.hitChance, normal.hitChance + Math.min(15, baseEvasion));
+  });
+
+  it('gives melee attacks an aim bonus against prone targets', () => {
+    const attacker = makeUnit('knight');
+    const proneDefender = makeUnit('striker_shell', { statuses: [StatusType.PRONE] });
+    const standingDefender = makeUnit('striker_shell');
+    const meleeAttack = BASIC_ATTACKS.radiant_halberd;
+    const meleePreview = calculateAttackPreview(attacker, proneDefender, meleeAttack, {
+      cover: CoverType.NONE,
+      isMelee: true
+    });
+    const standingMeleePreview = calculateAttackPreview(attacker, standingDefender, meleeAttack, {
+      cover: CoverType.NONE,
+      isMelee: true
+    });
+
+    assert.equal(
+      meleePreview.hitChance,
+      Math.min(COMBAT_CONSTANTS.MAX_HIT_CHANCE, standingMeleePreview.hitChance + COMBAT_CONSTANTS.PRONE_MELEE_AIM_BONUS)
+    );
+    assert.ok(meleePreview.aimBreakdown.some((entry) => entry.label === 'Prone Target'));
+  });
+
   it('computes exact Section 2 Rank 1 attribute scaling formulas for STR/DEX/INT/FAI', () => {
     const base = resolveUnitStats(
       { baseHp: 20, baseAim: 75, baseEvasion: 5, baseCritChance: 10, moveRange: 4, attributes: { str: 0, dex: 0, int: 0, fai: 0 } }

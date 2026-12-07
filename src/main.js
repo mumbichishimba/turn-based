@@ -23,6 +23,11 @@ import { soundManager } from './audio/soundManager.js';
 import { getRelicById } from './data/relics.js';
 import { CampaignProgression } from './data/progression.js';
 import { CONSUMABLES } from './data/equipment.js';
+import {
+  CLASS_ULTIMATES,
+  DIRECTIONAL_ART_TIERS,
+  getAimAngleDeg
+} from './battle/directionalCombat.js';
 
 const session = getSessionConfig();
 const canvas = document.getElementById('scene-canvas');
@@ -194,6 +199,7 @@ const refreshCombatOverlaysOnly = () => {
       logs: combatManager.logs,
       wave: combatManager.wave,
       maxWaves: combatManager.maxWaves,
+      maxUltimateUses: combatManager.getUltimateUseCap(),
       damageLabMode: Boolean(combatManager.damageLabMode)
     });
   }
@@ -512,6 +518,7 @@ function syncTownHubParty(preserveHp = false) {
 
 function enterTownHub() {
   exitDamageLabMode(false);
+  combatManager.resetExpeditionResources();
   cancelStagedAction();
   hud.closeModals();
   freeRoam.exitFreeRoam();
@@ -612,6 +619,9 @@ function handleActionButton(act) {
   else if (act === 'overwatch') triggerOverwatch();
   else if (act === 'hunker') triggerHunker();
   else if (act === 'trophy') triggerTrophySkill();
+  else if (act.startsWith('directional:')) triggerDirectionalArt(act.slice(12));
+  else if (act.startsWith('ultimate:')) triggerUltimate(act.slice(9));
+  else if (act === 'ultimate') triggerUltimate();
   else if (act.startsWith('consumable:')) triggerConsumable(act.slice(11));
   else if (act.startsWith('skill')) triggerSkillIndex(Number(act.slice(5)));
   else if (act === 'wait') triggerWait();
@@ -625,6 +635,20 @@ function selectMode(mode) {
   if (mode !== 'melee') meleeApproachDirection = null;
   hud.setInputMode(mode);
   sceneCtrl.refreshSpatialOverlays(unit, inputMode, combatManager.units, true, meleeApproachDirection);
+}
+
+function triggerDirectionalArt(tier) {
+  const unit = combatManager.activeUnit;
+  if (!unit || combatManager.isBusy || combatManager.state !== CombatState.PLAYER_INPUT) return;
+  if (!unit.canUseDirectionalArt(tier)) return;
+  selectMode(`directional:${tier}`);
+}
+
+function triggerUltimate(mode = '') {
+  const unit = combatManager.activeUnit;
+  if (!unit || combatManager.isBusy || combatManager.state !== CombatState.PLAYER_INPUT) return;
+  if (!unit.canUseUltimate(combatManager.getUltimateUseCap())) return;
+  selectMode(`ultimate:${mode}`);
 }
 
 function setMeleeApproachDirection(direction) {
@@ -724,6 +748,26 @@ function buildCandidateAction(cell) {
       targetCell: { ...cell },
       atDelay: apCost * 15,
       label: apCost === 2 ? `Sprint (${path.length - 1} tiles)` : `Move (${path.length - 1} tiles)`
+    };
+  }
+
+  if (inputMode.startsWith('directional:') || inputMode.startsWith('ultimate:')) {
+    const isUltimate = inputMode.startsWith('ultimate:');
+    const tier = inputMode.slice(isUltimate ? 'ultimate:'.length : 'directional:'.length);
+    const ability = isUltimate ? CLASS_ULTIMATES[unit.data.archetype] : DIRECTIONAL_ART_TIERS[tier];
+    if (!ability || !sceneCtrl.cachedTargets.has(key)) return null;
+    if (isUltimate && !unit.canUseUltimate(combatManager.getUltimateUseCap())) return null;
+    if (!isUltimate && !unit.canUseDirectionalArt(tier)) return null;
+    return {
+      type: isUltimate ? 'ultimate' : 'directional',
+      tier: isUltimate ? undefined : tier,
+      ultimateMode: isUltimate ? tier || 'VERTICAL' : undefined,
+      targetCell: { ...cell, surfaceId: unit.surfaceId },
+      aimAngleDeg: getAimAngleDeg(unit.gridPos, cell),
+      atDelay: isUltimate || ability.apCost >= 2 ? 40 : 25,
+      label: isUltimate
+        ? `${ability.name}${unit.data.archetype === 'knight' ? ` (${tier || 'VERTICAL'})` : ''}`
+        : `${tier} Directional Art → ${getAimAngleDeg(unit.gridPos, cell).toFixed(1)}°`
     };
   }
 
@@ -944,6 +988,19 @@ function handleTileHover(cell, pointerPos) {
 
   const unit = combatManager.activeUnit;
   if (!unit || unit.data.faction !== Faction.RADIANT || combatManager.state !== CombatState.PLAYER_INPUT) return;
+
+  if (inputMode.startsWith('directional:') || inputMode.startsWith('ultimate:')) {
+    const isUltimate = inputMode.startsWith('ultimate:');
+    const tier = inputMode.slice(isUltimate ? 'ultimate:'.length : 'directional:'.length);
+    const range = isUltimate
+      ? CLASS_ULTIMATES[unit.data.archetype]?.range
+      : DIRECTIONAL_ART_TIERS[tier]?.range;
+    const distance = Math.hypot(cell.x - unit.gridPos.x, cell.y - unit.gridPos.y);
+    if (!range || distance <= 0 || distance > range || !sceneCtrl.cachedTargets.has(`${cell.x},${cell.y}`)) return;
+    const angle = getAimAngleDeg(unit.gridPos, cell);
+    hud.showHoverTip(`${isUltimate ? 'ULTIMATE' : `${tier} DIRECTIONAL ART`} · ${distance.toFixed(1)} tiles · ${angle.toFixed(1)}°`, pointerPos);
+    return;
+  }
 
   const key = `${cell.x},${cell.y}`;
   const gridCell = sceneCtrl.grid.getCell(cell.x, cell.y);

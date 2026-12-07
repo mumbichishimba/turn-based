@@ -55,6 +55,16 @@ describe('GridManager Elevation, Bridges, Knockback & World Collision', () => {
     assert.equal(grid.getElevationY(4, 3), 1.5 * ELEVATION_HEIGHT);
   });
 
+  it('charges Rough Terrain and Mud an extra movement point', () => {
+    const grid = createTestGrid();
+    grid.cells[3][2].terrain = 'MUD';
+
+    assert.deepEqual(grid.getMovePath({ x: 2, y: 2 }, { x: 3, y: 2 }, 1), []);
+    assert.equal(grid.getMovePath({ x: 2, y: 2 }, { x: 3, y: 2 }, 2).length, 2);
+    assert.ok(!grid.getReachableCells({ x: 2, y: 2 }, 1).some((cell) => cell.x === 3 && cell.y === 2));
+    assert.ok(grid.getReachableCells({ x: 2, y: 2 }, 2).some((cell) => cell.x === 3 && cell.y === 2));
+  });
+
   it('scales ranged reach by elevation (+1/+2 downhill, -1 steep uphill min 2) and leaves melee unchanged', () => {
     const grid = createTestGrid();
     grid.cells[2][2].elevation = 3;

@@ -121,7 +121,7 @@ export class GridManager {
           isStair: false, stairDir: null, ladderTo: null,
           isBridge: false, isFragileBridge: false, bridgeIntact: true,
           isVoid: false, visibility: VisibilityState.UNSEEN, roomId: -1,
-          role: null, portalId: null
+          role: null, portalId: null, terrain: null
         };
         this.surfaceRegistry.setSurfaceCell('surface_0', x, y, cell);
         return cell;
@@ -403,7 +403,7 @@ export class GridManager {
           path.unshift({ x: node.x, y: node.y, surfaceId: node.surfaceId });
           node = cameFrom.get(key(node));
         }
-        return path.length - 1 <= maxSteps ? path : [];
+        return (gScore.get(key(curr)) ?? path.length - 1) <= maxSteps ? path : [];
       }
 
       const neighbors = [];
@@ -431,6 +431,7 @@ export class GridManager {
           }
         }
         let stepCost = 1;
+        if (nCell.terrain === 'ROUGH' || nCell.terrain === 'MUD') stepCost += 1;
         if (this.isInRift(nx, ny)) stepCost += 15;
         if (nCell.isBridge && nCell.isFragileBridge && nCell.bridgeIntact) stepCost += 10;
         neighbors.push({ x: nx, y: ny, surfaceId: curr.surfaceId, cost: stepCost });
@@ -461,37 +462,46 @@ export class GridManager {
 
   getReachableCells(origin, moveRange) {
     const startSurf = origin.surfaceId || 'surface_0';
-    const reachable = [];
+    const reachable = new Map();
     const visited = new Map([[surfaceCellKey(startSurf, origin.x, origin.y), 0]]);
-    const queue = [{ x: origin.x, y: origin.y, surfaceId: startSurf }];
+    const queue = [{ x: origin.x, y: origin.y, surfaceId: startSurf, dist: 0 }];
 
     while (queue.length > 0) {
+      queue.sort((a, b) => a.dist - b.dist);
       const curr = queue.shift();
-      const dist = visited.get(surfaceCellKey(curr.surfaceId, curr.x, curr.y));
+      const currKey = surfaceCellKey(curr.surfaceId, curr.x, curr.y);
+      if (curr.dist !== visited.get(currKey)) continue;
+      const dist = curr.dist;
       if (dist >= moveRange) continue;
 
       for (const dir of CARDINAL_DIRS) {
         const nx = curr.x + dir.x;
         const ny = curr.y + dir.y;
         const k = surfaceCellKey(curr.surfaceId, nx, ny);
-        if (visited.has(k) || this.isSolid(nx, ny, curr.surfaceId)) continue;
+        if (this.isSolid(nx, ny, curr.surfaceId)) continue;
         if (curr.surfaceId === 'surface_0' && !this.canStep(curr.x, curr.y, nx, ny)) continue;
-        visited.set(k, dist + 1);
-        reachable.push({ x: nx, y: ny, surfaceId: curr.surfaceId, dist: dist + 1 });
-        queue.push({ x: nx, y: ny, surfaceId: curr.surfaceId });
+        const nextCell = this.getCell(nx, ny, curr.surfaceId);
+        const terrainCost = nextCell?.terrain === 'ROUGH' || nextCell?.terrain === 'MUD' ? 2 : 1;
+        const bridgeCost = nextCell?.isBridge && nextCell?.isFragileBridge && nextCell?.bridgeIntact ? 10 : 0;
+        const nextDist = dist + terrainCost + bridgeCost + (this.isInRift(nx, ny) ? 15 : 0);
+        if (nextDist > moveRange || nextDist >= (visited.get(k) ?? Infinity)) continue;
+        visited.set(k, nextDist);
+        reachable.set(k, { x: nx, y: ny, surfaceId: curr.surfaceId, dist: nextDist });
+        queue.push({ x: nx, y: ny, surfaceId: curr.surfaceId, dist: nextDist });
       }
 
       const conns = this.surfaceRegistry.getConnectorsFrom(curr.x, curr.y, curr.surfaceId);
       for (const c of conns) {
         const k = surfaceCellKey(c.toSurfaceId, c.toCell.x, c.toCell.y);
         const nextDist = dist + (c.cost ?? 1);
-        if (nextDist > moveRange || visited.has(k) || this.isSolid(c.toCell.x, c.toCell.y, c.toSurfaceId)) continue;
+        if (nextDist > moveRange || nextDist >= (visited.get(k) ?? Infinity) ||
+          this.isSolid(c.toCell.x, c.toCell.y, c.toSurfaceId)) continue;
         visited.set(k, nextDist);
-        reachable.push({ x: c.toCell.x, y: c.toCell.y, surfaceId: c.toSurfaceId, dist: nextDist });
-        queue.push({ x: c.toCell.x, y: c.toCell.y, surfaceId: c.toSurfaceId });
+        reachable.set(k, { x: c.toCell.x, y: c.toCell.y, surfaceId: c.toSurfaceId, dist: nextDist });
+        queue.push({ x: c.toCell.x, y: c.toCell.y, surfaceId: c.toSurfaceId, dist: nextDist });
       }
     }
-    return reachable;
+    return [...reachable.values()];
   }
 
   updateSurfaceFade(viewerWorldPos, viewerElevation, mode = 'auto') {

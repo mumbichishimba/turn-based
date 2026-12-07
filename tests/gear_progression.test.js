@@ -399,10 +399,18 @@ describe('Weapons, Gear, Breakpoints & 7-Rank Progression', () => {
     assert.equal(r1.ruptured, false);
     assert.equal(cm.getTileVolatility(4, 2), 60);
     const hpBefore = dummy.hp;
+    grid.cells[5][2].cover = CoverType.HALF;
+    grid.cells[4][3].cover = CoverType.FULL;
     const r2 = await cm.addTileVolatility(4, 2, 40, attacker, 'FIRE');
     assert.equal(r2.ruptured, true);
     assert.equal(cm.getTileVolatility(4, 2), 0);
-    assert.ok(dummy.hp < hpBefore, 'Rupture deals 3x3 AoE damage');
+    assert.equal(dummy.hp, hpBefore - 12, 'Rupture deals 12 armor-ignoring concussion damage');
+    assert.equal(grid.cells[5][2].cover, CoverType.NONE, 'Rupture breaks Low Cover');
+    assert.equal(grid.cells[4][3].cover, CoverType.HALF, 'Rupture weakens High Cover');
+    assert.ok(cm.lingeringZones.some((zone) =>
+      zone.kind === 'SCORCHED_EARTH' && zone.cells.some((cell) => cell.x === 4 && cell.y === 2)
+    ), 'Rupture leaves Scorched Earth');
+    assert.equal(attacker.overdrive, 20, 'Rupture charges the triggering operative');
 
     // PANICKED: -20% Aim, -1 Move, blocks Overwatch
     const baseAim = attacker.getEffectiveAim();

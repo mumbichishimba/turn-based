@@ -32,6 +32,7 @@ import { gsapDuration, gsapFadeIn, gsapFadeOut } from '../utils/gsapAnimation.js
 import { downloadActionLog } from '../utils/actionLog.js';
 import { DUNGEON_FLOOR_TYPES } from '../data/floorTypes.js';
 import { getHudIcon, getSkillIcon, getUnitPortraitSvg, getLogIcon } from './hudIcons.js';
+import { CLASS_ULTIMATES, DIRECTIONAL_ART_TIERS } from '../battle/directionalCombat.js';
 
 const MAP_PREFS_STORAGE_KEY = 'aether_fracture_map_prefs_v1';
 
@@ -899,6 +900,35 @@ export class BattleHUD {
     const projDmg = proj?.basePower ?? proj?.baseDamageOverride ?? unit.data.baseDamage;
     const meleeDmg = melee?.basePower ?? melee?.baseDamageOverride ?? unit.data.baseDamage;
     const projEffRng = (proj?.range ?? 6) + (unit.getEffectiveRangeBonus ? unit.getEffectiveRangeBonus(proj) : 0);
+    const directionalCards = Object.entries(DIRECTIONAL_ART_TIERS).map(([tier, cost]) => {
+      const cd = unit.cooldowns.get(`directional_${tier.toLowerCase()}`) ?? 0;
+      const canUse = unit.canUseDirectionalArt(tier);
+      return `
+        <button class="action-card ${this.inputMode === `directional:${tier}` ? 'is-active' : ''} tone-cyan" data-act="directional:${tier}" title="Free-aim 360° line attack · Range ${cost.range} · ${cost.focusCost} Focus · Cooldown ${cost.cooldown} turns" ${!canUse ? 'disabled' : ''}>
+          <span class="card-top-row"><span class="card-key">AIM</span><span class="card-cost ${cd > 0 ? 'is-cd' : ''}">${cd > 0 ? `CD ${cd}` : `${cost.apCost}AP`}</span></span>
+          <span class="card-icon-wrap">${getHudIcon('action')}</span>
+          <span class="card-title">${tier} Directional</span>
+          <span class="card-sub">R${cost.range} · ${cost.focusCost} FOC</span>
+        </button>`;
+    }).join('');
+    const ultimate = CLASS_ULTIMATES[unit.data.archetype];
+    const maxUltUses = this.latestPayload?.maxUltimateUses ?? 1;
+    const ultimateModes = unit.data.archetype === 'knight'
+      ? [['VERTICAL', 'Vertical Cleave'], ['HORIZONTAL', 'Horizontal Sweep']]
+      : [['', ultimate?.name || 'Class Ultimate']];
+    const ultimateCards = ultimate ? ultimateModes.map(([mode, label]) => {
+      const cd = unit.cooldowns.get(ultimate.id) ?? 0;
+      const canUse = unit.canUseUltimate(maxUltUses);
+      const focusCost = unit.hasParagonUltimateCapstone?.() ? 0 : 2;
+      const act = mode ? `ultimate:${mode}` : 'ultimate';
+      return `
+        <button class="action-card ${this.inputMode === `ultimate:${mode}` ? 'is-active' : ''} tone-amber" data-act="${act}" title="${esc(ultimate.name)} · 100% Overdrive · 2 AP · ${focusCost} Focus · 4-turn cooldown · ${maxUltUses} use${maxUltUses === 1 ? '' : 's'} per encounter" ${!canUse ? 'disabled' : ''}>
+          <span class="card-top-row"><span class="card-key">ULT</span><span class="card-cost ${cd > 0 ? 'is-cd' : ''}">${cd > 0 ? `CD ${cd}` : '2AP'}</span></span>
+          <span class="card-icon-wrap">${getHudIcon('action')}</span>
+          <span class="card-title">${esc(label)}</span>
+          <span class="card-sub">${Math.floor(unit.overdrive)}% OD · ${focusCost} FOC</span>
+        </button>`;
+    }).join('') : '';
 
     const skillCards = skillIds
       .map((sid, idx) => {
@@ -936,7 +966,7 @@ export class BattleHUD {
 
     this.actionBarEl.innerHTML = `
       <div class="action-utility-grid">
-        <button class="util-btn ${this.inputMode === 'move' ? 'is-active' : ''}" data-act="move" title="Move or Sprint" ${!unit.canMove ? 'disabled' : ''}>
+        <button class="util-btn ${this.inputMode === 'move' ? 'is-active' : ''}" data-act="move" title="Move or Sprint" ${!unit.canMove || unit.hasStatus(StatusType.IMMOBILIZED) ? 'disabled' : ''}>
           <span class="util-icon tone-cyan">${getHudIcon('move')}</span>
           <span class="util-copy">
             <span class="util-title">Move <kbd>1</kbd></span>
@@ -986,6 +1016,8 @@ export class BattleHUD {
           <span class="card-sub">${meleeDmg} PWR · R1</span>
         </button>
         ${skillCards}
+        ${directionalCards}
+        ${ultimateCards}
       </div>
     `;
 
@@ -1028,7 +1060,7 @@ export class BattleHUD {
     const resolved = unit.getResolvedStats ? unit.getResolvedStats() : null;
     const aim = unit.getEffectiveAim ? unit.getEffectiveAim() : (resolved?.aim ?? 75);
     const mov = unit.getEffectiveMoveRange ? unit.getEffectiveMoveRange() : (resolved?.moveRange ?? 4);
-    const eva = resolved?.evasion ?? 5;
+    const eva = unit.getEffectiveEvasion ? unit.getEffectiveEvasion() : (resolved?.evasion ?? 5);
     const crt = resolved?.critChance ?? 10;
 
     const attrChips = resolved
@@ -1209,6 +1241,16 @@ export class BattleHUD {
         <div class="econ-gauge-track"><div class="econ-gauge-fill" style="width:${apPct.toFixed(0)}%"></div></div>
         <span class="econ-gauge-val">${unit.ap}/2</span>
         ${bonusChip}
+      </div>
+      <div class="econ-gauge-row">
+        <span class="econ-gauge-lbl">OD</span>
+        <div class="econ-gauge-track"><div class="econ-gauge-fill" style="width:${Math.max(0, Math.min(100, unit.overdrive ?? 0)).toFixed(0)}%"></div></div>
+        <span class="econ-gauge-val">${Math.floor(unit.overdrive ?? 0)}%</span>
+      </div>
+      <div class="econ-gauge-row">
+        <span class="econ-gauge-lbl">FOCUS</span>
+        <span class="econ-gauge-val">${unit.focus ?? 0}/4</span>
+        ${unit.overdriveExhaustionTurns > 0 ? '<span class="econ-bonus">BURNOUT</span>' : ''}
       </div>
     `;
   }

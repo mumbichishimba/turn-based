@@ -14,6 +14,7 @@ export class VfxManager {
     this.active = [];
     this._transientObjects = new Set();
     this._timelines = new Set();
+    this._groundEffects = new Set();
   }
 
   _initPools() {
@@ -68,6 +69,7 @@ export class VfxManager {
   reset() {
     for (const fx of this.active) fx.cleanup(true);
     this.active.length = 0;
+    for (const effect of [...this._groundEffects]) effect.dispose();
     for (const timeline of this._timelines) timeline.kill();
     this._timelines.clear();
     for (const slot of [...this.shockwavePool, ...this.projectilePool, ...this.pillarPool]) {
@@ -237,7 +239,160 @@ export class VfxManager {
     });
   }
 
+  createLingeringZoneVisual(kind, worldPositions, tileSize) {
+    const colors = {
+      RIFT: 0xe879f9,
+      WARD: 0x22c55e,
+      MOLTEN_SLAG: 0xf97316,
+      TOXIC_MIRE: 0x22c55e,
+      BLACK_ICE: 0x38bdf8,
+      CONSECRATED: 0xfacc15,
+      ELECTRIFIED: 0x06b6d4,
+      WILDFIRE: 0xfb6a22,
+      SCORCHED_EARTH: 0xf97316,
+      HAZARD: 0x38bdf8
+    };
+    const color = colors[kind] ?? colors.HAZARD;
+    const group = new THREE.Group();
+    const tileGeometry = new THREE.PlaneGeometry(tileSize * 0.88, tileSize * 0.88);
+    const tileMaterial = new THREE.MeshBasicMaterial({
+      color, transparent: true, opacity: 0.24, side: THREE.DoubleSide, depthWrite: false
+    });
+    const geometries = new Set([tileGeometry]);
+    const materials = new Set([tileMaterial]);
+    const particles = [];
+
+    let particleGeometry;
+    let particleMaterial;
+    let particleType;
+    if (kind === 'TOXIC_MIRE') {
+      particleGeometry = new THREE.SphereGeometry(0.13, 8, 6);
+      particleMaterial = new THREE.MeshBasicMaterial({ color: 0x86efac, transparent: true, opacity: 0.78, depthWrite: false });
+      particleType = 'bubble';
+    } else if (['MOLTEN_SLAG', 'WILDFIRE', 'SCORCHED_EARTH'].includes(kind)) {
+      particleGeometry = new THREE.IcosahedronGeometry(0.11, 0);
+      particleMaterial = new THREE.MeshBasicMaterial({ color: 0xffb454, transparent: true, opacity: 0.9, depthWrite: false });
+      particleType = 'ember';
+    } else if (kind === 'ELECTRIFIED') {
+      particleGeometry = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-0.3, 0, -0.22),
+        new THREE.Vector3(-0.12, 0.12, -0.08),
+        new THREE.Vector3(-0.2, 0.05, 0.03),
+        new THREE.Vector3(0.08, 0.15, 0.12),
+        new THREE.Vector3(0.3, 0.02, 0.24)
+      ]);
+      particleMaterial = new THREE.LineBasicMaterial({ color: 0xa5f3fc, transparent: true, opacity: 0.95 });
+      particleType = 'spark';
+    } else if (kind === 'BLACK_ICE') {
+      particleGeometry = new THREE.OctahedronGeometry(0.19, 0);
+      particleMaterial = new THREE.MeshBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.8, depthWrite: false });
+      particleType = 'crystal';
+    } else if (kind === 'CONSECRATED' || kind === 'WARD') {
+      particleGeometry = new THREE.RingGeometry(tileSize * 0.12, tileSize * 0.16, 20);
+      particleMaterial = new THREE.MeshBasicMaterial({
+        color: kind === 'WARD' ? 0x86efac : 0xfef08a,
+        transparent: true,
+        opacity: 0.76,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      particleType = 'ring';
+    } else {
+      particleGeometry = new THREE.SphereGeometry(0.1, 7, 5);
+      particleMaterial = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.78, depthWrite: false });
+      particleType = 'mote';
+    }
+    geometries.add(particleGeometry);
+    materials.add(particleMaterial);
+
+    for (const [index, position] of worldPositions.entries()) {
+      const tile = new THREE.Mesh(tileGeometry, tileMaterial);
+      tile.rotation.x = -Math.PI / 2;
+      tile.position.copy(position);
+      tile.position.y += 0.05;
+      group.add(tile);
+
+      const count = particleType === 'spark' || particleType === 'ring' ? 1 : 2;
+      for (let particleIndex = 0; particleIndex < count; particleIndex++) {
+        const mesh = particleType === 'spark'
+          ? new THREE.Line(particleGeometry, particleMaterial)
+          : new THREE.Mesh(particleGeometry, particleMaterial);
+        const phase = ((index * 0.618 + particleIndex * 0.47) % 1) * Math.PI * 2;
+        mesh.position.copy(position);
+        if (particleType === 'ring') {
+          mesh.rotation.x = -Math.PI / 2;
+          mesh.position.y += 0.09;
+        } else {
+          mesh.position.y += 0.12 + particleIndex * 0.15;
+        }
+        if (particleType === 'spark') mesh.scale.setScalar(0.8 + (index % 3) * 0.15);
+        group.add(mesh);
+        particles.push({
+          mesh,
+          phase,
+          baseX: position.x,
+          baseY: position.y,
+          baseZ: position.z,
+          particleIndex
+        });
+      }
+    }
+
+    this.group.add(group);
+    const effect = {
+      group,
+      age: 0,
+      update: (delta) => {
+        effect.age += delta;
+        tileMaterial.opacity = 0.2 + (Math.sin(effect.age * 2.4) + 1) * 0.035;
+        if (particleType === 'ring') {
+          particleMaterial.opacity = 0.58 + (Math.sin(effect.age * 2.8) + 1) * 0.1;
+        }
+        for (const particle of particles) {
+          const { mesh, phase, baseX, baseY, baseZ, particleIndex } = particle;
+          const wave = Math.sin(effect.age * 2.8 + phase);
+          if (particleType === 'bubble') {
+            const rise = (effect.age * 0.34 + particleIndex * 0.5 + phase / (Math.PI * 2)) % 1;
+            mesh.position.set(baseX + Math.sin(effect.age + phase) * 0.08, baseY + 0.1 + rise * 0.48, baseZ + Math.cos(effect.age * 0.8 + phase) * 0.08);
+            mesh.scale.setScalar(0.65 + (wave + 1) * 0.2);
+          } else if (particleType === 'ember') {
+            const rise = (effect.age * 0.72 + particleIndex * 0.5 + phase / (Math.PI * 2)) % 1;
+            mesh.position.set(baseX + Math.sin(effect.age * 1.8 + phase) * 0.14, baseY + 0.1 + rise * 0.7, baseZ + Math.cos(effect.age * 1.5 + phase) * 0.14);
+            mesh.scale.setScalar(Math.max(0.15, 0.9 - rise) * (0.65 + Math.max(0, wave) * 0.55));
+          } else if (particleType === 'spark') {
+            mesh.visible = wave > -0.15;
+            mesh.position.y = baseY + 0.16 + Math.max(0, wave) * 0.08;
+            mesh.rotation.y = phase + effect.age * 0.3;
+            mesh.scale.setScalar(0.72 + Math.max(0, wave) * 0.38);
+          } else if (particleType === 'crystal') {
+            mesh.position.y = baseY + 0.13 + Math.max(0, wave) * 0.14;
+            mesh.rotation.y = effect.age * 0.8 + phase;
+            mesh.rotation.z = Math.sin(effect.age + phase) * 0.22;
+          } else if (particleType === 'ring') {
+            mesh.rotation.y = effect.age * 0.38 + phase;
+            mesh.scale.setScalar(0.82 + (wave + 1) * 0.13);
+          } else {
+            mesh.position.y = baseY + 0.12 + Math.max(0, wave) * 0.32;
+            mesh.position.x = baseX + Math.sin(effect.age + phase) * 0.12;
+            mesh.position.z = baseZ + Math.cos(effect.age + phase) * 0.12;
+            mesh.scale.setScalar(0.55 + (wave + 1) * 0.22);
+          }
+        }
+      },
+      dispose: () => {
+        if (!this._groundEffects.has(effect)) return;
+        this._groundEffects.delete(effect);
+        this.group.remove(group);
+        for (const geometry of geometries) geometry.dispose();
+        for (const material of materials) material.dispose();
+      }
+    };
+    this._groundEffects.add(effect);
+    return effect;
+  }
+
   update(delta) {
+    for (const effect of this._groundEffects) effect.update(delta);
     for (let i = this.active.length - 1; i >= 0; i--) {
       const fx = this.active[i];
       fx.age += delta;

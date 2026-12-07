@@ -5,6 +5,7 @@ import { Faction } from '../data/units.js';
 import { SKILLS, TargetType } from '../data/skills.js';
 import { BASIC_ATTACKS } from '../data/basicAttacks.js';
 import { CONSUMABLES } from '../data/equipment.js';
+import { CLASS_ULTIMATES, DIRECTIONAL_ART_TIERS } from '../battle/directionalCombat.js';
 import { TimeScale } from '../utils/rng.js';
 import gsap from 'gsap';
 import { gsapDuration } from '../utils/gsapAnimation.js';
@@ -391,6 +392,34 @@ export class SceneController {
               this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
               this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
             }
+          }
+        }
+      }
+      return;
+    }
+
+    if (inputMode.startsWith('directional:') || inputMode.startsWith('ultimate:')) {
+      const isUltimate = inputMode.startsWith('ultimate:');
+      const tier = inputMode.slice('directional:'.length);
+      const range = isUltimate
+        ? CLASS_ULTIMATES[unit.data.archetype]?.range ?? 0
+        : DIRECTIONAL_ART_TIERS[tier]?.range ?? 0;
+      if (range <= 0) return;
+      for (let x = Math.max(0, unit.gridPos.x - range); x <= Math.min(this.grid.width - 1, unit.gridPos.x + range); x++) {
+        for (let y = Math.max(0, unit.gridPos.y - range); y <= Math.min(this.grid.height - 1, unit.gridPos.y + range); y++) {
+          const distance = Math.hypot(x - unit.gridPos.x, y - unit.gridPos.y);
+          const cell = this.grid.getCell(x, y, unit.surfaceId);
+          if (distance <= range && distance > 0 && cell && !cell.isVoid) {
+            this.cachedTargets.set(`${x},${y}`, { cell: { x, y, surfaceId: unit.surfaceId } });
+            this._addTileOverlay(
+              this.overlayGroup,
+              x,
+              y,
+              this.mats.attackTile,
+              this.mats.attackEdge,
+              0.04,
+              unit.surfaceId
+            );
           }
         }
       }

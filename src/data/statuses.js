@@ -15,7 +15,12 @@ export const StatusType = Object.freeze({
   IMMUNE: 'IMMUNE',             // Blocks negative statuses for 1 turn
   HASTED: 'HASTED',             // +1 Move range
   STAGGERED: 'STAGGERED',       // Boss Stagger / Posture Break: raises damage multiplier cap to 2.25x
-  PANICKED: 'PANICKED'          // -20% Aim, -1 Move, blocks Overwatch (resistible via Willpower save)
+  PANICKED: 'PANICKED',         // -20% Aim, -1 Move, blocks Overwatch (resistible via Willpower save)
+  BRACED: 'BRACED',
+  SILENCED: 'SILENCED',
+  INCAPACITATED: 'INCAPACITATED',
+  IMMOBILIZED: 'IMMOBILIZED',
+  PRONE: 'PRONE'
 });
 
 export const STATUS_COLORS = Object.freeze({
@@ -34,7 +39,12 @@ export const STATUS_COLORS = Object.freeze({
   [StatusType.IMMUNE]: 0x34d399,
   [StatusType.HASTED]: 0x22d3ee,
   [StatusType.STAGGERED]: 0xd946ef,
-  [StatusType.PANICKED]: 0xa78bfa
+  [StatusType.PANICKED]: 0xa78bfa,
+  [StatusType.BRACED]: 0xf59e0b,
+  [StatusType.SILENCED]: 0x818cf8,
+  [StatusType.INCAPACITATED]: 0xd946ef,
+  [StatusType.IMMOBILIZED]: 0x94a3b8,
+  [StatusType.PRONE]: 0xf59e0b
 });
 
 export const NEGATIVE_STATUSES = new Set([
@@ -47,7 +57,11 @@ export const NEGATIVE_STATUSES = new Set([
   StatusType.MARKED,
   StatusType.SUPPRESSED,
   StatusType.STAGGERED,
-  StatusType.PANICKED
+  StatusType.PANICKED,
+  StatusType.SILENCED,
+  StatusType.INCAPACITATED,
+  StatusType.IMMOBILIZED,
+  StatusType.PRONE
 ]);
 
 export class StatusEffect {

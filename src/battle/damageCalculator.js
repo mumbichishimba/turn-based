@@ -14,6 +14,7 @@ export const COMBAT_CONSTANTS = Object.freeze({
   LOW_GROUND_AIM_PENALTY: 15,
   OVERWATCH_AIM_PENALTY: 15,
   MARKED_AIM_BONUS: 15,
+  PRONE_MELEE_AIM_BONUS: 15,
   MARKED_COVER_STRIP: 10,
   SHOCKED_AIM_PENALTY: 20,
   SUPPRESSED_AIM_PENALTY: 25,
@@ -140,6 +141,11 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   let hitChance = attackerStats.baseAim;
   aimBreakdown.push({ label: `Base Aim (DEX ${attackerStats.dex})`, value: attackerStats.baseAim });
 
+  if (isMelee && defender.hasStatus?.(StatusType.PRONE)) {
+    hitChance += COMBAT_CONSTANTS.PRONE_MELEE_AIM_BONUS;
+    aimBreakdown.push({ label: 'Prone Target', value: COMBAT_CONSTANTS.PRONE_MELEE_AIM_BONUS });
+  }
+
   if (skill?.aimMod) {
     hitChance += skill.aimMod;
     aimBreakdown.push({ label: 'Skill Aim', value: skill.aimMod });
@@ -206,9 +212,10 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     aimBreakdown.push({ label: 'Target Under-FAI Ward', value: 15 });
   }
 
-  if (defenderStats.evasion > 0) {
-    hitChance -= defenderStats.evasion;
-    aimBreakdown.push({ label: `Target Evasion (DEX ${defenderStats.dex})`, value: -defenderStats.evasion });
+  const defenderEvasion = defender.getEffectiveEvasion?.() ?? defenderStats.evasion;
+  if (defenderEvasion > 0) {
+    hitChance -= defenderEvasion;
+    aimBreakdown.push({ label: `Target Evasion (DEX ${defenderStats.dex})`, value: -defenderEvasion });
   }
 
   if (defender.hasStatus?.(StatusType.MARKED)) {
@@ -434,7 +441,7 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
   return {
     hitChance,
     grazeCeiling: Math.min(100, hitChance + COMBAT_CONSTANTS.GRAZE_MARGIN),
-    evasion: defenderStats.evasion,
+    evasion: defenderEvasion,
     critChance,
     critMultiplier: +critTotalMult.toFixed(3),
     rawCritMult,

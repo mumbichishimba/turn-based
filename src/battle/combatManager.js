@@ -19,6 +19,16 @@ import { soundManager } from '../audio/soundManager.js';
 import { TACTICAL_RELICS, getRelicById } from '../data/relics.js';
 import { buildPortalFrames } from '../scene/roomBuilder3D.js';
 import { buildActionLogExport } from '../utils/actionLog.js';
+import {
+  CLASS_ULTIMATES,
+  DIRECTIONAL_ART_TIERS,
+  applyDirectionalBlock,
+  getAimAngleDeg,
+  getArcCells,
+  getDirectionalBlockPct,
+  getDirectionalRayCells,
+  isBlockingCover
+} from './directionalCombat.js';
 
 export const CombatState = Object.freeze({
   BATTLE_START: 'BATTLE_START',
@@ -69,6 +79,9 @@ export class CombatManager {
     this.timeline = []; // { kind: 'unit'|'rift', at: number, ref: UnitController|string }
     this.lingeringZones = [];
     this.tileVolatility = new Map();
+    this.tileVolatilityPrimers = new Map();
+    this._actionCounter = 0;
+    this._ultimateUseCap = 1;
     this.activeUnit = null;
     this.pendingSkill = null;
     this._riftCounter = 0;
@@ -142,10 +155,27 @@ export class CombatManager {
           hp: u.hp,
           armor: u.armor,
           shield: u.shield,
+          focus: u.focus,
+          overdrive: u.overdrive,
           satchelCharges: (u.satchelCharges || []).map((c) => ({ ...c }))
         }
       ])
     );
+  }
+
+  resetExpeditionResources() {
+    for (const unit of this.units) {
+      unit.overdrive = 0;
+      unit.focus = 0;
+      unit.overdriveExhaustionTurns = 0;
+      unit.ultimateUsesThisEncounter = 0;
+      unit.skipNextTurn = false;
+      unit.nextTurnApPenalty = 0;
+      unit.cooldowns.delete(CLASS_ULTIMATES[unit.data.archetype]?.id);
+      for (const tier of Object.keys(DIRECTIONAL_ART_TIERS)) {
+        unit.cooldowns.delete(`directional_${tier.toLowerCase()}`);
+      }
+    }
   }
 
   _spawnRadiantUnit(id, key, spawnPos) {
@@ -229,6 +259,7 @@ export class CombatManager {
     this.units = [];
     this.timeline = [];
     this.tileVolatility.clear();
+    this.tileVolatilityPrimers.clear();
     this.clearLingeringZones();
 
     this.dungeonFloor = null;
@@ -576,6 +607,8 @@ export class CombatManager {
         u.hp = Math.min(u.maxHp, saved.hp);
         u.armor = saved.armor;
         if (saved.shield !== undefined) u.shield = saved.shield;
+        if (saved.focus !== undefined) u.focus = saved.focus;
+        if (saved.overdrive !== undefined) u.overdrive = saved.overdrive;
         if (Array.isArray(saved.satchelCharges)) {
           u.satchelCharges = saved.satchelCharges.map((c) => ({ ...c }));
         }
@@ -618,6 +651,7 @@ export class CombatManager {
     this.units = [];
     this.timeline = [];
     this.tileVolatility.clear();
+    this.tileVolatilityPrimers.clear();
     this.clearLingeringZones();
 
     const floor = generateDamageLabRoom();
@@ -883,6 +917,10 @@ export class CombatManager {
         if (!podEnemies.includes(e)) podEnemies.push(e);
       }
     }
+    this._ultimateUseCap = participatingPods.some((entry) =>
+      this.pods.find((podEntry) => podEntry.id === entry.id)?.role === 'ANTECHAMBER'
+    ) ? 2 : 1;
+    for (const player of players) player.ultimateUsesThisEncounter = 0;
 
     // Snap all participating units to nearest unoccupied same-elevation grid cells
     await this._snapUnitsToNearestFreeCells([...players, ...podEnemies]);
@@ -1116,6 +1154,10 @@ export class CombatManager {
       });
       this.pods.push({ id: podIdx, enemies: podUnits, activated: false });
     });
+    this._ultimateUseCap = this.pods.some((pod) => pod.role === 'ANTECHAMBER') ? 2 : 1;
+    for (const player of this.units.filter((u) => u.data.faction === Faction.RADIANT)) {
+      player.ultimateUsesThisEncounter = 0;
+    }
 
     this._log(`Wave ${this.wave}/${this.maxWaves} — Radiant Squad deployed.`, 'system');
     this._refreshVisibility();
@@ -1221,6 +1263,13 @@ export class CombatManager {
       return;
     }
 
+    if (this.activeUnit.skipNextTurn) {
+      this.activeUnit.skipNextTurn = false;
+      this._log(`${this.activeUnit.data.name}'s turn is skipped by Chrono-Snare!`, 'rift');
+      this.endActiveUnitTurn();
+      return;
+    }
+
     // Apply 1B AT-Bar Turn Bonus
     if (slotBonus === 'HEAL') {
       const rawHeal = Math.max(1, Math.round(this.activeUnit.maxHp * 0.25));
@@ -1256,6 +1305,7 @@ export class CombatManager {
 
   endActiveUnitTurn() {
     if (!this.activeUnit) return;
+    this.activeUnit.finishTurn(this._turnCounter);
     this.activeUnit.setActiveHighlight(false);
     const entry = this.timeline.find((e) => e.kind === 'unit' && e.ref === this.activeUnit);
     if (entry) {
@@ -1352,6 +1402,11 @@ export class CombatManager {
     this.isBusy = true;
     this.state = CombatState.EXECUTING_ACTION;
     this._notifyHud();
+    const actionId = ++this._actionCounter;
+    const enemiesBefore = this.units.filter((participant) =>
+      participant.data.faction === Faction.MAGITECH_AI && !participant.isDead()
+    );
+    for (const participant of this.units) participant.beginOverdriveAction?.(actionId);
 
     try {
       if (action.type === 'move') {
@@ -1403,6 +1458,10 @@ export class CombatManager {
         this._log(`${unit.data.name} hunkers down (2× Cover + Status Resist).`, 'player');
       } else if (action.type === 'skill') {
         await this._executeSkill(unit, SKILLS[action.skillId], action.targetCell, action.targetUnit);
+      } else if (action.type === 'directional') {
+        await this._executeDirectionalArt(unit, action);
+      } else if (action.type === 'ultimate') {
+        await this._executeUltimate(unit, action);
       } else if (action.type === 'consumable') {
         await this._executeConsumable(unit, action.consumableId, action.targetCell, action.targetUnit);
       } else if (action.type === 'wait') {
@@ -1412,8 +1471,12 @@ export class CombatManager {
         this._log(`${unit.data.name} waits.`, 'system');
       }
 
+      for (const enemy of enemiesBefore) {
+        if (enemy.isDead()) this._recordEnemyKill(unit, enemy);
+      }
       this._refreshVisibility();
     } finally {
+      for (const participant of this.units) participant.endOverdriveAction?.(actionId);
       this.isBusy = false;
     }
 
@@ -1446,6 +1509,7 @@ export class CombatManager {
   }
 
   async _executeMove(unit, path, ignoresOverwatch = false, freeMove = false, apCost = 1) {
+    if (unit.hasStatus(StatusType.IMMOBILIZED)) return;
     unit.clearSuppressionLink();
     if (!freeMove) {
       const baseRange = unit.getResolvedStats().moveRange;
@@ -1461,6 +1525,7 @@ export class CombatManager {
     let spottedPods = [];
     for (let i = 1; i < path.length; i++) {
       const step = path[i];
+      unit.facingAngleDeg = getAimAngleDeg(unit.gridPos, step);
       await unit.tweenToCell(step);
       unit.gridPos = { ...step };
 
@@ -1567,6 +1632,9 @@ export class CombatManager {
   async addTileVolatility(x, y, amount, sourceUnit = null, element = 'ARCANE') {
     if (!this.grid.inBounds(x, y) || this.grid.cells[x][y].isVoid || amount <= 0) return { volatility: 0, ruptured: false };
     const key = `${x},${y}`;
+    if (sourceUnit && !this.tileVolatilityPrimers.has(key)) {
+      this.tileVolatilityPrimers.set(key, sourceUnit.id);
+    }
     const nextVal = (this.tileVolatility.get(key) ?? 0) + amount;
     if (nextVal < 100) {
       this.tileVolatility.set(key, nextVal);
@@ -1574,27 +1642,499 @@ export class CombatManager {
     }
 
     this.tileVolatility.set(key, 0);
+    sourceUnit?.gainOverdrive?.(20);
+    const primerId = this.tileVolatilityPrimers.get(key);
+    if (primerId && primerId !== sourceUnit?.id) {
+      this.units.find((unit) => unit.id === primerId)?.gainOverdrive?.(10);
+    }
+    this.tileVolatilityPrimers.delete(key);
     if (this.vfx) {
       const col = element === 'FIRE' ? 0xf97316 : element === 'ICE' ? 0x38bdf8 : element === 'LIGHTNING' ? 0x22d3ee : 0xa855f7;
       this.vfx.spawnShockwave(this.grid.gridToWorld(x, y, 0.1), col, 3.8, 0.55);
     }
     if (this.onShake) this.onShake(0.2, 130);
-    const casterStats = sourceUnit?.getResolvedStats?.();
-    const dmg = Math.max(1, Math.round(4 * (casterStats?.elemMult ?? 1)));
+    const dmg = 12;
 
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
-        const occ = this.grid.getOccupant(x + dx, y + dy);
+        const tx = x + dx;
+        const ty = y + dy;
+        if (!this.grid.inBounds(tx, ty)) continue;
+        const cell = this.grid.cells[tx][ty];
+        if (cell.cover === CoverType.HALF) this.grid.destroyCoverAt(tx, ty);
+        else if (cell.cover === CoverType.FULL) this.grid.shatterCoverAt(tx, ty);
+        const occ = this.grid.getOccupant(tx, ty);
         if (!occ || occ.isDead()) continue;
-        if (sourceUnit && occ.data.faction === sourceUnit.data.faction) continue;
-        const dealt = occ.takeDamage(dmg, false, true);
-        occ.takePoiseDamage(2);
+        const dealt = occ.takeDamage(dmg, true);
+        const posture = occ.takePoiseDamage(2);
+        if (posture.broke) sourceUnit?.gainOverdrive?.(25);
         if (occ.mesh) this._emitFloat(occ.mesh.position.clone(), `RUPTURE -${dealt}`, 'crit');
       }
     }
-    this._log(`VOLATILITY RUPTURE at (${x},${y}) triggers a 3×3 ${element} burst (${dmg} Base DMG, 2 Poise)!`, 'rift');
+    for (let index = this.lingeringZones.length - 1; index >= 0; index--) {
+      this._stripZoneCells(index, new Set([key]));
+    }
+    this._log(`VOLATILITY RUPTURE at (${x},${y}) triggers a 3×3 ${element} concussion burst (${dmg} DMG, 2 Poise)!`, 'rift');
+    const scorchedCells = [];
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const sx = x + dx;
+        const sy = y + dy;
+        if (this.grid.inBounds(sx, sy) && !this.grid.cells[sx][sy].isVoid) scorchedCells.push({ x: sx, y: sy });
+      }
+    }
+    this.spawnLingeringZone({
+      cells: scorchedCells,
+      turnsRemaining: 3,
+      ownerId: sourceUnit?.id ?? null,
+      ownerSide: 'RADIANT',
+      kind: 'SCORCHED_EARTH',
+      tickDamage: 0,
+      applyStatus: null
+    });
     this._onElementalReactionOrRupture(sourceUnit);
     return { volatility: 0, ruptured: true };
+  }
+
+  getUltimateUseCap() {
+    return this._ultimateUseCap;
+  }
+
+  async _resolveDirectionalHit(attacker, defender, rawDamage, options = {}) {
+    if (!defender || defender.isDead() || attacker.isDead()) return { hit: false, blockPct: 0 };
+    const poise = Math.max(0, Math.round(
+      (options.poiseDamage ?? 1) + (attacker.attributes?.str ?? 0) * (options.strPoiseScale ?? 0.5)
+    ));
+    const poiseResult = poise > 0 ? defender.takePoiseDamage(poise) : { broke: false };
+    const blockPct = poiseResult.broke
+      ? 0
+      : getDirectionalBlockPct(attacker, defender, {
+        ignoreBlock: options.ignoreBlock,
+        maxBlock: options.maxBlock
+      });
+    const appliedDamage = applyDirectionalBlock(rawDamage, blockPct);
+    const pos = defender.mesh?.position?.clone();
+    const dealt = appliedDamage > 0
+      ? defender.takeDamage(appliedDamage, false, options.element === 'FIRE')
+      : 0;
+
+    if (attacker.data.faction === Faction.RADIANT) {
+      attacker.gainOverdrive(blockPct >= 1 ? 5 : blockPct === 0 ? 20 : 15);
+    }
+    if (blockPct > 0) defender.gainOverdrive(10);
+
+    if (options.applyStatus && dealt > 0 && !defender.isDead()) {
+      defender.addStatus(options.applyStatus, options.statusDuration ?? 1, 0, attacker, this.rng);
+    }
+    if (pos && this.onFloatText) {
+      const suffix = blockPct >= 1 ? 'BLOCK' : poiseResult.broke ? 'STAGGER' : '';
+      this._emitFloat(pos, dealt > 0 ? `-${dealt}${suffix ? ` ${suffix}` : ''}` : suffix || 'BLOCK', blockPct >= 1 ? 'shield' : 'damage');
+    }
+    this._log(
+      `${attacker.data.name}'s ${options.name || 'Directional Art'} strikes ${defender.data.name} for ${dealt} DMG (${Math.round(blockPct * 100)}% blocked${poise > 0 ? `, ${poise} Poise` : ''}).`,
+      dealt > 0 ? 'player' : 'system'
+    );
+
+    if (poiseResult.broke && !defender.isDead()) {
+      attacker.gainOverdrive(25);
+      this._log(`${defender.data.name}'s Posture breaks — STAGGERED!`, 'crit');
+    }
+    if (blockPct >= 1 && !poiseResult.broke && !attacker.isDead()) {
+      const braced = defender.hasStatus(StatusType.BRACED) ||
+        defender.hasStatus(StatusType.AEGIS_STANCE) ||
+        defender.hasStatus(StatusType.HUNKERED);
+      const canRiposte = defender.hasStatus(StatusType.AEGIS_STANCE) ||
+        defender.data.counterTrait === true ||
+        defender.data.riposteTrait === true;
+      if (braced && defender.reactionCharges > 0 && canRiposte) {
+        defender.reactionCharges -= 1;
+        const counterDamage = Math.max(1, Math.round((defender.data.baseDamage || 2) * 0.5));
+        const countered = attacker.takeDamage(counterDamage);
+        this._emitFloat(attacker.mesh.position.clone(), `-${countered} RIPOSTE`, 'crit');
+        this._log(`${defender.data.name} spends 1 RXN to counter ${attacker.data.name} for ${countered} DMG!`, 'enemy');
+      } else if (braced) {
+        attacker.focus = Math.max(0, attacker.focus - 1);
+        this._log(`${attacker.data.name} loses 1 Focus striking a braced shield head-on.`, 'system');
+      }
+    }
+    if (defender.isDead()) {
+      this._recordEnemyKill(attacker, defender);
+      this._log(`${defender.data.name} is defeated by ${attacker.data.name}!`, 'kill');
+    }
+
+    if (options.knockback && !defender.isDead() && !defender.isAnchored &&
+      !defender.hasStatus(StatusType.BRACED) && !defender.hasStatus(StatusType.AEGIS_STANCE)) {
+      const dx = Math.sign(defender.gridPos.x - (options.center?.x ?? attacker.gridPos.x));
+      const dy = Math.sign(defender.gridPos.y - (options.center?.y ?? attacker.gridPos.y));
+      const pushDir = { x: dx || (Math.abs(defender.gridPos.x - attacker.gridPos.x) > Math.abs(defender.gridPos.y - attacker.gridPos.y) ? 1 : 0), y: dy || 0 };
+      const count = options.knockback === true ? 1 : options.knockback;
+      for (let step = 0; step < count && !defender.isDead(); step++) {
+        const result = this.grid.resolveKnockback(defender.gridPos, pushDir);
+        await this._applyKnockbackResult(defender, result, 2, pushDir);
+        if (!result.moved) break;
+      }
+    }
+    return { hit: true, dealt, blockPct, poiseBroke: poiseResult.broke };
+  }
+
+  async _executeDirectionalArt(unit, action) {
+    const tier = DIRECTIONAL_ART_TIERS[action.tier];
+    if (!tier || !unit.canUseDirectionalArt(action.tier)) return;
+    const targetCell = action.targetCell;
+    if (!targetCell) return;
+    const angle = action.aimAngleDeg ?? getAimAngleDeg(unit.gridPos, targetCell);
+    const cells = getDirectionalRayCells(unit.gridPos, angle, tier.range, this.grid, action.tier === 'LIGHT' ? 0.65 : 1);
+    if (!cells.length) return;
+
+    unit.spendAp(tier.apCost, tier.apCost >= 2 ? 40 : 25);
+    unit.focus -= tier.focusCost;
+    unit.cooldowns.set(`directional_${action.tier.toLowerCase()}`, tier.cooldown);
+    const rawDamage = Math.max(1, Math.round(
+      (unit.data.baseDamage + (unit.attributes.str ?? 0) + (unit.attributes.int ?? 0) * 0.5) * tier.power
+    ));
+    const hitCells = new Set();
+    for (const entry of cells) {
+      const cell = entry.cell;
+      if (isBlockingCover(cell)) break;
+      if (cell.cover === CoverType.HALF) {
+        if (tier.pierceLowCover) this.grid.destroyCoverAt(entry.x, entry.y);
+        else break;
+      }
+      hitCells.add(`${entry.x},${entry.y}`);
+    }
+    const targets = this.units.filter((victim) =>
+      !victim.isDead() &&
+      victim.data.faction !== unit.data.faction &&
+      victim.surfaceId === unit.surfaceId &&
+      hitCells.has(`${victim.gridPos.x},${victim.gridPos.y}`)
+    );
+    if (this.vfx) {
+      const end = cells[Math.min(cells.length - 1, tier.range - 1)];
+      if (end) this.vfx.spawnShockwave(this.grid.gridToWorld(end.x, end.y, 0.1, unit.surfaceId), 0x38bdf8, 2.4, 0.35);
+    }
+    this._log(`${unit.data.name} fires a ${action.tier.toLowerCase()} 360° Directional Art (${angle.toFixed(1)}°).`, 'player');
+    for (const target of targets) {
+      const hit = await this._resolveDirectionalHit(unit, target, rawDamage, {
+        name: `${action.tier} Directional Art`,
+        poiseDamage: tier.poise,
+        element: action.element
+      });
+      if (action.tier === 'EMPOWERED' && hit.hit && !target.isDead()) {
+        target.addStatus(StatusType.STAGGERED, 1, 0, unit, this.rng);
+      }
+    }
+    if (unit.ap <= 0) {
+      unit.canMove = false;
+      unit.canAct = false;
+    }
+  }
+
+  async _executeUltimate(unit, action) {
+    const ultimate = CLASS_ULTIMATES[unit.data.archetype];
+    if (!ultimate || !unit.canUseUltimate(this._ultimateUseCap) || !action.targetCell) return;
+    const targetCell = action.targetCell;
+    const angle = action.aimAngleDeg ?? getAimAngleDeg(unit.gridPos, targetCell);
+    const aimDistance = Math.hypot(targetCell.x - unit.gridPos.x, targetCell.y - unit.gridPos.y);
+    if (aimDistance <= 0 || aimDistance > ultimate.range) return;
+
+    unit.spendAp(2, 40);
+    if (!unit.hasParagonUltimateCapstone()) unit.focus -= 2;
+    unit.overdrive = 0;
+    unit.ultimateUsesThisEncounter += 1;
+    unit.cooldowns.set(ultimate.id, 4);
+    unit.overdriveExhaustionTurns = 1;
+    unit._overdriveExhaustionStartId = this._turnCounter;
+    const stats = unit.getResolvedStats();
+    const str = unit.attributes.str ?? 0;
+    const int = unit.attributes.int ?? 0;
+    const fai = unit.attributes.fai ?? 0;
+    const dex = unit.attributes.dex ?? 0;
+    const sameSide = (target) => target.data.faction === unit.data.faction;
+    const enemies = this.units.filter((target) => !target.isDead() && !sameSide(target));
+    const origin = { ...unit.gridPos, surfaceId: unit.surfaceId };
+    const makeDamage = (base) => Math.max(1, Math.round(base * (stats.abilityMult ?? 1)));
+    const setImpactVfx = (cell, color = 0x38bdf8) => {
+      if (this.vfx) this.vfx.spawnShockwave(this.grid.gridToWorld(cell.x, cell.y, 0.1, unit.surfaceId), color, 3.8, 0.55);
+      if (this.onShake) this.onShake(0.25, 180);
+    };
+
+    this._log(`${unit.data.name} unleashes ${ultimate.name}!`, 'crit');
+    if (unit.data.archetype === 'knight') {
+      const mode = action.ultimateMode === 'HORIZONTAL' ? 'HORIZONTAL' : 'VERTICAL';
+      const affected = mode === 'VERTICAL'
+        ? getDirectionalRayCells(origin, angle, 5, this.grid, 1)
+        : getArcCells(origin, angle, 4, 120, this.grid);
+      const hitKeys = new Set();
+      for (const entry of affected) {
+        if (mode === 'VERTICAL' && isBlockingCover(entry.cell)) break;
+        if (entry.cell.cover !== CoverType.NONE && entry.cell.cover !== CoverType.WALL) {
+          if (mode === 'VERTICAL' || mode === 'HORIZONTAL') this.grid.destroyCoverAt(entry.x, entry.y);
+        }
+        hitKeys.add(`${entry.x},${entry.y}`);
+        if (mode === 'HORIZONTAL' && entry.cell.cover === CoverType.WALL) continue;
+      }
+      let kills = 0;
+      for (const target of enemies.filter((victim) =>
+        victim.surfaceId === unit.surfaceId && hitKeys.has(`${victim.gridPos.x},${victim.gridPos.y}`)
+      )) {
+        const radiantBonus = target.data.weaknesses?.some((weakness) =>
+          ['RADIANT', 'VOID', 'CORRUPTED'].includes(weakness)
+        ) || target.shield > 0 ? fai : 0;
+        const hit = await this._resolveDirectionalHit(
+          unit,
+          target,
+          makeDamage(8 + str * 2 + fai + radiantBonus),
+          { name: `Astral Greatsword ${mode}`, poiseDamage: mode === 'VERTICAL' ? 5 : 3, strPoiseScale: 1 }
+        );
+        if (target.isDead()) kills += 1;
+      }
+      if (mode === 'HORIZONTAL') {
+        if (kills > 0) {
+          unit.canMove = true;
+          unit.canAct = false;
+          unit.ap = 1;
+          for (const ally of this.units) {
+            if (ally === unit || ally.isDead() || !sameSide(ally)) continue;
+            if (Math.hypot(ally.gridPos.x - unit.gridPos.x, ally.gridPos.y - unit.gridPos.y) <= 4) ally.gainFocus(1);
+          }
+          this._log(`${unit.data.name}'s sweep takedowns grant 1 movement AP and Focus to nearby allies.`, 'player');
+        }
+      }
+      setImpactVfx(targetCell, 0xfacc15);
+    } else if (unit.data.archetype === 'pyromancer') {
+      const path = getDirectionalRayCells(origin, angle, Math.min(7, aimDistance), this.grid, 0.8);
+      let impact = targetCell;
+      for (const entry of path) {
+        impact = { x: entry.x, y: entry.y };
+        if (isBlockingCover(entry.cell)) break;
+        if (entry.cell.cover === CoverType.HALF) this.grid.destroyCoverAt(entry.x, entry.y);
+        if (enemies.some((target) => target.gridPos.x === entry.x && target.gridPos.y === entry.y)) break;
+      }
+      setImpactVfx(impact, 0xf97316);
+      const blastCells = [];
+      const wildfireCells = new Map();
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const x = impact.x + dx;
+          const y = impact.y + dy;
+          const cell = this.grid.getCell(x, y, unit.surfaceId);
+          if (!cell || cell.isVoid) continue;
+          blastCells.push({ x, y });
+          if (cell.cover === CoverType.HALF) this.grid.destroyCoverAt(x, y);
+          if (['OIL', 'GREASE', 'GAS', 'OIL_SLICK', 'GAS_CLOUD'].includes(cell.terrain) ||
+            ['OIL', 'GREASE', 'GAS'].includes(cell.hazard)) {
+            cell.terrain = 'WILDFIRE';
+            wildfireCells.set(`${x},${y}`, { x, y });
+          }
+          for (const zone of this.lingeringZones) {
+            if (
+              zone.cells.some((entry) => entry.x === x && entry.y === y) &&
+              ['HAZARD', 'MOLTEN_SLAG', 'TOXIC_MIRE', 'WILDFIRE'].includes(zone.kind)
+            ) {
+              zone.kind = 'WILDFIRE';
+              zone.tickDamage = Math.max(3, zone.tickDamage ?? 0);
+              zone.turnsRemaining = Math.max(3, zone.turnsRemaining);
+              zone.applyStatus = StatusType.BURNING;
+            }
+          }
+        }
+      }
+      for (const target of enemies.filter((victim) =>
+        victim.surfaceId === unit.surfaceId &&
+        Math.abs(victim.gridPos.x - impact.x) <= 1 &&
+        Math.abs(victim.gridPos.y - impact.y) <= 1
+      )) {
+        await this._resolveDirectionalHit(unit, target, makeDamage(9 + int * 2 + fai), {
+          name: 'Bijuu-Dama Ignition',
+          poiseDamage: 3,
+          element: 'FIRE'
+        });
+      }
+      const volatility = await this.addTileVolatility(impact.x, impact.y, 50, unit, 'FIRE');
+      if (!volatility.ruptured) {
+        this.spawnLingeringZone({
+          cells: blastCells,
+          turnsRemaining: 3,
+          ownerId: unit.id,
+          ownerSide: 'RADIANT',
+          kind: 'SCORCHED_EARTH',
+          tickDamage: 0,
+          applyStatus: null
+        });
+      }
+      if (wildfireCells.size > 0) {
+        this.spawnLingeringZone({
+          cells: [...wildfireCells.values()],
+          turnsRemaining: 3,
+          ownerId: unit.id,
+          ownerSide: 'RADIANT',
+          kind: 'WILDFIRE',
+          tickDamage: 3,
+          applyStatus: StatusType.BURNING
+        });
+      }
+    } else if (unit.data.archetype === 'lithomancer') {
+      const fault = new Set(getDirectionalRayCells(origin, angle, 5, this.grid, 1).map((cell) => `${cell.x},${cell.y}`));
+      const hitCells = [];
+      for (let x = Math.max(0, unit.gridPos.x - 4); x <= Math.min(this.grid.width - 1, unit.gridPos.x + 4); x++) {
+        for (let y = Math.max(0, unit.gridPos.y - 4); y <= Math.min(this.grid.height - 1, unit.gridPos.y + 4); y++) {
+          if (Math.hypot(x - unit.gridPos.x, y - unit.gridPos.y) <= 4 || fault.has(`${x},${y}`)) {
+            hitCells.push({ x, y });
+            const cell = this.grid.getCell(x, y, unit.surfaceId);
+            if (!cell) continue;
+            if (cell.terrain === 'WATER' || cell.terrain === 'WET_EARTH') cell.terrain = 'MUD';
+            else if (!cell.terrain || cell.terrain === 'STONE' || cell.terrain === 'EARTH') cell.terrain = 'ROUGH';
+            if (cell.cover === CoverType.HALF || cell.cover === CoverType.FULL) this.grid.destroyCoverAt(x, y);
+            if (cell.isFragileBridge && cell.bridgeIntact) this.grid.collapseBridgeAt(x, y);
+          }
+        }
+      }
+      const hitKeys = new Set(hitCells.map((cell) => `${cell.x},${cell.y}`));
+      for (const target of enemies.filter((victim) =>
+        victim.surfaceId === unit.surfaceId && hitKeys.has(`${victim.gridPos.x},${victim.gridPos.y}`) &&
+        !victim.data.isFlying && !victim.data.seismicImmune
+      )) {
+        const hit = await this._resolveDirectionalHit(unit, target, makeDamage(8 + str * 2 + int), {
+          name: 'Hoarah Loux Seismic Sundering',
+          poiseDamage: 5 + str,
+          strPoiseScale: 1,
+          maxBlock: 0.5,
+          center: unit.gridPos,
+          knockback: str >= 3 ? 2 : 1
+        });
+        if (!target.isDead() && !hit.poiseBroke && target.gridPos.x === unit.gridPos.x && target.gridPos.y === unit.gridPos.y) {
+          target.addStatus(StatusType.PRONE, 2, 0, unit, this.rng);
+        }
+      }
+      setImpactVfx(unit.gridPos, 0xf59e0b);
+    } else if (unit.data.archetype === 'illusionist') {
+      const path = getDirectionalRayCells(origin, angle, Math.min(6, aimDistance), this.grid, 0.8);
+      let center = targetCell;
+      for (const entry of path) {
+        center = { x: entry.x, y: entry.y };
+        if (isBlockingCover(entry.cell)) break;
+        if (enemies.some((target) => target.gridPos.x === entry.x && target.gridPos.y === entry.y)) break;
+      }
+      const pulled = enemies.filter((target) =>
+        target.surfaceId === unit.surfaceId &&
+        Math.hypot(target.gridPos.x - center.x, target.gridPos.y - center.y) <= 3
+      );
+      for (const target of pulled) {
+        const steps = Math.min(2, Math.max(1, Math.floor(Math.hypot(target.gridPos.x - center.x, target.gridPos.y - center.y) - 1)));
+        for (let step = 0; step < steps; step++) {
+          const next = {
+            x: target.gridPos.x + Math.sign(center.x - target.gridPos.x),
+            y: target.gridPos.y + Math.sign(center.y - target.gridPos.y),
+            surfaceId: target.surfaceId
+          };
+          const cell = this.grid.getCell(next.x, next.y, target.surfaceId);
+          if (!cell || cell.isVoid || cell.cover !== CoverType.NONE || cell.occupant) break;
+          this.grid.setOccupant(target.gridPos.x, target.gridPos.y, null, target.surfaceId);
+          target.gridPos = { x: next.x, y: next.y };
+          this.grid.setOccupant(next.x, next.y, target, target.surfaceId);
+          await target.tweenToCell(next, 100);
+        }
+        target.facingAngleDeg = (getAimAngleDeg(target.gridPos, unit.gridPos) + 180) % 360;
+      }
+      for (const zone of this.lingeringZones) {
+        if (zone.cells.some((cell) => Math.hypot(cell.x - center.x, cell.y - center.y) <= 3)) {
+          zone.tickDamage = Math.max(1, zone.tickDamage ?? 1) * 3;
+          zone.cells = zone.cells.filter((cell) =>
+            cell.x >= center.x - 1 && cell.x <= center.x &&
+            cell.y >= center.y - 1 && cell.y <= center.y
+          );
+        }
+      }
+      setImpactVfx(center, 0x818cf8);
+      for (const target of enemies.filter((victim) =>
+        victim.surfaceId === unit.surfaceId &&
+        Math.abs(victim.gridPos.x - center.x) <= 2 &&
+        Math.abs(victim.gridPos.y - center.y) <= 2
+      )) {
+        await this._resolveDirectionalHit(unit, target, makeDamage(8 + int + fai * 2), {
+          name: 'Detonating Singularity',
+          poiseDamage: 3,
+          ignoreBlock: true
+        });
+      }
+    } else if (unit.data.archetype === 'ranger') {
+      const path = getDirectionalRayCells(origin, angle, Math.min(8, aimDistance), this.grid, 0.65);
+      let victim = null;
+      for (const entry of path) {
+        if (isBlockingCover(entry.cell)) break;
+        if (entry.cell.cover === CoverType.HALF) this.grid.destroyCoverAt(entry.x, entry.y);
+        victim = enemies.find((target) =>
+          target.surfaceId === unit.surfaceId && target.gridPos.x === entry.x && target.gridPos.y === entry.y
+        ) || victim;
+        if (victim) break;
+      }
+      if (victim) {
+        const result = await this._resolveDirectionalHit(unit, victim, makeDamage(8 + dex * 2 + int), {
+          name: 'Chrono-Snare Volley',
+          poiseDamage: 2
+        });
+        if (result.blockPct >= 1) {
+          const event = this.timeline.find((entry) => entry.kind === 'unit' && entry.ref === victim);
+          if (event) event.at += 10;
+        } else if (!victim.isDead()) {
+          const boss = victim.data.isBoss || this.pods.some((pod) =>
+            pod.role === 'ANTECHAMBER' && pod.enemies.includes(victim)
+          );
+          if (boss) {
+            const event = this.timeline.find((entry) => entry.kind === 'unit' && entry.ref === victim);
+            if (event) event.at += 40;
+            victim.addStatus(StatusType.IMMOBILIZED, 2, 0, unit, this.rng);
+          } else {
+            victim.skipNextTurn = true;
+          }
+        }
+      }
+      setImpactVfx(victim?.gridPos || targetCell, 0x10b981);
+    } else if (unit.data.archetype === 'stormcaller') {
+      const path = getDirectionalRayCells(origin, angle, 8, this.grid, 1.5);
+      const shockedCells = new Map();
+      for (const entry of path) {
+        if (isBlockingCover(entry.cell)) break;
+        if (entry.cell.cover === CoverType.HALF) this.grid.destroyCoverAt(entry.x, entry.y);
+        const terrain = entry.cell.terrain;
+        const conductiveZone = this.lingeringZones.some((zone) =>
+          ['WATER', 'STEAM', 'MIST'].includes(zone.kind) &&
+          zone.cells.some((cell) => cell.x === entry.x && cell.y === entry.y)
+        );
+        if (terrain === 'WATER' || terrain === 'STEAM' || conductiveZone) {
+          for (let dx = -1; dx <= 1; dx++) {
+            for (let dy = -1; dy <= 1; dy++) {
+              const x = entry.x + dx;
+              const y = entry.y + dy;
+              if (this.grid.getCell(x, y, unit.surfaceId)) shockedCells.set(`${x},${y}`, { x, y });
+            }
+          }
+        }
+        for (const target of enemies.filter((victim) =>
+          victim.surfaceId === unit.surfaceId &&
+          victim.gridPos.x === entry.x && victim.gridPos.y === entry.y
+        )) {
+          await this._resolveDirectionalHit(unit, target, makeDamage(7 + int * 2 + dex), {
+            name: 'Storm-Beam Kamehameha',
+            poiseDamage: 2,
+            element: 'LIGHTNING'
+          });
+        }
+      }
+      if (shockedCells.size > 0) {
+        const cells = [...shockedCells.values()];
+        this.spawnLingeringZone({
+          cells,
+          turnsRemaining: 1,
+          ownerId: unit.id,
+          ownerSide: 'RADIANT',
+          kind: 'ELECTRIFIED',
+          tickDamage: 3,
+          applyStatus: StatusType.SHOCKED
+        });
+      }
+      setImpactVfx(targetCell, 0x22d3ee);
+    }
   }
 
   async _executeConsumable(unit, consumableId, targetCell, targetUnit) {
@@ -2270,6 +2810,11 @@ export class CombatManager {
       return false;
     }
 
+    if (attacker.data.faction === Faction.RADIANT) {
+      attacker.gainOverdrive(mod.isReactionShot ? 15 : result.isCrit || context.isFlanked ? 20 : 10);
+      attacker.gainFocus(1);
+    }
+
     const hadShield = defender.shield > 0;
     if (result.armorShred > 0) defender.shredArmor(result.armorShred);
     if (result.consumedShocked) defender.removeStatus(StatusType.SHOCKED);
@@ -2357,6 +2902,8 @@ export class CombatManager {
     }
 
     if (poiseBroke && !defender.isDead()) {
+      attacker.gainOverdrive(25);
+      attacker.gainFocus(1);
       soundManager.playCrit();
       if (this.onShake) this.onShake(0.18, 120);
       this._emitFloat(defPos, 'STAGGERED!', 'crit');
@@ -2418,10 +2965,12 @@ export class CombatManager {
     return true;
   }
 
-  _recordEnemyKill(_attacker, victim) {
+  _recordEnemyKill(attacker, victim) {
     if (!victim || victim.isDummy || victim.data.faction !== Faction.MAGITECH_AI) return;
     if (victim._countedDead) return;
     victim._countedDead = true;
+    attacker?.gainOverdrive?.(20);
+    attacker?.gainFocus?.(1);
     this.missionStats.enemiesKilled += 1;
     const arch = victim.data.archetype;
     if (arch && !this.missionStats.bossesDefeated.includes(arch)) {
@@ -2805,18 +3354,7 @@ export class CombatManager {
       HAZARD: 0x38bdf8
     };
     const colorHex = zoneColors[kind] ?? 0x38bdf8;
-    const group = new THREE.Group();
-    const geo = new THREE.PlaneGeometry(this.grid.tileSize * 0.88, this.grid.tileSize * 0.88);
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false
-    });
-    for (const c of cells) {
-      const m = new THREE.Mesh(geo, mat);
-      m.rotation.x = -Math.PI / 2;
-      m.position.copy(this.grid.gridToWorld(c.x, c.y, 0.05));
-      group.add(m);
-    }
-    this.grid.vfxGroup.add(group);
+    const visual = this._createLingeringZoneVisual(kind, cells, colorHex);
 
     this.lingeringZones.push({
       id: `zone_${Date.now()}_${this.lingeringZones.length}`,
@@ -2828,20 +3366,72 @@ export class CombatManager {
       tickDamage,
       healAmount,
       applyStatus,
-      group,
-      geo,
-      mat
+      ...visual
     });
+  }
+
+  _createLingeringZoneVisual(kind, cells, colorHex = null) {
+    const worldPositions = cells.map((cell) => this.grid.gridToWorld(cell.x, cell.y));
+    if (this.vfx?.createLingeringZoneVisual) {
+      return { visual: this.vfx.createLingeringZoneVisual(kind, worldPositions, this.grid.tileSize) };
+    }
+
+    const zoneColors = {
+      RIFT: 0xe879f9,
+      WARD: 0x22c55e,
+      MOLTEN_SLAG: 0xf97316,
+      TOXIC_MIRE: 0x22c55e,
+      BLACK_ICE: 0x38bdf8,
+      CONSECRATED: 0xfacc15,
+      ELECTRIFIED: 0x06b6d4,
+      HAZARD: 0x38bdf8
+    };
+    const group = new THREE.Group();
+    const geo = new THREE.PlaneGeometry(this.grid.tileSize * 0.88, this.grid.tileSize * 0.88);
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex ?? zoneColors[kind] ?? 0x38bdf8,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    for (const position of worldPositions) {
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.copy(position);
+      mesh.position.y += 0.05;
+      group.add(mesh);
+    }
+    this.grid.vfxGroup.add(group);
+    return { group, geo, mat };
+  }
+
+  _disposeLingeringZoneVisual(zone) {
+    if (zone.visual) {
+      zone.visual.dispose();
+      delete zone.visual;
+      return;
+    }
+    if (zone.group) this.grid.vfxGroup.remove(zone.group);
+    zone.geo?.dispose();
+    zone.mat?.dispose();
+    delete zone.group;
+    delete zone.geo;
+    delete zone.mat;
   }
 
   _resolveZoneOverlaps(newKind, newCells, ownerId = null) {
     const newKeys = new Set(newCells.map((c) => `${c.x},${c.y}`));
+    const assistingOwnerIds = new Set();
     const result = { reactions: [], overrideKind: null, overrideTurns: null, overrideTickDamage: null, overrideStatus: null };
 
     for (let i = this.lingeringZones.length - 1; i >= 0; i--) {
       const existing = this.lingeringZones[i];
       const overlap = existing.cells.filter((c) => newKeys.has(`${c.x},${c.y}`));
       if (overlap.length === 0) continue;
+      if (ownerId && existing.ownerId && existing.ownerId !== ownerId) {
+        assistingOwnerIds.add(existing.ownerId);
+      }
 
       const isIgnition =
         (newKind === 'MOLTEN_SLAG' && existing.kind === 'TOXIC_MIRE') ||
@@ -2896,7 +3486,14 @@ export class CombatManager {
 
     if (result.reactions.length > 0 && ownerId) {
       const caster = this.units.find((u) => u.id === ownerId && !u.isDead());
-      if (caster) this._onElementalReactionOrRupture(caster);
+      if (caster) {
+        const cancellation = result.reactions.some((reaction) => reaction === 'PURGE' || reaction === 'WIND_DISPERSAL');
+        caster.gainOverdrive(cancellation ? 15 : 20);
+        for (const ownerIdToAssist of assistingOwnerIds) {
+          this.units.find((u) => u.id === ownerIdToAssist)?.gainOverdrive?.(10);
+        }
+        this._onElementalReactionOrRupture(caster);
+      }
     }
     return result;
   }
@@ -2906,10 +3503,11 @@ export class CombatManager {
     if (!z) return;
     z.cells = z.cells.filter((c) => !removeKeys.has(`${c.x},${c.y}`));
     if (z.cells.length === 0) {
-      if (z.group) this.grid.vfxGroup.remove(z.group);
-      z.geo?.dispose();
-      z.mat?.dispose();
+      this._disposeLingeringZoneVisual(z);
       this.lingeringZones.splice(zoneIndex, 1);
+    } else {
+      this._disposeLingeringZoneVisual(z);
+      Object.assign(z, this._createLingeringZoneVisual(z.kind, z.cells));
     }
   }
 
@@ -2917,7 +3515,9 @@ export class CombatManager {
     for (let i = this.lingeringZones.length - 1; i >= 0; i--) {
       const z = this.lingeringZones[i];
       if (z.cells.some((c) => c.x === unit.gridPos.x && c.y === unit.gridPos.y)) {
-        if (z.kind === 'CONSECRATED') {
+        if (z.kind === 'SCORCHED_EARTH') {
+          // Scorched Earth is a lingering terrain effect, not a damage zone.
+        } else if (z.kind === 'CONSECRATED') {
           if (unit.data.faction === Faction.RADIANT) {
             const healAmt = z.healAmount || 2;
             unit.heal(healAmt);
@@ -2945,9 +3545,7 @@ export class CombatManager {
       if (shouldTick) {
         z.turnsRemaining -= 1;
         if (z.turnsRemaining <= 0) {
-          this.grid.vfxGroup.remove(z.group);
-          z.geo.dispose();
-          z.mat.dispose();
+          this._disposeLingeringZoneVisual(z);
           this.lingeringZones.splice(i, 1);
         }
       }
@@ -2956,9 +3554,7 @@ export class CombatManager {
 
   clearLingeringZones() {
     for (const z of this.lingeringZones) {
-      this.grid.vfxGroup.remove(z.group);
-      z.geo.dispose();
-      z.mat.dispose();
+      this._disposeLingeringZoneVisual(z);
     }
     this.lingeringZones.length = 0;
   }
@@ -3005,6 +3601,7 @@ export class CombatManager {
         logs: this.logs,
         wave: this.wave,
         maxWaves: this.maxWaves,
+        maxUltimateUses: this._ultimateUseCap,
         damageLabMode: Boolean(this.damageLabMode),
         ...extra
       });
