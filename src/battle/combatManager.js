@@ -1169,15 +1169,25 @@ export class CombatManager {
           unitSlotIdx += 1;
           bonus = this._getBonusForTurn(this._turnCounter + unitSlotIdx);
         }
+        const isRift = e.kind === 'rift';
+        const u = isRift ? null : e.ref;
+        const elev = !u
+          ? 0
+          : (this.grid?.getElevation?.(u.gridPos?.x ?? 0, u.gridPos?.y ?? 0, u.surfaceId) ?? 0);
         return {
           kind: e.kind,
           at: e.at,
           bonus,
-          id: e.kind === 'rift' ? e.ref : e.ref.id,
-          name: e.kind === 'rift' ? 'Rift Detonation' : e.ref.data.name,
-          archetype: e.kind === 'rift' ? 'rift' : e.ref.data.archetype,
-          color: e.kind === 'rift' ? 0xd926f2 : e.ref.data.color,
-          faction: e.kind === 'rift' ? Faction.MAGITECH_AI : e.ref.data.faction
+          id: isRift ? e.ref : u.id,
+          name: isRift ? 'Rift Detonation' : u.data.name,
+          archetype: isRift ? 'rift' : u.data.archetype,
+          color: isRift ? 0xd926f2 : u.data.color,
+          faction: isRift ? Faction.MAGITECH_AI : u.data.faction,
+          hp: u ? u.hp : null,
+          maxHp: u ? u.maxHp : null,
+          shield: u ? (u.shield || 0) : 0,
+          elevation: elev,
+          isDummy: u ? Boolean(u.isDummy) : false
         };
       });
   }
@@ -1191,16 +1201,26 @@ export class CombatManager {
     return this.timeline
       .filter((e) => e.kind === 'rift' || !e.ref.isDead())
       .map((e) => {
-        const isTarget = e.kind === 'unit' && e.ref === unit;
+        const isRift = e.kind === 'rift';
+        const u = isRift ? null : e.ref;
+        const isTarget = e.kind === 'unit' && u === unit;
+        const elev = !u
+          ? 0
+          : (this.grid?.getElevation?.(u.gridPos?.x ?? 0, u.gridPos?.y ?? 0, u.surfaceId) ?? 0);
         return {
           kind: e.kind,
           at: isTarget ? projectedAT : e.at,
           isGhost: isTarget,
-          id: e.kind === 'rift' ? e.ref : e.ref.id,
-          name: e.kind === 'rift' ? 'Rift Detonation' : e.ref.data.name,
-          archetype: e.kind === 'rift' ? 'rift' : e.ref.data.archetype,
-          color: e.kind === 'rift' ? 0xd926f2 : e.ref.data.color,
-          faction: e.kind === 'rift' ? Faction.MAGITECH_AI : e.ref.data.faction
+          id: isRift ? e.ref : u.id,
+          name: isRift ? 'Rift Detonation' : u.data.name,
+          archetype: isRift ? 'rift' : u.data.archetype,
+          color: isRift ? 0xd926f2 : u.data.color,
+          faction: isRift ? Faction.MAGITECH_AI : u.data.faction,
+          hp: u ? u.hp : null,
+          maxHp: u ? u.maxHp : null,
+          shield: u ? (u.shield || 0) : 0,
+          elevation: elev,
+          isDummy: u ? Boolean(u.isDummy) : false
         };
       })
       .sort((a, b) => a.at - b.at)
@@ -2387,6 +2407,7 @@ export class CombatManager {
         logs: this.logs,
         wave: this.wave,
         maxWaves: this.maxWaves,
+        damageLabMode: Boolean(this.damageLabMode),
         ...extra
       });
     }

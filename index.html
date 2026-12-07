@@ -11,7 +11,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
       rel="stylesheet"
     />
     <title>Project Aether-Fracture V1</title>
@@ -25,30 +25,55 @@
       <div id="floating-numbers" class="floating-numbers" aria-hidden="true"></div>
       <div id="hud-ghost-badges" class="hud-ghost-badges" aria-hidden="true"></div>
 
-      <!-- Dungeon Minimap Overlay -->
-      <canvas id="minimap-canvas" class="minimap-canvas" width="156" height="156" aria-label="Dungeon Minimap" hidden></canvas>
+      <!-- Zone A: Full-Width Top Telemetry Bar -->
+      <header id="hud-top-bar" class="hud-top-bar">
+        <div class="top-bar-left">
+          <div id="hud-floor-readout" class="floor-readout">FLOOR 01/03 · ROAM</div>
+          <span class="top-divider" aria-hidden="true"></span>
+          <button id="seed-badge" class="seed-badge" type="button" title="Click to copy shareable seed URL"></button>
+          <span class="top-divider top-hide-sm" aria-hidden="true"></span>
+          <select id="select-room-type" class="top-select" aria-label="Select Dungeon Floor Type"></select>
+          <div id="hud-relic-pills" class="hud-relic-pills"></div>
+        </div>
+        <div class="top-bar-right">
+          <button id="btn-layer-view" class="top-btn top-hide-xs" type="button" title="Toggle Overlapping Surface Auto-Fade [L]">Layer: Auto</button>
+          <button id="btn-speed" class="top-btn" type="button" title="Toggle Combat Speed">1× Speed</button>
+          <button id="btn-damage-lab" class="top-btn top-btn-lab" type="button" title="Open 1-Room Dynamic Damage Testing Widget">Damage Lab</button>
+          <button id="btn-hud-menu" class="top-btn top-btn-menu" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="hud-menu-drawer" title="Mission, Rooms, Academy & Settings">
+            <span class="menu-bars" aria-hidden="true"><span></span><span></span><span></span></span>
+            <span class="menu-label">Menu</span>
+          </button>
+        </div>
+      </header>
 
-      <!-- Left-edge vertical Trails-style AT-Bar -->
+      <!-- Flyout Tactical Menu Drawer -->
+      <aside id="hud-menu-drawer" class="hud-menu-drawer" aria-label="Tactical Tools Menu" hidden>
+        <div class="drawer-header">Tactical Controls</div>
+        <div class="drawer-grid">
+          <button id="btn-mission-setup" class="drawer-btn" type="button">Mission Setup</button>
+          <button id="btn-room-viewer" class="drawer-btn" type="button">Rooms Viewer</button>
+          <button id="btn-academy" class="drawer-btn" type="button">Academy Hub</button>
+          <button id="btn-new-map" class="drawer-btn" type="button">New Map</button>
+          <button id="btn-fow-toggle" class="drawer-btn" type="button" title="Toggle Fog of War [G]">FoW: On</button>
+          <button id="btn-sfx-toggle" class="drawer-btn" type="button" title="Toggle Procedural SFX">SFX: On</button>
+        </div>
+        <div class="drawer-hotkeys">Q/E Rotate · L Layer · G FoW · F9 Debug</div>
+      </aside>
+
+      <!-- Zone B: Left-Edge Vertical Trails-Style AT-Bar -->
       <aside id="hud-at-bar" class="hud-at-bar" aria-label="Turn Order Timeline"></aside>
 
-      <!-- Tactical toolbar and combat log -->
-      <header class="hud-top-right">
-        <div class="top-actions">
-          <select id="select-room-type" class="top-select" aria-label="Select Dungeon Floor Type"></select>
-          <button id="btn-layer-view" class="top-btn" type="button" title="Toggle Overlapping Surface Auto-Fade">Layer: Auto</button>
-          <button id="btn-fow-toggle" class="top-btn" type="button" title="Toggle Fog of War [G]">FoW: On</button>
-          <button id="btn-sfx-toggle" class="top-btn" type="button" title="Toggle Procedural SFX">SFX: On</button>
-          <button id="btn-speed" class="top-btn" type="button">1× Speed</button>
-          <button id="btn-mission-setup" class="top-btn" type="button">Mission Menu</button>
-          <button id="btn-room-viewer" class="top-btn" type="button">Rooms</button>
-          <button id="btn-damage-lab" class="top-btn" type="button" title="Open 1-Room Dynamic Damage Testing Widget">Damage Lab</button>
-          <button id="btn-academy" class="top-btn" type="button">Academy</button>
-          <button id="btn-new-map" class="top-btn" type="button">New Map</button>
+      <!-- Zone C1: Top-Right Dungeon Minimap Overlay -->
+      <canvas id="minimap-canvas" class="minimap-canvas" width="148" height="148" aria-label="Dungeon Minimap" hidden></canvas>
+
+      <!-- Zone C2: Lower-Right Collapsible Combat Log -->
+      <section id="hud-combat-log-wrap" class="hud-combat-log-wrap" aria-label="Combat Log" hidden>
+        <div class="combat-log-head">
+          <span class="combat-log-title">COMBAT LOG <span id="hud-log-count" class="log-count">0</span></span>
+          <button id="btn-toggle-log" class="log-toggle-btn" type="button" aria-expanded="true" title="Collapse/Expand Combat Log">Hide</button>
         </div>
-        <div id="seed-badge" class="seed-badge" title="Click to copy shareable seed URL"></div>
-        <div id="hud-relic-pills" class="hud-relic-pills"></div>
         <div id="hud-combat-log" class="hud-combat-log" aria-live="polite"></div>
-      </header>
+      </section>
 
       <!-- Live 3D Damage Lab Widget Panel -->
       <aside id="hud-damage-lab-panel" class="hud-damage-lab-panel" hidden></aside>
@@ -59,11 +84,18 @@
       <!-- Hover tactical tooltip -->
       <div id="hud-hover-tip" class="hud-hover-tip" hidden></div>
 
-      <!-- Bottom tactical action dock -->
-      <nav id="hud-action-bar" class="hud-action-bar" aria-label="Tactical Actions"></nav>
-
-      <!-- Bottom-right active unit status & 2-AP pips -->
-      <section id="hud-unit-card" class="hud-unit-card" aria-label="Active Unit Status"></section>
+      <!-- Zone D: Unified Full-Width Bottom Command Deck -->
+      <footer id="hud-bottom-dock" class="hud-bottom-dock">
+        <div id="hud-target-strip" class="hud-target-strip" aria-live="polite"></div>
+        <div class="hud-dock-grid">
+          <section id="hud-unit-card" class="hud-pod hud-unit-card" aria-label="Active Unit Status"></section>
+          <section id="hud-economy-card" class="hud-pod hud-economy-card" aria-label="Turn Economy"></section>
+          <div class="hud-action-pod">
+            <div id="hud-melee-tray" class="hud-melee-tray" aria-label="Melee approach direction" hidden></div>
+            <nav id="hud-action-bar" class="hud-pod hud-action-bar" aria-label="Tactical Actions"></nav>
+          </div>
+        </div>
+      </footer>
 
       <!-- 4-Tab Academy Hub Overlay -->
       <div id="hud-academy-modal" class="modal-backdrop" hidden>

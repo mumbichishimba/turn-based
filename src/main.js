@@ -160,7 +160,8 @@ const refreshCombatOverlaysOnly = () => {
       turnOrder: combatManager.getTurnOrderPreview(10),
       logs: combatManager.logs,
       wave: combatManager.wave,
-      maxWaves: combatManager.maxWaves
+      maxWaves: combatManager.maxWaves,
+      damageLabMode: Boolean(combatManager.damageLabMode)
     });
   }
 };
@@ -175,6 +176,7 @@ combatManager.onAttackResolved = (report) => {
 
 function enterDamageLabMode(playerKey = 'knight') {
   stagedAction = null;
+  hud.closeMenuDrawer();
   hud.setStagedAction(null);
   hud.clearGhostTargetBadges();
   sceneCtrl.clearOverlays();
@@ -185,7 +187,9 @@ function enterDamageLabMode(playerKey = 'knight') {
   minimap.setFloor(null);
   const atBar = document.getElementById('hud-at-bar');
   if (atBar) atBar.hidden = true;
+  document.getElementById('app')?.classList.add('is-damage-lab');
   document.getElementById('btn-damage-lab')?.classList.add('is-active');
+  hud.setFloorReadout('DAMAGE LAB', '1-ROOM');
 
   sceneCtrl.panKeysEnabled = true;
   gameMode = 'TURN_BASED_COMBAT';
@@ -199,6 +203,7 @@ function exitDamageLabMode(reloadDungeon = false) {
   damageLabPanel.close();
   const atBar = document.getElementById('hud-at-bar');
   if (atBar) atBar.hidden = false;
+  document.getElementById('app')?.classList.remove('is-damage-lab');
   document.getElementById('btn-damage-lab')?.classList.remove('is-active');
   if (combatManager.damageLabMode) {
     combatManager.exitDamageLab();
@@ -431,7 +436,7 @@ function selectMode(mode) {
 }
 
 function setMeleeApproachDirection(direction) {
-  meleeApproachDirection = meleeApproachDirection === direction ? null : direction;
+  meleeApproachDirection = direction === 'auto' || meleeApproachDirection === direction ? null : direction;
   const unit = combatManager.activeUnit;
   if (!unit) return;
   sceneCtrl.refreshSpatialOverlays(unit, 'melee', combatManager.units, true, meleeApproachDirection);
@@ -859,6 +864,7 @@ btnFowToggle?.addEventListener('click', toggleFogOfWar);
 
 let roomViewer = null;
 document.getElementById('btn-room-viewer')?.addEventListener('click', () => {
+  hud.closeMenuDrawer();
   if (!roomViewer) {
     roomViewer = new RoomViewer((previewRoom) => restartBattle(previewRoom, hud.getMissionOptions(), 1));
   }
@@ -872,6 +878,10 @@ document.getElementById('btn-damage-lab')?.addEventListener('click', () => {
 
 window.addEventListener('keydown', (e) => {
   if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA')) {
+    return;
+  }
+  if (hud.isMenuDrawerOpen() && e.key === 'Escape') {
+    hud.closeMenuDrawer();
     return;
   }
   if (roomViewer?.isOpen()) {

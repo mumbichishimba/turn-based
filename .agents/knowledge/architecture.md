@@ -13,7 +13,7 @@
 | Free Roam | `src/roam/freeRoamController.js`, `src/roam/patrolManager.js` | Continuous leader control and patrol AI; discrete ambush setup with individual squad moves, enemy patrol turns, detection, and per-enemy vision cones |
 | Game Data | `src/data/units.js`, `src/data/skills.js`, `src/data/basicAttacks.js`, `src/data/statuses.js`, `src/data/relics.js` | Pure immutable configs for Radiant squad, Magitech-AI enemies, skills, attacks, status types, and passive relics |
 | Scene & Assets | `src/scene/sceneController.js`, `src/scene/roomBuilder3D.js`, `src/scene/assetCache.js` | Camera orbit/pan/pitch auto-lift, floor/stair/bridge raycasting, portal arch frames, shared geometries/textures & `disposeGroup` |
-| UI / Audio / Utils | `src/ui/battleHud.js`, `src/ui/minimap.js`, `src/ui/roomViewer.js`, `src/ui/debugPanel.js`, `src/audio/soundManager.js`, `src/utils/rng.js` | HUD cards/action bar/modals, 3-stage FoW minimap, interactive 3D Room Type Viewer, F9 perf overlay, Web Audio SFX, seeded RNG & `TimeScale` |
+| UI / Audio / Utils | `src/ui/battleHud.js`, `src/ui/hudIcons.js`, `src/ui/damageLabPanel.js`, `src/ui/minimap.js`, `src/ui/roomViewer.js`, `src/ui/debugPanel.js`, `src/audio/soundManager.js`, `src/utils/rng.js` | 4-zone HUD (`#hud-top-bar` + `#hud-menu-drawer`, left `#hud-at-bar` rail, top-right `#minimap-canvas` + lower-right `#hud-combat-log-wrap`, unified `#hud-bottom-dock` with `#hud-unit-card`, `#hud-economy-card`, `#hud-action-bar` & floating `#hud-melee-tray`), SVG tactical icons/portraits, Damage Lab widget, 3D Room Viewer, F9 debug, audio SFX & RNG |
 
 ---
 

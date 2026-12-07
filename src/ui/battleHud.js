@@ -8,6 +8,22 @@ import gsap from 'gsap';
 import { gsapDuration, gsapFadeIn, gsapFadeOut } from '../utils/gsapAnimation.js';
 import { downloadActionLog } from '../utils/actionLog.js';
 import { DUNGEON_FLOOR_TYPES } from '../data/floorTypes.js';
+import { getHudIcon, getSkillIcon, getUnitPortraitSvg, getLogIcon } from './hudIcons.js';
+
+function esc(val) {
+  return String(val ?? '').replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[c]));
+}
+
+function fmtElev(val) {
+  const n = Number(val ?? 0);
+  return `y:${n}`;
+}
 
 export class BattleHUD {
   constructor(callbacks = {}) {
@@ -27,8 +43,19 @@ export class BattleHUD {
     this.atBarEl = document.getElementById('hud-at-bar');
     this.actionBarEl = document.getElementById('hud-action-bar');
     this.unitCardEl = document.getElementById('hud-unit-card');
+    this.economyCardEl = document.getElementById('hud-economy-card');
+    this.meleeTrayEl = document.getElementById('hud-melee-tray');
+    this.targetStripEl = document.getElementById('hud-target-strip');
+    this.floorReadoutEl = document.getElementById('hud-floor-readout');
+
+    this.combatLogWrapEl = document.getElementById('hud-combat-log-wrap');
     this.combatLogEl = document.getElementById('hud-combat-log');
+    this.logCountEl = document.getElementById('hud-log-count');
+    this.btnToggleLog = document.getElementById('btn-toggle-log');
     this.hoverTipEl = document.getElementById('hud-hover-tip');
+
+    this.btnHudMenu = document.getElementById('btn-hud-menu');
+    this.menuDrawerEl = document.getElementById('hud-menu-drawer');
 
     this.selectRoomType = document.getElementById('select-room-type');
     this.missionRoomGridEl = document.getElementById('mission-room-grid');
@@ -66,6 +93,10 @@ export class BattleHUD {
     this.stagedAction = null;
     this.latestPayload = null;
     this.meleeDirection = null;
+    this._lastRenderedUnitId = null;
+    this._lastStagedState = false;
+    this._lastAtSignature = '';
+    this._logCollapsed = false;
 
     this._bindEvents();
   }
@@ -95,7 +126,28 @@ export class BattleHUD {
   }
 
   setSeed(seed) {
-    if (this.seedBadgeEl) this.seedBadgeEl.textContent = `Seed: ${seed}`;
+    if (this.seedBadgeEl) this.seedBadgeEl.textContent = `SEED: #${seed}`;
+  }
+
+  setFloorReadout(primary, badge = '') {
+    if (!this.floorReadoutEl) return;
+    this.floorReadoutEl.innerHTML = `<span class="floor-main">${esc(primary)}</span>${badge ? `<span class="floor-sub">${esc(badge)}</span>` : ''}`;
+  }
+
+  isMenuDrawerOpen() {
+    return Boolean(this.menuDrawerEl && !this.menuDrawerEl.hidden);
+  }
+
+  toggleMenuDrawer(force) {
+    if (!this.menuDrawerEl) return;
+    const open = force !== undefined ? Boolean(force) : this.menuDrawerEl.hidden;
+    this.menuDrawerEl.hidden = !open;
+    this.btnHudMenu?.setAttribute('aria-expanded', open ? 'true' : 'false');
+    this.btnHudMenu?.classList.toggle('is-active', open);
+  }
+
+  closeMenuDrawer() {
+    if (this.isMenuDrawerOpen()) this.toggleMenuDrawer(false);
   }
 
   setInputMode(mode) {
@@ -130,6 +182,7 @@ export class BattleHUD {
   }
 
   closeModals() {
+    this.closeMenuDrawer();
     this.animateModalClose(this.academyModalEl);
     this.animateModalClose(this.missionModalEl);
   }
@@ -162,14 +215,34 @@ export class BattleHUD {
   }
 
   showHoverTip(text, pos) {
+    if (this.targetStripEl) {
+      this.targetStripEl.innerHTML = `<span class="target-strip-dot"></span><span class="target-strip-kicker">TARGET PREVIEW</span><span class="target-strip-msg">${esc(text)}</span>`;
+      this.targetStripEl.classList.add('is-visible');
+    }
+    if (!this.hoverTipEl || !pos) return;
     this.hoverTipEl.textContent = text;
-    this.hoverTipEl.style.left = `${pos.x + 14}px`;
-    this.hoverTipEl.style.top = `${pos.y - 12}px`;
     this.hoverTipEl.hidden = false;
+
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const rect = this.hoverTipEl.getBoundingClientRect();
+    const w = rect.width || 220;
+    const h = rect.height || 30;
+    const dockSafeBottom = vh - 148;
+    const left = Math.max(12, Math.min(pos.x + 14, vw - w - 12));
+    let top = pos.y - h - 10;
+    if (top < 54) top = Math.min(pos.y + 18, dockSafeBottom - h);
+    top = Math.max(54, Math.min(top, dockSafeBottom - h));
+    this.hoverTipEl.style.left = `${left.toFixed(0)}px`;
+    this.hoverTipEl.style.top = `${top.toFixed(0)}px`;
   }
 
   hideHoverTip() {
-    this.hoverTipEl.hidden = true;
+    if (this.hoverTipEl) this.hoverTipEl.hidden = true;
+    if (this.targetStripEl) {
+      this.targetStripEl.classList.remove('is-visible');
+      this.targetStripEl.innerHTML = '';
+    }
   }
 
   spawnFloatingNumber(worldPos, text, tone = 'damage', projectFn) {
@@ -212,34 +285,75 @@ export class BattleHUD {
     onStartAmbush = null,
     setupAvailable = false
   ) {
-    this.actionBarEl.classList.remove('is-ambush-setup');
-    const keyBadge = dungeonState ? ` · Keys ${dungeonState.keys}/2` : '';
-    const buffBadge = dungeonState?.hasteNextCombat ? ' · Haste' : '';
-    this.atBarEl.innerHTML = `<div class="at-header">FREE ROAM · Floor ${wave}/${maxWaves}${keyBadge}${buffBadge}</div>`;
+    this.latestPayload = null;
+    this.setFloorReadout(`FLOOR ${String(wave).padStart(2, '0')}/${String(maxWaves).padStart(2, '0')}`, 'ROAM');
+    if (this.meleeTrayEl) {
+      this.meleeTrayEl.hidden = true;
+      this.meleeTrayEl.innerHTML = '';
+    }
+    this.actionBarEl.classList.remove('is-combat-actions', 'is-staged-actions', 'is-ambush-setup');
+    this.atBarEl.classList.add('is-compact');
+
+    const keyBadge = dungeonState ? `Keys ${dungeonState.keys}/2` : 'Keys 0/2';
+    const buffBadge = dungeonState?.hasteNextCombat ? '<span class="at-mode-pill is-ready">HASTE</span>' : '';
+    this.atBarEl.innerHTML = `
+      <div class="at-header">FREE ROAM</div>
+      <div class="at-mode-card">
+        <div class="at-mode-title">Floor ${wave} of ${maxWaves}</div>
+        <div class="at-mode-meta">${keyBadge} ${buffBadge}</div>
+      </div>
+    `;
     this.renderUnitCard(leader);
+    this.renderEconomyCard(leader, null, { mode: 'FREE_ROAM', wave, maxWaves, dungeonState });
+    this.renderCombatLog([]);
     this.actionBarEl.innerHTML = `
-      <div class="confirm-summary">
+      <div class="roam-summary">
         <span class="action-key">EXPLORATION</span>
         <span class="action-label">WASD / Click · Shift: Sprint · 1–4: Swap</span>
-        <span class="action-meta">Leader: ${leader?.data?.name || 'Knight'}</span>
+        <span class="action-meta">Leader: ${esc(leader?.data?.name || 'Knight')}</span>
       </div>
-      <button id="btn-field-strike" class="action-btn is-primary" type="button">
-        <span class="action-key">[SPC / F]</span>
-        <span class="action-label" id="field-strike-label">Field Strike</span>
-      </button>
-      <button id="btn-start-ambush" class="action-btn" type="button" ${setupAvailable ? '' : 'disabled'}>
-        <span class="action-key">[P]</span>
-        <span class="action-label">Tactical Setup</span>
-      </button>
+      <div class="roam-actions">
+        <button id="btn-field-strike" class="action-btn is-primary" type="button">
+          <span class="action-btn-icon tone-crimson">${getHudIcon('action')}</span>
+          <span class="action-btn-copy">
+            <span class="action-key">[SPC / F]</span>
+            <span class="action-label" id="field-strike-label">Field Strike</span>
+          </span>
+        </button>
+        <button id="btn-start-ambush" class="action-btn" type="button" ${setupAvailable ? '' : 'disabled'}>
+          <span class="action-btn-icon tone-cyan">${getHudIcon('compass')}</span>
+          <span class="action-btn-copy">
+            <span class="action-key">[P]</span>
+            <span class="action-label">Tactical Setup</span>
+          </span>
+        </button>
+      </div>
     `;
     document.getElementById('btn-field-strike')?.addEventListener('click', () => onFieldStrike?.());
     document.getElementById('btn-start-ambush')?.addEventListener('click', () => onStartAmbush?.());
   }
 
   renderAmbushSetup({ units, selectedUnit, round, actedIds, busy, onSelect, onHold, onCancel, onCommit, onNextRound }) {
+    this.latestPayload = null;
+    this.setFloorReadout(`AMBUSH · CYCLE ${round}`, 'SETUP');
+    if (this.meleeTrayEl) {
+      this.meleeTrayEl.hidden = true;
+      this.meleeTrayEl.innerHTML = '';
+    }
+    this.actionBarEl.classList.remove('is-combat-actions', 'is-staged-actions');
     this.actionBarEl.classList.add('is-ambush-setup');
-    this.atBarEl.innerHTML = `<div class="at-header">AMBUSH SETUP · CYCLE ${round}</div>`;
+    this.atBarEl.classList.add('is-compact');
+
+    const readyCount = units.filter((u) => !u.isDead() && !actedIds.has(u.id)).length;
+    this.atBarEl.innerHTML = `
+      <div class="at-header">AMBUSH · C${round}</div>
+      <div class="at-mode-card is-ambush">
+        <div class="at-mode-title">${readyCount} Ready</div>
+        <div class="at-mode-meta">Move or Click Foe</div>
+      </div>
+    `;
     this.renderUnitCard(selectedUnit);
+    this.renderEconomyCard(selectedUnit, null, { mode: 'AMBUSH_SETUP', round, units, actedIds });
     const allActed = units.filter((unit) => !unit.isDead()).every((unit) => actedIds.has(unit.id));
     const roster = units.map((unit, index) => {
       const acted = unit.isDead() || actedIds.has(unit.id);
@@ -248,7 +362,7 @@ export class BattleHUD {
         <button class="ambush-unit-btn${selected ? ' is-selected' : ''}${acted ? ' is-acted' : ''}" type="button"
           data-unit-index="${index}" ${acted || busy ? 'disabled' : ''}>
           <span class="ambush-unit-index">${index + 1}</span>
-          <span class="ambush-unit-name">${unit.data.name}</span>
+          <span class="ambush-unit-name">${esc(unit.data.name)}</span>
           <span class="ambush-unit-status">${unit.isDead() ? 'DOWN' : acted ? 'SET' : 'READY'}</span>
         </button>
       `;
@@ -257,15 +371,15 @@ export class BattleHUD {
       <div class="ambush-setup-panel">
         <div class="ambush-setup-heading">
           <span>SETUP · CYCLE ${round}</span>
-          <span>Move or hold each squad member; click an enemy or press F to attack and enter combat.</span>
+          <span>Position squad members or strike a patrolling enemy directly.</span>
         </div>
         <div class="ambush-unit-roster">${roster}</div>
         <div class="ambush-setup-actions">
           <button id="btn-ambush-hold" class="action-btn" type="button" ${busy || !selectedUnit || actedIds.has(selectedUnit.id) ? 'disabled' : ''}>
-            <span class="action-key">[H]</span><span class="action-label">Hold Position</span>
+            <span class="action-key">[H]</span><span class="action-label">Hold</span>
           </button>
           <button id="btn-ambush-cancel" class="action-btn" type="button" ${busy ? 'disabled' : ''}>
-            <span class="action-label">Cancel Setup</span>
+            <span class="action-key">[ESC]</span><span class="action-label">Cancel</span>
           </button>
           ${allActed
             ? `<button id="btn-ambush-next" class="action-btn" type="button" ${busy ? 'disabled' : ''}>
@@ -336,9 +450,19 @@ export class BattleHUD {
 
   render(payload) {
     this.latestPayload = payload;
+    this.atBarEl.classList.remove('is-compact');
+    if (payload.damageLabMode) {
+      this.setFloorReadout('DAMAGE LAB', '1-ROOM');
+    } else {
+      const waveNum = payload.wave || 1;
+      const maxW = payload.maxWaves || 3;
+      this.setFloorReadout(`FLOOR ${String(waveNum).padStart(2, '0')}/${String(maxW).padStart(2, '0')}`, 'COMBAT');
+    }
+
     this.renderATBar(payload.turnOrder || [], payload.wave || 1, payload.maxWaves || 3);
-    this.renderActionBar(payload.activeUnit, payload.state);
     this.renderUnitCard(payload.activeUnit);
+    this.renderEconomyCard(payload.activeUnit, payload.state);
+    this.renderActionBar(payload.activeUnit, payload.state);
     this.renderCombatLog(payload.logs || []);
 
     if (payload.state === CombatState.BATTLE_END) {
@@ -368,28 +492,46 @@ export class BattleHUD {
   }
 
   renderATBar(turnOrder, wave = 1, maxWaves = 3) {
-    const bonusLabels = { CRIT: 'CRIT', HEAL: 'HEAL +25%', ZERO_AP: 'ZERO AP' };
+    const bonusLabels = { CRIT: 'CRIT', HEAL: 'HEAL', ZERO_AP: '0 AP' };
+    const sig = turnOrder.map((e) => `${e.id}:${e.at}:${e.isGhost ? 1 : 0}`).join('|');
+    const shouldAnimate = sig !== this._lastAtSignature;
+    this._lastAtSignature = sig;
+
     const rows = turnOrder
       .map((entry, i) => {
+        const isCurrent = i === 0 && !entry.isGhost;
+        const isEnemy = entry.faction === Faction.MAGITECH_AI && !entry.isDummy;
         const cls = [
           'at-slot',
-          i === 0 && !entry.isGhost ? 'is-current' : '',
+          isCurrent ? 'is-current' : '',
           entry.isGhost ? 'is-ghost' : '',
-          entry.kind === 'rift' ? 'is-rift' : entry.faction === Faction.MAGITECH_AI ? 'is-enemy' : ''
+          entry.kind === 'rift' ? 'is-rift' : entry.isDummy ? 'is-dummy' : isEnemy ? 'is-enemy' : 'is-radiant'
         ]
           .filter(Boolean)
           .join(' ');
-        const hex = `#${entry.color.toString(16).padStart(6, '0')}`;
         const badge = entry.bonus
           ? `<span class="at-bonus-badge ${entry.bonus.toLowerCase()}">${bonusLabels[entry.bonus]}</span>`
           : '';
-        const atLabel = entry.isGhost ? `+${entry.at} AT (NEXT)` : `AT ${entry.at}`;
+        const atLabel = entry.isGhost ? `+${entry.at}` : `AT ${entry.at}`;
+        const hpPct =
+          entry.hp != null && entry.maxHp > 0
+            ? Math.max(0, Math.min(100, (entry.hp / entry.maxHp) * 100))
+            : null;
+        const hpCls = entry.isDummy ? 'dummy' : isEnemy ? 'enemy' : 'radiant';
+
         return `
-          <div class="${cls}">
-            <span class="at-dot" style="background:${hex}; box-shadow:0 0 8px ${hex}"></span>
+          <div class="${cls}" title="${esc(entry.name)} · ${atLabel} · ${fmtElev(entry.elevation)}">
+            <span class="at-rank">${i + 1}</span>
+            <div class="at-portrait-wrap">
+              ${getUnitPortraitSvg(entry.archetype, entry.faction)}
+              ${hpPct !== null ? `<span class="at-hp-track"><span class="at-hp-fill ${hpCls}" style="width:${hpPct.toFixed(0)}%"></span></span>` : ''}
+            </div>
             <div class="at-info">
-              <span class="at-name">${entry.name}</span>
-              <span class="at-meta">${entry.kind === 'rift' ? '3×3 BLAST' : 'UNIT'} · ${atLabel}</span>
+              <span class="at-name">${esc(entry.name)}</span>
+              <span class="at-meta-row">
+                <span class="at-elev">${fmtElev(entry.elevation)}</span>
+                <span class="at-at">${atLabel}</span>
+              </span>
             </div>
             ${badge}
           </div>
@@ -397,188 +539,400 @@ export class BattleHUD {
       })
       .join('');
 
-    this.atBarEl.innerHTML = `<div class="at-header">AT Timeline · Wave ${wave}/${maxWaves}</div>${rows}`;
-    gsap.fromTo(this.atBarEl.querySelectorAll('.at-slot'), {
-      opacity: 0,
-      x: -8
-    }, {
-      opacity: 1,
-      x: 0,
-      duration: gsapDuration(180),
-      stagger: 0.025,
-      ease: 'power2.out'
+    this.atBarEl.innerHTML = `<div class="at-header"><span>AT ORDER</span><span class="at-wave-tag">W${wave}/${maxWaves}</span></div><div class="at-list">${rows}</div>`;
+    if (shouldAnimate) {
+      gsap.fromTo(this.atBarEl.querySelectorAll('.at-slot'), {
+        opacity: 0.4,
+        x: -6
+      }, {
+        opacity: 1,
+        x: 0,
+        duration: gsapDuration(160),
+        stagger: 0.02,
+        ease: 'power2.out'
+      });
+    }
+  }
+
+  _renderMeleeTray(visible) {
+    if (!this.meleeTrayEl) return;
+    if (!visible) {
+      this.meleeTrayEl.hidden = true;
+      this.meleeTrayEl.innerHTML = '';
+      return;
+    }
+    this.meleeTrayEl.hidden = false;
+    const dirs = [
+      { key: 'auto', label: 'Auto' },
+      { key: 'N', label: 'N' },
+      { key: 'E', label: 'E' },
+      { key: 'S', label: 'S' },
+      { key: 'W', label: 'W' }
+    ];
+    this.meleeTrayEl.innerHTML = `
+      <span class="melee-tray-label">ATTACK FROM</span>
+      ${dirs
+        .map((d) => {
+          const active = d.key === 'auto' ? !this.meleeDirection : this.meleeDirection === d.key;
+          return `<button class="melee-dir-btn ${active ? 'is-active' : ''}" data-act="melee-direction:${d.key}" type="button">${d.label}</button>`;
+        })
+        .join('')}
+    `;
+    this.meleeTrayEl.querySelectorAll('.melee-dir-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const direction = btn.dataset.act.slice(16);
+        this.meleeDirection = direction === 'auto' || this.meleeDirection === direction ? null : direction;
+        this.onActionSelected?.(btn.dataset.act);
+        if (this.latestPayload) {
+          this.renderActionBar(this.latestPayload.activeUnit, this.latestPayload.state);
+        } else {
+          this._renderMeleeTray(true);
+        }
+      });
     });
   }
 
   renderActionBar(unit, state) {
     const isPlayerTurn = unit && unit.data.faction === Faction.RADIANT && state === CombatState.PLAYER_INPUT;
+    const isMelee = Boolean(isPlayerTurn && !this.stagedAction && this.inputMode === 'melee');
+    this._renderMeleeTray(isMelee);
+
+    const prevUnitId = this._lastRenderedUnitId;
+    const prevStaged = this._lastStagedState;
+    const unitChanged = (unit?.id || null) !== prevUnitId;
+    const stagedChanged = Boolean(this.stagedAction) !== prevStaged;
+    this._lastRenderedUnitId = unit?.id || null;
+    this._lastStagedState = Boolean(this.stagedAction);
 
     if (!isPlayerTurn) {
+      this.actionBarEl.classList.remove('is-combat-actions', 'is-staged-actions', 'is-ambush-setup');
       const msg =
         state === CombatState.AI_THINKING
           ? 'Magitech-AI executing turn…'
           : state === CombatState.EXECUTING_ACTION
           ? 'Resolving action…'
           : 'Advancing AT Timeline…';
-      this.actionBarEl.innerHTML = `<div class="action-label" style="padding:8px 16px;color:var(--ink-secondary)">${msg}</div>`;
+      this.actionBarEl.innerHTML = `<div class="action-wait-banner">${getHudIcon('wait', 'tone-cyan')}<span>${msg}</span></div>`;
       return;
     }
 
     if (this.stagedAction) {
+      this.actionBarEl.classList.remove('is-combat-actions', 'is-ambush-setup');
+      this.actionBarEl.classList.add('is-staged-actions');
       this.actionBarEl.innerHTML = `
         <div class="confirm-summary">
           <span class="action-key">STAGED ACTION</span>
-          <span class="action-label">${this.stagedAction.label}</span>
-          <span class="action-meta">+${this.stagedAction.atDelay} AT</span>
+          <span class="action-label">${esc(this.stagedAction.label)}</span>
+          <span class="action-meta">+${this.stagedAction.atDelay} AT Delay</span>
         </div>
-        <button id="btn-confirm-staged" class="action-btn is-primary" type="button">
-          <span class="action-key">[SPC / CLICK]</span>
-          <span class="action-label">Confirm</span>
-        </button>
-        <button id="btn-cancel-staged" class="action-btn" type="button" style="min-width:82px">
-          <span class="action-key">[ESC / RMB]</span>
-          <span class="action-label">Cancel</span>
-        </button>
+        <div class="confirm-buttons">
+          <button id="btn-confirm-staged" class="action-btn is-primary" type="button">
+            <span class="action-btn-icon tone-cyan">${getHudIcon('action')}</span>
+            <span class="action-btn-copy">
+              <span class="action-key">[SPC / CLICK]</span>
+              <span class="action-label">Confirm</span>
+            </span>
+          </button>
+          <button id="btn-cancel-staged" class="action-btn" type="button">
+            <span class="action-btn-copy">
+              <span class="action-key">[ESC / RMB]</span>
+              <span class="action-label">Cancel</span>
+            </span>
+          </button>
+        </div>
       `;
       document.getElementById('btn-confirm-staged')?.addEventListener('click', () => this.onConfirmAction?.());
       document.getElementById('btn-cancel-staged')?.addEventListener('click', () => this.onCancelAction?.());
       return;
     }
 
+    this.actionBarEl.classList.remove('is-staged-actions', 'is-ambush-setup');
+    this.actionBarEl.classList.add('is-combat-actions');
+
     const proj = BASIC_ATTACKS[unit.data.basicProjectile];
     const melee = BASIC_ATTACKS[unit.data.basicMelee];
     const pinned = unit.hasStatus(StatusType.PINNED);
-    const freeLabel = unit.hasZeroApAvailable ? '0 AP (FREE)' : null;
+    const freeLabel = unit.hasZeroApAvailable ? 'FREE' : null;
     const moveRng = unit.getEffectiveMoveRange();
 
-    this.actionBarEl.innerHTML = `
-      <button class="action-btn ${this.inputMode === 'move' ? 'is-active' : ''}" data-act="move" ${!unit.canMove ? 'disabled' : ''}>
-        <span class="action-key">[1] MOVE</span>
-        <span class="action-label">${unit.canMove && unit.canAct ? 'Move / Sprint' : 'Move'}</span>
-        <span class="action-meta">${unit.canMove && unit.canAct ? `1 Move: ${moveRng} · Sprint: ${moveRng * 2}` : `1 Move · ${moveRng} tiles`}</span>
-      </button>
-      <button class="action-btn ${this.inputMode === 'projectile' ? 'is-active' : ''}" data-act="projectile" title="${proj.desc}" ${!unit.canAct ? 'disabled' : ''}>
-        <span class="action-key">[2] RANGED</span>
-        <span class="action-label">${proj.name}</span>
-        <span class="action-meta">Action · ${proj.baseDamageOverride} DMG · Rng ${proj.range}</span>
-      </button>
-      <button class="action-btn ${this.inputMode === 'melee' ? 'is-active' : ''}" data-act="melee" title="${melee.desc}" ${!unit.canAct ? 'disabled' : ''}>
-        <span class="action-key">[3] MELEE</span>
-        <span class="action-label">${melee.name}</span>
-        <span class="action-meta">Action · ${melee.baseDamageOverride} DMG · Rng 1</span>
-      </button>
-      ${this.inputMode === 'melee' ? `
-      <div class="melee-direction-controls" aria-label="Melee approach direction">
-        <span class="action-key">ATTACK FROM</span>
-        ${['N', 'E', 'S', 'W'].map((direction) => `
-          <button class="action-btn melee-direction-btn ${this.meleeDirection === direction ? 'is-active' : ''}" data-act="melee-direction:${direction}" type="button">
-            <span class="action-label">${direction}</span>
-          </button>`).join('')}
-      </div>
-      ` : ''}
-      <button class="action-btn" data-act="overwatch" ${!unit.canAct || pinned ? 'disabled' : ''}>
-        <span class="action-key">[4] OW</span>
-        <span class="action-label">Overwatch</span>
-        <span class="action-meta">${pinned ? 'PINNED' : 'Ends Turn'}</span>
-      </button>
-      <button class="action-btn" data-act="hunker" title="Doubles active cover mitigation + 1T status resistance (0 CD)" ${!unit.canAct ? 'disabled' : ''}>
-        <span class="action-key">[H] GUARD</span>
-        <span class="action-label">Hunker</span>
-        <span class="action-meta">2× Cover</span>
-      </button>
-      ${unit.data.skills
-        .map((sid, idx) => {
-          const sk = SKILLS[sid];
-          if (!sk) return '';
-          const cd = unit.cooldowns.get(sk.id) || 0;
-          const tag = sk.isSupport ? 'SUPPORT' : `SKILL ${idx + 1}`;
-          return `
-      <button class="action-btn ${this.inputMode === `skill:${sk.id}` ? 'is-active' : ''}" data-act="skill${idx}" title="${sk.desc}" ${!unit.canUseSkill(sk.id) ? 'disabled' : ''}>
-        <span class="action-key">[${5 + idx}] ${tag}</span>
-        <span class="action-label">${sk.name}</span>
-        <span class="action-meta ${cd > 0 ? 'cd' : ''}">${cd > 0 ? `CD ${cd}` : (freeLabel ?? `${sk.apCost} AP`)}</span>
+    const projIcon = getSkillIcon(proj);
+    const meleeIcon = getSkillIcon(melee);
+    const projDmg = proj.basePower ?? proj.baseDamageOverride;
+    const meleeDmg = melee.basePower ?? melee.baseDamageOverride;
+
+    const skillCards = unit.data.skills
+      .map((sid, idx) => {
+        const sk = SKILLS[sid];
+        if (!sk) return '';
+        const cd = unit.cooldowns.get(sk.id) || 0;
+        const iconObj = getSkillIcon(sk);
+        const costText = cd > 0 ? `CD ${cd}` : (freeLabel ?? `${sk.apCost}AP`);
+        const metaRight = sk.isSupport
+          ? 'SUPP'
+          : sk.basePower
+          ? `${sk.basePower} PWR`
+          : `R${sk.range}`;
+        return `
+      <button class="action-card ${this.inputMode === `skill:${sk.id}` ? 'is-active' : ''} ${iconObj.tone}" data-act="skill${idx}" title="${esc(sk.desc)}" ${!unit.canUseSkill(sk.id) ? 'disabled' : ''}>
+        <span class="card-top-row">
+          <span class="card-key">${5 + idx}</span>
+          <span class="card-cost ${cd > 0 ? 'is-cd' : freeLabel ? 'is-free' : ''}">${costText}</span>
+        </span>
+        <span class="card-icon-wrap">${iconObj.svg}</span>
+        <span class="card-title">${esc(sk.name)}</span>
+        <span class="card-sub">${metaRight}</span>
       </button>`;
-        })
-        .join('')}
-      <button class="action-btn" data-act="wait" style="min-width:68px">
-        <span class="action-key">[SPC]</span>
-        <span class="action-label">Wait</span>
-        <span class="action-meta">+15 AT</span>
-      </button>
+      })
+      .join('');
+
+    this.actionBarEl.innerHTML = `
+      <div class="action-utility-grid">
+        <button class="util-btn ${this.inputMode === 'move' ? 'is-active' : ''}" data-act="move" title="Move or Sprint" ${!unit.canMove ? 'disabled' : ''}>
+          <span class="util-icon tone-cyan">${getHudIcon('move')}</span>
+          <span class="util-copy">
+            <span class="util-title">Move <kbd>1</kbd></span>
+            <span class="util-meta">${unit.canMove && unit.canAct ? `${moveRng}/${moveRng * 2}t` : `${moveRng}t`}</span>
+          </span>
+        </button>
+        <button class="util-btn" data-act="overwatch" title="${pinned ? 'Blocked while Pinned' : 'Reaction fire on enemy movement (Ends Turn)'}" ${!unit.canAct || pinned ? 'disabled' : ''}>
+          <span class="util-icon tone-amber">${getHudIcon('overwatch')}</span>
+          <span class="util-copy">
+            <span class="util-title">Watch <kbd>4</kbd></span>
+            <span class="util-meta">${pinned ? 'PINNED' : 'End Turn'}</span>
+          </span>
+        </button>
+        <button class="util-btn" data-act="hunker" title="Doubles active cover defense + status resistance" ${!unit.canAct ? 'disabled' : ''}>
+          <span class="util-icon tone-amber">${getHudIcon('hunker')}</span>
+          <span class="util-copy">
+            <span class="util-title">Hunker <kbd>H</kbd></span>
+            <span class="util-meta">2× Cover</span>
+          </span>
+        </button>
+        <button class="util-btn" data-act="wait" title="End turn early (+15 AT)">
+          <span class="util-icon tone-cyan">${getHudIcon('wait')}</span>
+          <span class="util-copy">
+            <span class="util-title">Wait <kbd>SPC</kbd></span>
+            <span class="util-meta">+15 AT</span>
+          </span>
+        </button>
+      </div>
+      <span class="action-divider" aria-hidden="true"></span>
+      <div class="action-skills-strip">
+        <button class="action-card ${this.inputMode === 'projectile' ? 'is-active' : ''} ${projIcon.tone}" data-act="projectile" title="${esc(proj.desc)}" ${!unit.canAct ? 'disabled' : ''}>
+          <span class="card-top-row">
+            <span class="card-key">2</span>
+            <span class="card-cost">1AP</span>
+          </span>
+          <span class="card-icon-wrap">${projIcon.svg}</span>
+          <span class="card-title">${esc(proj.name)}</span>
+          <span class="card-sub">${projDmg} PWR · R${proj.range}</span>
+        </button>
+        <button class="action-card ${this.inputMode === 'melee' ? 'is-active' : ''} ${meleeIcon.tone}" data-act="melee" title="${esc(melee.desc)}" ${!unit.canAct ? 'disabled' : ''}>
+          <span class="card-top-row">
+            <span class="card-key">3</span>
+            <span class="card-cost">1AP</span>
+          </span>
+          <span class="card-icon-wrap">${meleeIcon.svg}</span>
+          <span class="card-title">${esc(melee.name)}</span>
+          <span class="card-sub">${meleeDmg} PWR · R1</span>
+        </button>
+        ${skillCards}
+      </div>
     `;
 
-    this.actionBarEl.querySelectorAll('.action-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        if (btn.dataset.act?.startsWith('melee-direction:')) {
-          const direction = btn.dataset.act.slice(16);
-          this.meleeDirection = this.meleeDirection === direction ? null : direction;
-        }
-        this.onActionSelected?.(btn.dataset.act);
-        if (btn.dataset.act?.startsWith('melee-direction:')) this.renderActionBar(unit, state);
+    this.actionBarEl.querySelectorAll('[data-act]').forEach((btn) => {
+      btn.addEventListener('click', () => this.onActionSelected?.(btn.dataset.act));
+    });
+
+    if (unitChanged || stagedChanged) {
+      gsap.fromTo(this.actionBarEl.querySelectorAll('.util-btn, .action-card'), {
+        opacity: 0.5,
+        y: 5
+      }, {
+        opacity: 1,
+        y: 0,
+        duration: gsapDuration(140),
+        stagger: 0.015,
+        ease: 'power2.out'
       });
-    });
-    gsap.fromTo(this.actionBarEl.querySelectorAll('.action-btn'), {
-      opacity: 0,
-      y: 6
-    }, {
-      opacity: 1,
-      y: 0,
-      duration: gsapDuration(160),
-      stagger: 0.018,
-      ease: 'power2.out'
-    });
+    }
   }
 
   renderUnitCard(unit) {
+    if (!this.unitCardEl) return;
     if (!unit) {
-      this.unitCardEl.innerHTML = `<div class="ap-label">Advancing timeline…</div>`;
+      this.unitCardEl.innerHTML = `<div class="hud-pod-tab">ACTIVE UNIT</div><div class="unit-card-empty">Advancing timeline…</div>`;
       return;
     }
-    const isEnemy = unit.data.faction === Faction.MAGITECH_AI;
-    const pips = [0, 1].map((i) => `<span class="ap-pip ${i < unit.ap ? 'filled' : ''}"></span>`).join('');
-    const statusTags = unit.statuses
-      .map((s) => `<span class="plate-tag debuff">${s.type.replace('_', ' ')} (${s.turnsLeft})</span>`)
-      .join('');
+
+    const isDummy = Boolean(unit.isDummy);
+    const isEnemy = unit.data.faction === Faction.MAGITECH_AI && !isDummy;
+    const tabLabel = isDummy ? 'DUMMY TARGET' : isEnemy ? 'HOSTILE UNIT' : 'ACTIVE UNIT';
+    const elev = unit.grid?.getElevation?.(unit.gridPos?.x ?? 0, unit.gridPos?.y ?? 0, unit.surfaceId) ?? 0;
+
+    const hpPct = Math.max(0, Math.min(100, (unit.hp / Math.max(1, unit.maxHp)) * 100));
+    const armor = unit.getEffectiveArmor ? unit.getEffectiveArmor() : (unit.armor ?? 0);
+    const shield = unit.shield ?? 0;
+    const shdArmMax = Math.max(10, shield + armor, 6);
+    const shdPct = Math.min(100, (shield / shdArmMax) * 100);
 
     const resolved = unit.getResolvedStats ? unit.getResolvedStats() : null;
-    const attrTag = resolved
-      ? `<div class="unit-statuses"><span class="plate-tag">${isEnemy ? (unit.data.enemyCategory || 'AI') : `STR ${resolved.str} · DEX ${resolved.dex} · INT ${resolved.int} · FAI ${resolved.fai}`}</span><span class="plate-tag">EVA ${resolved.evasion}% · CRT ${resolved.critChance}%</span></div>`
+    const aim = unit.getEffectiveAim ? unit.getEffectiveAim() : (resolved?.aim ?? 75);
+    const mov = unit.getEffectiveMoveRange ? unit.getEffectiveMoveRange() : (resolved?.moveRange ?? 4);
+    const eva = resolved?.evasion ?? 5;
+    const crt = resolved?.critChance ?? 10;
+
+    const attrChips = resolved
+      ? isEnemy || isDummy
+        ? `<span class="unit-attr-tag">${esc(unit.data.enemyCategory || 'AI')}</span>`
+        : `<span class="unit-attr-tag">STR ${resolved.str} · DEX ${resolved.dex} · INT ${resolved.int} · FAI ${resolved.fai}</span>`
       : '';
 
+    const statusTags = (unit.statuses || [])
+      .map((s) => `<span class="unit-status-chip">${esc(s.type.replace('_', ' '))} ${s.turnsLeft}T</span>`)
+      .join('');
+
     this.unitCardEl.innerHTML = `
-      <div class="unit-card-head">
-        <span class="unit-card-name">${unit.data.name}</span>
-        <span class="unit-card-faction ${isEnemy ? 'enemy' : ''}">${isEnemy ? 'Magitech-AI' : 'Radiant'}</span>
+      <div class="hud-pod-tab ${isEnemy ? 'is-enemy' : ''}">${tabLabel}</div>
+      <div class="unit-card-top">
+        <div class="unit-portrait-box ${isEnemy ? 'is-enemy' : ''}">
+          ${getUnitPortraitSvg(unit.data?.archetype, unit.data?.faction)}
+        </div>
+        <div class="unit-id-col">
+          <div class="unit-card-head">
+            <span class="unit-card-name">${esc(unit.data.name)}</span>
+            <span class="unit-elev-pill">${fmtElev(elev)}</span>
+          </div>
+          <div class="unit-bars-stack">
+            <div class="vital-row">
+              <span class="vital-icon tone-crimson">${getHudIcon('health')}</span>
+              <div class="vital-track"><div class="vital-fill hp" style="width:${hpPct.toFixed(0)}%"></div></div>
+              <span class="vital-val">${unit.hp}/${unit.maxHp}</span>
+            </div>
+            <div class="vital-row">
+              <span class="vital-icon tone-cyan">${getHudIcon('shield')}</span>
+              <div class="vital-track"><div class="vital-fill shield" style="width:${shdPct.toFixed(0)}%"></div></div>
+              <span class="vital-val">SHD ${shield} · ARM ${armor}</span>
+            </div>
+          </div>
+        </div>
       </div>
-      <div class="ap-row">
-        <span class="ap-label">ACTION POINTS</span>
-        <div class="ap-pips">${pips}</div>
+      <div class="unit-telemetry-row">
+        <span>AIM <strong>${aim}%</strong></span>
+        <span>EVA <strong>${eva}%</strong></span>
+        <span>CRT <strong>${crt}%</strong></span>
+        <span>MOV <strong>${mov}</strong></span>
+        <span>SPD <strong>${unit.spd}</strong></span>
       </div>
-      <div class="unit-stats-grid">
-        <div class="unit-stat">HP <strong>${unit.hp}/${unit.maxHp}</strong></div>
-        <div class="unit-stat">ARM <strong>${unit.getEffectiveArmor()}</strong></div>
-        <div class="unit-stat">SHD <strong>${unit.shield}</strong></div>
-        <div class="unit-stat">AIM <strong>${unit.getEffectiveAim()}%</strong></div>
-        <div class="unit-stat">MOV <strong>${unit.getEffectiveMoveRange()}</strong></div>
-        <div class="unit-stat">SPD <strong>${unit.spd}</strong></div>
+      <div class="unit-card-footer">
+        ${attrChips}
+        ${statusTags}
       </div>
-      ${attrTag}
-      ${statusTags ? `<div class="unit-statuses">${statusTags}</div>` : ''}
     `;
-    gsap.fromTo(this.unitCardEl.querySelectorAll('.unit-stat'), {
-      opacity: 0.45
-    }, {
-      opacity: 1,
-      duration: gsapDuration(180),
-      stagger: 0.012,
-      ease: 'power1.out'
-    });
+  }
+
+  renderEconomyCard(unit, _state, modeMeta = null) {
+    if (!this.economyCardEl) return;
+
+    if (modeMeta?.mode === 'FREE_ROAM') {
+      const keys = modeMeta.dungeonState?.keys ?? 0;
+      const haste = modeMeta.dungeonState?.hasteNextCombat;
+      this.economyCardEl.innerHTML = `
+        <div class="hud-pod-tab">EXPLORATION</div>
+        <div class="econ-tiles">
+          <div class="econ-tile is-move">
+            <span class="econ-num">${modeMeta.wave}/${modeMeta.maxWaves}</span>
+            <span class="econ-lbl">FLOOR</span>
+          </div>
+          <div class="econ-tile ${keys >= 1 ? 'is-action' : 'is-spent'}">
+            <span class="econ-num">${keys}/2</span>
+            <span class="econ-lbl">KEYS</span>
+          </div>
+        </div>
+        <div class="econ-gauge-row">
+          <span class="econ-gauge-lbl">ROAM</span>
+          <span class="econ-gauge-val">${haste ? 'HASTE READY' : '1–4 LEADER'}</span>
+        </div>
+      `;
+      return;
+    }
+
+    if (modeMeta?.mode === 'AMBUSH_SETUP') {
+      const units = modeMeta.units || [];
+      const total = units.filter((u) => !u.isDead()).length;
+      const ready = units.filter((u) => !u.isDead() && !modeMeta.actedIds?.has(u.id)).length;
+      this.economyCardEl.innerHTML = `
+        <div class="hud-pod-tab is-amber">AMBUSH SETUP</div>
+        <div class="econ-tiles">
+          <div class="econ-tile is-move">
+            <span class="econ-num">C${modeMeta.round}</span>
+            <span class="econ-lbl">CYCLE</span>
+          </div>
+          <div class="econ-tile ${ready > 0 ? 'is-action' : 'is-spent'}">
+            <span class="econ-num">${ready}/${total}</span>
+            <span class="econ-lbl">READY</span>
+          </div>
+        </div>
+        <div class="econ-gauge-row">
+          <span class="econ-gauge-lbl">ORDER</span>
+          <span class="econ-gauge-val">STEALTH PHASE</span>
+        </div>
+      `;
+      return;
+    }
+
+    if (!unit) {
+      this.economyCardEl.innerHTML = `<div class="hud-pod-tab">TURN ECONOMY</div><div class="unit-card-empty">Timeline…</div>`;
+      return;
+    }
+
+    const apPct = Math.max(0, Math.min(100, ((unit.ap || 0) / 2) * 100));
+    const bonusChip = unit.hasAtCritBonus
+      ? '<span class="econ-bonus">AT CRIT</span>'
+      : unit.hasZeroApAvailable
+      ? '<span class="econ-bonus">0 AP</span>'
+      : '';
+
+    this.economyCardEl.innerHTML = `
+      <div class="hud-pod-tab">TURN ECONOMY</div>
+      <div class="econ-tiles">
+        <div class="econ-tile ${unit.canMove ? 'is-move' : 'is-spent'}">
+          <span class="econ-top">
+            <span class="econ-icon">${getHudIcon('move')}</span>
+            <span class="econ-num">${unit.canMove ? '1' : '0'}</span>
+          </span>
+          <span class="econ-lbl">MOVE</span>
+          <span class="econ-sub">${unit.getEffectiveMoveRange()} tiles</span>
+        </div>
+        <div class="econ-tile ${unit.canAct ? 'is-action' : 'is-spent'}">
+          <span class="econ-top">
+            <span class="econ-icon">${getHudIcon('action')}</span>
+            <span class="econ-num">${unit.canAct ? '1' : '0'}</span>
+          </span>
+          <span class="econ-lbl">ACTION</span>
+          <span class="econ-sub">${unit.hasZeroApAvailable ? 'FREE' : unit.canAct ? 'READY' : 'USED'}</span>
+        </div>
+      </div>
+      <div class="econ-gauge-row">
+        <span class="econ-gauge-lbl">AP</span>
+        <div class="econ-gauge-track"><div class="econ-gauge-fill" style="width:${apPct.toFixed(0)}%"></div></div>
+        <span class="econ-gauge-val">${unit.ap}/2</span>
+        ${bonusChip}
+      </div>
+    `;
   }
 
   renderCombatLog(logs) {
-    this.combatLogEl.innerHTML = logs
-      .slice(0, 12)
-      .map((l) => `<div class="log-line ${l.tone}">${l.text}</div>`)
+    if (this.combatLogWrapEl) {
+      this.combatLogWrapEl.hidden = !logs || logs.length === 0;
+    }
+    if (this.logCountEl) {
+      this.logCountEl.textContent = String(logs?.length || 0);
+    }
+    if (!this.combatLogEl) return;
+    this.combatLogEl.innerHTML = (logs || [])
+      .slice(0, 16)
+      .map((l) => `<div class="log-line ${l.tone || 'system'}">${getLogIcon(l.tone)}<span class="log-text">${esc(l.text)}</span></div>`)
       .join('');
   }
 
@@ -599,7 +953,7 @@ export class BattleHUD {
       const tags = [];
       if (u.isOverwatching) tags.push('<span class="plate-tag overwatch">OW</span>');
       for (const st of u.statuses) {
-        tags.push(`<span class="plate-tag debuff">${st.type.slice(0, 4)}</span>`);
+        tags.push(`<span class="plate-tag debuff">${esc(st.type.slice(0, 4))}</span>`);
       }
 
       let alertHtml = '';
@@ -621,7 +975,7 @@ export class BattleHUD {
 
       html += `
         <div class="unit-plate" style="left:${screen.x.toFixed(1)}px;top:${screen.y.toFixed(1)}px;">
-          <span class="plate-name">${u.data.name}</span>
+          <span class="plate-name">${esc(u.data.name)}</span>
           <div class="plate-bars">
             <div class="plate-hp-track"><div class="plate-hp-fill ${factionCls}" style="width:${pct}%"></div></div>
             ${u.shield > 0 ? `<span class="plate-shield-badge">+${u.shield}</span>` : ''}
@@ -659,7 +1013,7 @@ export class BattleHUD {
   renderRelicPills(relics) {
     if (!this.relicPillsEl) return;
     this.relicPillsEl.innerHTML = (relics || [])
-      .map((r) => `<span class="relic-pill" title="${r.desc}">${r.name}</span>`)
+      .map((r) => `<span class="relic-pill" title="${esc(r.desc)}">${esc(r.name)}</span>`)
       .join('');
   }
 
@@ -672,9 +1026,9 @@ export class BattleHUD {
       .map(
         (r) => `
       <button class="relic-card" data-relic="${r.id}" type="button">
-        <strong>${r.name}</strong>
-        <span class="relic-card-tag">${r.short}</span>
-        <p>${r.desc}</p>
+        <strong>${esc(r.name)}</strong>
+        <span class="relic-card-tag">${esc(r.short)}</span>
+        <p>${esc(r.desc)}</p>
       </button>`
       )
       .join('');
@@ -694,6 +1048,24 @@ export class BattleHUD {
   }
 
   _bindEvents() {
+    this.btnHudMenu?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleMenuDrawer();
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!this.isMenuDrawerOpen()) return;
+      if (this.menuDrawerEl?.contains(e.target) || this.btnHudMenu?.contains(e.target)) return;
+      this.closeMenuDrawer();
+    });
+
+    this.btnToggleLog?.addEventListener('click', () => {
+      this._logCollapsed = !this._logCollapsed;
+      this.combatLogWrapEl?.classList.toggle('is-collapsed', this._logCollapsed);
+      this.btnToggleLog.textContent = this._logCollapsed ? 'Show' : 'Hide';
+      this.btnToggleLog.setAttribute('aria-expanded', this._logCollapsed ? 'false' : 'true');
+    });
+
     this.btnSpeed?.addEventListener('click', () => {
       const next = TimeScale.speed === 1 ? 2 : 1;
       TimeScale.speed = next;
@@ -702,6 +1074,7 @@ export class BattleHUD {
     });
 
     this.btnAcademy?.addEventListener('click', () => {
+      this.closeMenuDrawer();
       this._renderAcademyTab(this.activeAcademyTab);
       this.animateModalOpen(this.academyModalEl);
     });
@@ -713,6 +1086,7 @@ export class BattleHUD {
     });
 
     this.btnMissionSetup?.addEventListener('click', () => {
+      this.closeMenuDrawer();
       this.selectedRoom = this.selectRoomType.value;
       this.missionModalEl.querySelectorAll('#mission-room-grid .mission-card').forEach((c) => {
         c.classList.toggle('is-selected', c.dataset.room === this.selectedRoom);
@@ -749,6 +1123,7 @@ export class BattleHUD {
     });
 
     this.btnNewMap?.addEventListener('click', () => {
+      this.closeMenuDrawer();
       this.onRoomChange?.(this.selectRoomType.value, this.getMissionOptions());
     });
 
