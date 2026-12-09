@@ -147,7 +147,11 @@ export function updateFormationFollowers(
 
       // Face movement direction on XZ
       if (_delta.x * _delta.x + _delta.z * _delta.z > 0.0004) {
-        unit.mesh.rotation.y = Math.atan2(_delta.x, _delta.z);
+        if (unit.unitRef?.faceWorldDirection) {
+          unit.unitRef.faceWorldDirection(_delta.x, _delta.z);
+        } else {
+          unit.mesh.rotation.y = Math.atan2(_delta.x, _delta.z);
+        }
       }
     }
 

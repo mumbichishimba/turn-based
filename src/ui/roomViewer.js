@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GridManager } from '../battle/gridManager.js';
 import { ROOM_ARCHETYPES, generateSingleRoomPreview } from '../battle/dungeonGenerator.js';
+import { LANDMARK_STRUCTURES } from '../dungeon/structures/structureRegistry.js';
+import { buildStandaloneFixedStructureRoom } from '../dungeon/fixedStructureRoom.js';
 
 export class RoomViewer {
   constructor(onSpawnRoom, opts = {}) {
@@ -19,7 +21,7 @@ export class RoomViewer {
     this.btnExterior = document.getElementById('btn-room-viewer-exterior');
 
     if (this.modalTitleEl) {
-      this.modalTitleEl.textContent = `3D Room Type Viewer (${ROOM_ARCHETYPES.length} Archetypes)`;
+      this.modalTitleEl.textContent = `3D Room Type Viewer (${ROOM_ARCHETYPES.length} Rooms + ${LANDMARK_STRUCTURES.length} Landmarks)`;
     }
 
     this.selectedId = ROOM_ARCHETYPES[0].id;
@@ -36,6 +38,20 @@ export class RoomViewer {
 
     this._bindEvents();
     this._syncExteriorBtn();
+  }
+
+  _getAllEntries() {
+    const landmarkEntries = LANDMARK_STRUCTURES.map((s) => ({
+      id: `landmark:${s.id}`,
+      structureId: s.id,
+      name: s.name,
+      role: 'Landmark',
+      biome: s.biome,
+      stories: s.stories,
+      desc: s.desc,
+      isLandmark: true
+    }));
+    return [...ROOM_ARCHETYPES, ...landmarkEntries];
   }
 
   _syncExteriorBtn() {
@@ -56,12 +72,21 @@ export class RoomViewer {
       btn.addEventListener('click', () => {
         this.activeFilter = btn.dataset.filter;
         this.modalEl.querySelectorAll('.room-filter-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
+        const filtered = this._getAllEntries().filter((r) => this.activeFilter === 'All' || r.role === this.activeFilter);
+        const switched = filtered.length > 0 && !filtered.some((r) => r.id === this.selectedId);
+        if (switched) {
+          this.selectedId = filtered[0].id;
+        }
         this._renderList();
+        if (switched) {
+          this._renderPreview();
+        }
       });
     });
     this.btnSpawn?.addEventListener('click', () => {
       this.close();
-      this.onSpawnRoom?.(`preview:${this.selectedId}`);
+      const target = this.selectedId.startsWith('landmark:') ? this.selectedId : `preview:${this.selectedId}`;
+      this.onSpawnRoom?.(target);
     });
   }
 
@@ -79,14 +104,14 @@ export class RoomViewer {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x070b14);
 
-    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 220);
+    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 260);
     this.camera.position.set(34, 28, 34);
 
     this.controls = new OrbitControls(this.camera, this.canvasEl);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 12;
-    this.controls.maxDistance = 68;
+    this.controls.maxDistance = 140;
     this.controls.maxPolarAngle = Math.PI * 0.46;
 
     const ambient = new THREE.AmbientLight(0xb8c7e0, 0.9);
@@ -150,13 +175,13 @@ export class RoomViewer {
 
   _renderList() {
     if (!this.listEl) return;
-    const items = ROOM_ARCHETYPES.filter((r) => this.activeFilter === 'All' || r.role === this.activeFilter);
+    const items = this._getAllEntries().filter((r) => this.activeFilter === 'All' || r.role === this.activeFilter);
     this.listEl.innerHTML = items
       .map(
         (r) => `
       <button class="room-list-item ${r.id === this.selectedId ? 'is-selected' : ''}" data-id="${r.id}" type="button">
         <strong>${r.name}</strong>
-        <span>${r.role} · ${r.biome}</span>
+        <span>${r.isLandmark ? `Landmark (${r.stories}F)` : r.role} · ${r.biome}</span>
       </button>`
       )
       .join('');
@@ -186,15 +211,34 @@ export class RoomViewer {
   }
 
   _renderPreview() {
-    const meta = ROOM_ARCHETYPES.find((r) => r.id === this.selectedId) || ROOM_ARCHETYPES[0];
-    if (this.titleEl) this.titleEl.textContent = meta.name;
-    if (this.metaEl) this.metaEl.textContent = `${meta.role} · Biome: ${meta.biome}${this.cliffside ? ' · Cliffside' : ''}`;
-    if (this.descEl) this.descEl.textContent = meta.desc;
+    const entries = this._getAllEntries();
+    const entry = entries.find((r) => r.id === this.selectedId) || entries[0];
+    if (!entry) return;
+    if (this.titleEl) this.titleEl.textContent = entry.name;
+    if (this.metaEl) {
+      this.metaEl.textContent = entry.isLandmark
+        ? `Landmark · ${entry.stories} Storeys · Biome: ${entry.biome}${this.cliffside ? ' · Cliffside' : ''}`
+        : `${entry.role} · Biome: ${entry.biome}${this.cliffside ? ' · Cliffside' : ''}`;
+    }
+    if (this.descEl) this.descEl.textContent = entry.desc;
 
     if (!this.grid || !this.renderer) return;
     this._clearProps();
 
-    const floor = generateSingleRoomPreview(meta.id, () => 0.45, { cliffside: this.cliffside });
+    if (entry.isLandmark) {
+      buildStandaloneFixedStructureRoom(this.grid, entry.structureId, { cliffside: this.cliffside });
+      this.grid.setFogEnabled(false);
+
+      const cx = this.grid.width * this.grid.tileSize * 0.5;
+      const cz = this.grid.height * this.grid.tileSize * 0.5;
+      this.controls.target.set(cx, 2.2, cz);
+      this.camera.position.set(cx + 42, 40, cz + 42);
+      this.controls.update();
+      this.renderer.render(this.scene, this.camera);
+      return;
+    }
+
+    const floor = generateSingleRoomPreview(entry.id, () => 0.45, { cliffside: this.cliffside });
     this.grid.initialize(floor.width, floor.height);
 
     for (let y = 0; y < floor.height; y++) {
@@ -217,7 +261,7 @@ export class RoomViewer {
       }
     }
 
-    const theme = meta.biome === 'cliffside' ? 'cliffside' : meta.biome === 'orrery' ? 'orrery' : meta.biome === 'sanctum' ? 'sanctum' : 'default';
+    const theme = entry.biome === 'cliffside' ? 'cliffside' : entry.biome === 'orrery' ? 'orrery' : entry.biome === 'sanctum' ? 'sanctum' : 'default';
     const roomBiomes = new Map(floor.rooms.map((r) => [r.id, r.biome]));
     this.grid.buildThemedFloor(theme, roomBiomes, { cliffside: this.cliffside });
     this.grid.setFogEnabled(false);

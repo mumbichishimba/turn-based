@@ -23,6 +23,7 @@ import { soundManager } from './audio/soundManager.js';
 import { getRelicById } from './data/relics.js';
 import { CampaignProgression } from './data/progression.js';
 import { CONSUMABLES } from './data/equipment.js';
+import { consumeFromContainer } from './data/inventoryManager.js';
 import {
   CLASS_ULTIMATES,
   DIRECTIONAL_ART_TIERS,
@@ -46,14 +47,60 @@ const sceneCtrl = new SceneController(canvas, {
   onRightClick: cancelStagedAction
 });
 
+function triggerFreeRoamSoulTether() {
+  if (gameMode !== 'FREE_ROAM') return false;
+  const beltCarrier = combatManager.units.find(
+    (u) => u.data.faction === Faction.RADIANT && !u.isDead() && u.hasConsumableCharge?.('soul_tether_crystal')
+  );
+  let consumed = false;
+  if (beltCarrier) {
+    consumed = beltCarrier.consumeSatchelCharge('soul_tether_crystal');
+  } else {
+    consumed = consumeFromContainer(combatManager.expeditionPouch, 'soul_tether_crystal', 1);
+  }
+  if (!consumed) return false;
+  combatManager.extractExpeditionToHub('Soul Tether Crystal');
+  hud.showLootSweepBanner({
+    reason: 'SOUL TETHER RIFT',
+    text: '100% of Expedition Loot Pouch extracted safely to Hub Stash!'
+  });
+  enterTownHub();
+  return true;
+}
+
+function openPouchInspector() {
+  const canSoulTether = gameMode === 'FREE_ROAM';
+  const hasBeltCrystal = combatManager.units.some(
+    (u) => u.data.faction === Faction.RADIANT && !u.isDead() && u.hasConsumableCharge?.('soul_tether_crystal')
+  );
+  const hasPouchCrystal = combatManager.expeditionPouch.some(
+    (s) => s?.itemId === 'soul_tether_crystal' && s.count > 0
+  );
+  hud.openPouchModal(combatManager.expeditionPouch, {
+    canSoulTether,
+    hasSoulTether: hasBeltCrystal || hasPouchCrystal,
+    onDiscard: (slotIdx) => {
+      combatManager.discardPouchEntry(slotIdx);
+      hud.updatePouchPill(combatManager.expeditionPouch);
+    },
+    onSoulTether: () => triggerFreeRoamSoulTether()
+  });
+}
+
 const hud = new BattleHUD({
   progression,
+  onOpenPouch: openPouchInspector,
   onActionSelected: handleActionButton,
   onConfirmAction: commitStagedAction,
   onCancelAction: cancelStagedAction,
   onExportActionLog: () => combatManager.getActionLogExport(),
   onMeleeDirection: setMeleeApproachDirection,
   onRoomChange: (room, opts) => restartBattle(room, opts, 1),
+  onLiveStructureSwap: (structureId) => {
+    const opts = hud.getMissionOptions();
+    opts.landmarkStructure = structureId;
+    restartBattle(`landmark:${structureId}`, opts, 1);
+  },
   onMissionDeploy: (room, opts) => restartBattle(room, opts, 1),
   onReturnToHub: () => enterTownHub(),
   onProgressionChanged: () => {
@@ -133,12 +180,21 @@ const minimap = new Minimap(document.getElementById('minimap-canvas'));
 const townInteractionPrompt = document.getElementById('town-interaction-prompt');
 let townHubLayout = null;
 
+function openOverflowPrompt() {
+  hud.openOverflowModal(combatManager.pendingOverflowQueue, combatManager.expeditionPouch, (action, slotIdx) => {
+    combatManager.resolvePouchOverflow(action, slotIdx);
+    hud.updatePouchPill(combatManager.expeditionPouch);
+    openOverflowPrompt();
+  });
+}
+
 const combatManager = new CombatManager(
   sceneCtrl.grid,
   enemyAI,
   sceneCtrl.scene,
   (payload) => {
     latestPayload = payload;
+    if (payload.pouchSummary) hud.updatePouchPill(payload.pouchSummary);
     if (gameMode !== 'TURN_BASED_COMBAT') return;
     if (payload.state === CombatState.PLAYER_INPUT && payload.activeUnit) {
       if (!stagedAction) inputMode = 'move';
@@ -149,7 +205,8 @@ const combatManager = new CombatManager(
       inputMode,
       combatManager.units,
       payload.state === CombatState.PLAYER_INPUT && !stagedAction,
-      meleeApproachDirection
+      meleeApproachDirection,
+      { adjacentCaches: payload.adjacentCaches || [] }
     );
     hud.render(payload);
   },
@@ -160,6 +217,54 @@ const combatManager = new CombatManager(
     progression,
     onShake: (intensity, ms) => sceneCtrl.shake(intensity, ms),
     onFocusCell: (cell) => sceneCtrl.focusOnCell(cell),
+    onLootSweep: (sweep) => {
+      hud.showLootSweepBanner(sweep);
+      hud.updatePouchPill(combatManager.expeditionPouch);
+    },
+    onPouchOverflow: () => openOverflowPrompt(),
+    onSoulTetherExtract: () => hud.updatePouchPill(combatManager.expeditionPouch),
+    onSafeHavenReady: ({ completedFloor, nextFloor, pouch }) => {
+      hud.openSafeHavenModal({
+        completedFloor,
+        nextFloor,
+        pouch,
+        progression,
+        onBrew: (recipeId, classKey) => {
+          const res = progression.craftRecipe(recipeId, { targetClassKey: classKey, pouch, isSafeHaven: true });
+          if (res.ok) {
+            const liveUnit = combatManager.units.find((u) => u.data.faction === Faction.RADIANT && u.data.archetype === classKey);
+            const op = progression.getOperative(classKey);
+            if (liveUnit && op?.loadout?.beltSlots) {
+              liveUnit.satchelCharges = op.loadout.beltSlots
+                .slice(0, liveUnit.getResolvedStats().satchelCapacity ?? 2)
+                .map((s) => liveUnit._buildSatchelSlot(s, 2))
+                .filter(Boolean);
+              combatManager.saveSquadRunState();
+            }
+          }
+          return res;
+        },
+        onDonate: (itemId) => progression.donateToOutpost(itemId, 1, pouch),
+        onExtractNow: () => {
+          combatManager.extractExpeditionToHub('Safe Haven Extraction');
+          combatManager._finalizeMission(true);
+          enterTownHub();
+        },
+        onPressDeeper: () => {
+          combatManager.saveSquadRunState();
+          const choices = combatManager.getRelicDraftChoices();
+          if (choices.length > 0) {
+            hud.showRelicDraft(choices, (relicId) => {
+              if (relicId) combatManager.grantRelic(relicId);
+              soundManager.playClick();
+              restartBattle(hud.selectedRoom, hud.getMissionOptions(), nextFloor);
+            });
+          } else {
+            restartBattle(hud.selectedRoom, hud.getMissionOptions(), nextFloor);
+          }
+        }
+      });
+    },
     onEncounterCleared: (clearedRoomIds = []) => {
       for (const rid of clearedRoomIds) minimap.markCleared(rid);
       enterFreeRoamMode();
@@ -178,7 +283,8 @@ const debugPanel = new DebugPanel(
         inputMode,
         combatManager.units,
         combatManager.state === CombatState.PLAYER_INPUT,
-        meleeApproachDirection
+        meleeApproachDirection,
+        { adjacentCaches: combatManager.activeUnit ? combatManager.getAdjacentLootCaches(combatManager.activeUnit) : [] }
       );
     }
   },
@@ -190,12 +296,14 @@ if (session.debug) debugPanel.show();
 const refreshCombatOverlaysOnly = () => {
   cancelStagedAction();
   if (gameMode === 'TURN_BASED_COMBAT') {
+    const adjacentCaches = combatManager.activeUnit ? combatManager.getAdjacentLootCaches(combatManager.activeUnit) : [];
     sceneCtrl.refreshSpatialOverlays(
       combatManager.activeUnit,
       inputMode,
       combatManager.units,
       combatManager.state === CombatState.PLAYER_INPUT && !stagedAction,
-      meleeApproachDirection
+      meleeApproachDirection,
+      { adjacentCaches }
     );
     hud.render({
       state: combatManager.state,
@@ -205,7 +313,8 @@ const refreshCombatOverlaysOnly = () => {
       wave: combatManager.wave,
       maxWaves: combatManager.maxWaves,
       maxUltimateUses: combatManager.getUltimateUseCap(),
-      damageLabMode: Boolean(combatManager.damageLabMode)
+      damageLabMode: Boolean(combatManager.damageLabMode),
+      adjacentCaches
     });
   }
 };
@@ -221,6 +330,7 @@ combatManager.onAttackResolved = (report) => {
 function enterDamageLabMode(playerKey = 'knight') {
   stagedAction = null;
   hud.closeMenuDrawer();
+  hud.setLiveStructureControl(false);
   hud.setStagedAction(null);
   hud.clearGhostTargetBadges();
   sceneCtrl.clearOverlays();
@@ -601,6 +711,7 @@ function syncTownHubParty(preserveHp = false) {
 
 function enterTownHub() {
   exitDamageLabMode(false);
+  hud.setLiveStructureControl(false);
   combatManager.resetExpeditionResources();
   cancelStagedAction();
   hud.closeModals();
@@ -609,6 +720,8 @@ function enterTownHub() {
   patrolMgr.setVisible(false);
   patrolMgr.initPods([]);
   combatManager.clearLingeringZones();
+  combatManager.clearDroppedCaches();
+  hud.updatePouchPill(combatManager.expeditionPouch);
   sceneCtrl.vfx.reset();
   sceneCtrl.clearOverlays();
 
@@ -678,6 +791,7 @@ async function triggerCombatFromRoam(encounter) {
 }
 
 function restartBattle(room, opts, wave = 1) {
+  const isFixedLandmark = room === 'fixed_structure' || (typeof room === 'string' && room.startsWith('landmark:'));
   exitDamageLabMode(false);
   stagedAction = null;
   hud.setStagedAction(null);
@@ -687,11 +801,17 @@ function restartBattle(room, opts, wave = 1) {
   document.getElementById('app')?.classList.remove('is-town-hub');
   if (townInteractionPrompt) townInteractionPrompt.hidden = true;
   sceneCtrl.scene.background.setHex(0x0d1118);
-  sceneCtrl.desiredRadius = 42;
-  sceneCtrl.currentRadius = 42;
+  sceneCtrl.desiredRadius = isFixedLandmark ? 52 : 42;
+  sceneCtrl.currentRadius = sceneCtrl.desiredRadius;
   sceneCtrl.desiredPitch = Math.atan(1 / Math.SQRT2);
   sceneCtrl.cameraPitch = sceneCtrl.desiredPitch;
   const { playerUnits, pods, floor } = combatManager.setupRoamArena(room, opts, wave);
+  hud.setLiveStructureControl(isFixedLandmark, combatManager.activeStructureId || 'ziggurat');
+  if (isFixedLandmark && hud.selectRoomType) {
+    hud.selectRoomType.value = 'fixed_structure';
+    hud.selectedRoom = 'fixed_structure';
+  }
+  hud.updatePouchPill(combatManager.expeditionPouch);
   minimap.revealAll = Boolean(combatManager.fowDisabled);
   if (btnFowToggle) btnFowToggle.textContent = combatManager.fowDisabled ? 'FoW: Off' : 'FoW: On';
   hud.renderRelicPills(combatManager.runRelics.map(getRelicById).filter(Boolean));
@@ -706,8 +826,10 @@ function handleActionButton(act) {
   if (combatManager.isBusy) return;
   if (act.startsWith('melee-direction:')) setMeleeApproachDirection(act.slice(16));
   else if (act === 'move') selectMode('move');
+  else if (act === 'face') selectMode(inputMode === 'face' ? 'move' : 'face');
   else if (act === 'projectile') selectMode('projectile');
   else if (act === 'melee') selectMode('melee');
+  else if (act === 'loot_cache') selectMode('loot_cache');
   else if (act === 'overwatch') triggerOverwatch();
   else if (act === 'hunker') triggerHunker();
   else if (act === 'trophy') triggerTrophySkill();
@@ -726,7 +848,9 @@ function selectMode(mode) {
   inputMode = mode;
   if (mode !== 'melee') meleeApproachDirection = null;
   hud.setInputMode(mode);
-  sceneCtrl.refreshSpatialOverlays(unit, inputMode, combatManager.units, true, meleeApproachDirection);
+  sceneCtrl.refreshSpatialOverlays(unit, inputMode, combatManager.units, true, meleeApproachDirection, {
+    adjacentCaches: combatManager.getAdjacentLootCaches(unit)
+  });
 }
 
 function triggerDirectionalArt(tier) {
@@ -747,7 +871,9 @@ function setMeleeApproachDirection(direction) {
   meleeApproachDirection = direction === 'auto' || meleeApproachDirection === direction ? null : direction;
   const unit = combatManager.activeUnit;
   if (!unit) return;
-  sceneCtrl.refreshSpatialOverlays(unit, 'melee', combatManager.units, true, meleeApproachDirection);
+  sceneCtrl.refreshSpatialOverlays(unit, 'melee', combatManager.units, true, meleeApproachDirection, {
+    adjacentCaches: combatManager.getAdjacentLootCaches(unit)
+  });
   hud.setInputMode('melee');
 }
 
@@ -813,13 +939,32 @@ function triggerConsumable(cid = null) {
   const charges = unit.satchelCharges || [];
   let chosenId = cid;
   if (!chosenId) {
-    const first = charges.find((c) => !c.used && CONSUMABLES[c.id] && unit.ap >= CONSUMABLES[c.id].apCost);
+    const first = charges.find((c) => {
+      const it = CONSUMABLES[c.id];
+      if (!it || !unit.hasConsumableCharge(c.id)) return false;
+      if (it.isCoating && unit.coatingUsedThisTurn) return false;
+      const cost = unit.getConsumableApCost(c.id);
+      return unit.ap >= cost || (cost > 0 && unit.hasZeroApAvailable);
+    });
     chosenId = first?.id || null;
   }
   if (!chosenId) return;
   const item = CONSUMABLES[chosenId];
-  const hasUnused = charges.some((c) => c.id === chosenId && !c.used);
-  if (!item || !hasUnused || unit.ap < item.apCost) return;
+  const apCost = unit.getConsumableApCost ? unit.getConsumableApCost(chosenId) : (item?.apCost ?? 1);
+  if (!item || !unit.hasConsumableCharge(chosenId) || (unit.ap < apCost && !unit.hasZeroApAvailable)) return;
+  if (item.isCoating) {
+    if (unit.coatingUsedThisTurn) return;
+    cancelStagedAction();
+    sceneCtrl.clearOverlays();
+    combatManager.executeAction(unit, { type: 'consumable', consumableId: chosenId, targetCell: unit.gridPos, targetUnit: unit });
+    return;
+  }
+  if (item.id === 'soul_tether_crystal') {
+    cancelStagedAction();
+    sceneCtrl.clearOverlays();
+    combatManager.executeAction(unit, { type: 'consumable', consumableId: chosenId, targetCell: unit.gridPos, targetUnit: unit });
+    return;
+  }
   selectMode(`consumable:${chosenId}`);
 }
 
@@ -894,6 +1039,7 @@ function buildCandidateAction(cell) {
     const skill = SKILLS[skillId];
     const { unit: targetUnit, cell: targetCell, movePath } = sceneCtrl.cachedTargets.get(key);
     const effAoe = (skill.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0);
+    const nonMageAt = Boolean(skill.isTrophy && !unit.isMagicCapable) ? 15 : 0;
     if (movePath) {
       return {
         type: 'move_and_attack',
@@ -901,7 +1047,7 @@ function buildCandidateAction(cell) {
         skillId,
         targetCell,
         targetUnit,
-        atDelay: 15 + 25,
+        atDelay: 15 + 25 + nonMageAt,
         label: `Move + ${skill.name} → ${targetUnit.data.name}`
       };
     }
@@ -911,7 +1057,7 @@ function buildCandidateAction(cell) {
       targetCell,
       targetUnit,
       aoeRadius: effAoe,
-      atDelay: skill.apCost >= 2 ? 40 : 25,
+      atDelay: (skill.apCost >= 2 ? 40 : 25) + nonMageAt,
       label: `${skill.name}${targetUnit ? ` → ${targetUnit.data.name}` : ''}`
     };
   }
@@ -921,14 +1067,27 @@ function buildCandidateAction(cell) {
     const item = CONSUMABLES[cid];
     if (!item) return null;
     const { unit: targetUnit, cell: targetCell } = sceneCtrl.cachedTargets.get(key);
+    const apCost = unit.getConsumableApCost ? unit.getConsumableApCost(cid) : (item.apCost ?? 1);
+    const nonMageAt = Boolean(item.isMagicRelic && !unit.isMagicCapable) ? 15 : 0;
     return {
       type: 'consumable',
       consumableId: cid,
       targetCell,
       targetUnit,
       aoeRadius: item.aoeRadius ?? 0,
-      atDelay: item.apCost === 0 ? 0 : 15,
+      atDelay: (apCost >= 2 ? 25 : apCost === 0 ? 0 : 15) + nonMageAt,
       label: `${item.name}${targetUnit ? ` → ${targetUnit.data.name}` : ` (${targetCell.x}, ${targetCell.y})`}`
+    };
+  }
+
+  if (inputMode === 'loot_cache' && sceneCtrl.cachedTargets.has(key)) {
+    const { cache, cell: targetCell } = sceneCtrl.cachedTargets.get(key);
+    return {
+      type: 'loot_cache',
+      cacheId: cache.id,
+      targetCell,
+      atDelay: 15,
+      label: `Recover Loot Cache (${cache.items?.length || 1} stack)`
     };
   }
   return null;
@@ -989,6 +1148,17 @@ function handleTileClick(cell) {
   if (gameMode !== 'TURN_BASED_COMBAT') return;
   const unit = combatManager.activeUnit;
   if (!unit || unit.data.faction !== Faction.RADIANT || combatManager.state !== CombatState.PLAYER_INPUT || combatManager.isBusy) return;
+
+  if (inputMode === 'face') {
+    if (cell.x === unit.gridPos.x && cell.y === unit.gridPos.y) return;
+    const angleDeg = getAimAngleDeg(unit.gridPos, cell);
+    combatManager.executeAction(unit, { type: 'face', angleDeg, targetCell: { ...cell } }).then(() => {
+      if (combatManager.state === CombatState.PLAYER_INPUT && combatManager.activeUnit === unit) {
+        selectMode('move');
+      }
+    });
+    return;
+  }
 
   if (stagedAction && stagedAction.targetCell.x === cell.x && stagedAction.targetCell.y === cell.y) {
     commitStagedAction();
@@ -1081,6 +1251,20 @@ function handleTileHover(cell, pointerPos) {
   const unit = combatManager.activeUnit;
   if (!unit || unit.data.faction !== Faction.RADIANT || combatManager.state !== CombatState.PLAYER_INPUT) return;
 
+  if (inputMode === 'face') {
+    damageLabPanel.clearPreview();
+    sceneCtrl.previewFaceDirection(unit, cell);
+    if (cell.x === unit.gridPos.x && cell.y === unit.gridPos.y) {
+      hud.showHoverTip('Face Direction · Hover an outer tile to aim frontal ±45° block (0 AP)', pointerPos);
+    } else {
+      const deg = getAimAngleDeg(unit.gridPos, cell);
+      const dirs = ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'];
+      const cardinal = dirs[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+      hud.showHoverTip(`Face ${cardinal} (${Math.round(deg)}°) · 0 AP · Frontal Shield Block ±45°`, pointerPos);
+    }
+    return;
+  }
+
   if (inputMode.startsWith('directional:') || inputMode.startsWith('ultimate:')) {
     const isUltimate = inputMode.startsWith('ultimate:');
     const tier = inputMode.slice(isUltimate ? 'ultimate:'.length : 'directional:'.length);
@@ -1158,18 +1342,25 @@ function handleTileHover(cell, pointerPos) {
     (inputMode === 'projectile' ||
       inputMode === 'melee' ||
       inputMode === 'move' ||
+      inputMode === 'loot_cache' ||
       inputMode.startsWith('skill:') ||
       inputMode.startsWith('consumable:')) &&
     sceneCtrl.cachedTargets.has(key)
   ) {
     const target = sceneCtrl.cachedTargets.get(key);
-    if (inputMode.startsWith('consumable:')) {
+    if (inputMode === 'loot_cache') {
+      damageLabPanel.clearPreview();
+      const cache = target.cache;
+      const previewList = (cache?.items || []).map((i) => `${i.count}× ${i.itemId}`).join(', ');
+      hud.showHoverTip(`Recover Loot Cache (1 AP) — ${previewList}`, pointerPos);
+    } else if (inputMode.startsWith('consumable:')) {
       damageLabPanel.clearPreview();
       const item = CONSUMABLES[inputMode.slice(11)];
       if (item) {
         sceneCtrl.showHoverArea(cell, item.aoeRadius ?? 0);
         const tLabel = target.unit ? target.unit.data.name : `(${cell.x}, ${cell.y})`;
-        hud.showHoverTip(`${item.name} → ${tLabel}${fragileTag}${zoneTag}${volTag}`, pointerPos);
+        const attuneTag = item.isMagicRelic && !unit.isMagicCapable ? ' · ⚠ Non-Mage (2AP, +15AT, Miscast)' : '';
+        hud.showHoverTip(`${item.name} → ${tLabel}${attuneTag}${fragileTag}${zoneTag}${volTag}`, pointerPos);
       }
     } else if (target.unit && target.unit.data.faction !== Faction.RADIANT) {
       const skill = inputMode === 'projectile'
@@ -1180,10 +1371,14 @@ function handleTileHover(cell, pointerPos) {
       const attackerPos = target.movePath ? target.movePath[target.movePath.length - 1] : unit.gridPos;
       const dist = Math.abs(attackerPos.x - target.unit.gridPos.x) + Math.abs(attackerPos.y - target.unit.gridPos.y);
       const cover = sceneCtrl.grid.getCoverAgainst(attackerPos, target.unit.gridPos);
+      const isMeleeAtk = Boolean(skill?.isMelee) || (dist <= 1 && inputMode !== 'projectile');
       const preview = calculateAttackPreview(unit, target.unit, skill, {
         cover,
         isFlanked: cover === CoverType.NONE,
-        isMelee: Boolean(skill?.isMelee) || (dist <= 1 && inputMode !== 'projectile'),
+        isMelee: isMeleeAtk,
+        smokeBlocked: !isMeleeAtk && combatManager.isRangedLineBlockedBySmoke(attackerPos, target.unit.gridPos),
+        nonMagePenalty: Boolean(skill?.isTrophy && !unit.isMagicCapable),
+        coatingElement: unit.activeWeaponCoating?.element || null,
         hasAtCritBonus: Boolean(unit.hasAtCritBonus),
         attackerElevation: sceneCtrl.grid.getElevation(attackerPos.x, attackerPos.y),
         defenderElevation: sceneCtrl.grid.getElevation(target.unit.gridPos.x, target.unit.gridPos.y),
@@ -1401,6 +1596,7 @@ window.addEventListener('keydown', (e) => {
   } else if (e.key === '1') selectMode('move');
   else if (e.key === '2') selectMode('projectile');
   else if (e.key === '3') selectMode('melee');
+  else if (k === 'r') selectMode(inputMode === 'face' ? 'move' : 'face');
   else if (e.key === '4') triggerOverwatch();
   else if (k === 'h') triggerHunker();
   else if (k === 't') triggerTrophySkill();
@@ -1462,6 +1658,18 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
         }
       }
       minimap.render(lc, patrolMgr.pods, sceneCtrl.grid);
+
+      const nearbyMarker = (combatManager.droppedCaches || []).find(
+        (c) => Math.max(Math.abs(c.x - lc.x), Math.abs(c.y - lc.y)) <= 1
+      );
+      if (nearbyMarker) {
+        combatManager._collectLootCache(nearbyMarker, freeRoam.leader, nearbyMarker.isSalvageMarker ? 'Salvage Marker Reclaimed' : 'Loot Cache');
+        hud.updatePouchPill(combatManager.expeditionPouch);
+        hud.showLootSweepBanner({
+          reason: nearbyMarker.isSalvageMarker ? 'SALVAGE RECLAIMED' : 'CACHE RECOVERED',
+          text: `${nearbyMarker.items.length} item stack(s) returned to Expedition Loot Pouch`
+        });
+      }
 
       const ex = combatManager.dungeonFloor.exitCell;
       if ((combatManager.dungeonState?.keys ?? 0) >= 1 && lc.x === ex.x && lc.y === ex.y) {

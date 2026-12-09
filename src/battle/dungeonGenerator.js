@@ -7,6 +7,8 @@ import {
   ensureRoomInternalTraversal
 } from './adaptedRoomElements.js';
 import { getDungeonFloorType } from '../data/floorTypes.js';
+import { pickLandmarkStructure } from '../dungeon/structures/structureRegistry.js';
+import { FIXED_SHELL_SIZE } from '../dungeon/fixedStructureRoom.js';
 
 const SLOT_SIZE = MACRO_SLOT_SIZE;
 const MACRO_SIZE = 3; // 3x3 slots = 72x72 tiles
@@ -79,7 +81,13 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
   const effectiveRooms =
     config.dungeonSize === '5x5' ? Math.max(14, targetRooms) : config.dungeonSize === '4x4' ? Math.max(10, targetRooms) : targetRooms;
   const flatMode = config.verticality === 'flat';
-  const graph = buildValidatedGraph(rng, effectiveRooms, macroSize, flatMode);
+  const landmarkSelection = config.landmarkStructure ?? 'none';
+  const shouldEmbedLandmark =
+    landmarkSelection !== 'none' && (landmarkSelection !== 'auto' || macroSize >= 4);
+  const pickedStructure = shouldEmbedLandmark ? pickLandmarkStructure(landmarkSelection, rng) : null;
+  const graph = shouldEmbedLandmark
+    ? buildLandmarkValidatedGraph(rng, effectiveRooms, macroSize, flatMode, pickedStructure)
+    : buildValidatedGraph(rng, effectiveRooms, macroSize, flatMode);
 
   const tiles = Array.from({ length: gridSize }, () =>
     Array.from({ length: gridSize }, () => ({
@@ -101,16 +109,28 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
 
   const { slots, edges } = graph;
 
-  // Carve room interiors using fixed size tiers + optional rectangular side-padding
+  // Carve room interiors using fixed size tiers or 2x2 Mega-Landmark shells (36x36 inside 48x48 block)
   for (const slot of slots) {
-    const dim = pickRoomDimensions(slot.role, config.roomSize || 'mixed', rng);
-    const { w, h } = dim;
-    slot.sizeTier = dim.tier;
-    slot.paddedAxis = dim.paddedAxis;
-    slot.padStyle = dim.padStyle;
-
-    const ox = slot.gx * SLOT_SIZE + Math.floor((SLOT_SIZE - w) / 2);
-    const oy = slot.gy * SLOT_SIZE + Math.floor((SLOT_SIZE - h) / 2);
+    let ox, oy, w, h;
+    if (slot.spanX === 2 && slot.spanY === 2) {
+      w = FIXED_SHELL_SIZE;
+      h = FIXED_SHELL_SIZE;
+      ox = slot.gx * SLOT_SIZE + Math.floor((SLOT_SIZE * 2 - w) / 2);
+      oy = slot.gy * SLOT_SIZE + Math.floor((SLOT_SIZE * 2 - h) / 2);
+      slot.sizeTier = 'LANDMARK';
+      slot.paddedAxis = null;
+      slot.padStyle = null;
+      slot.elevation = 0;
+    } else {
+      const dim = pickRoomDimensions(slot.role, config.roomSize || 'mixed', rng);
+      w = dim.w;
+      h = dim.h;
+      slot.sizeTier = dim.tier;
+      slot.paddedAxis = dim.paddedAxis;
+      slot.padStyle = dim.padStyle;
+      ox = slot.gx * SLOT_SIZE + Math.floor((SLOT_SIZE - w) / 2);
+      oy = slot.gy * SLOT_SIZE + Math.floor((SLOT_SIZE - h) / 2);
+    }
 
     slot.rect = { x: ox, y: oy, w, h };
     slot.center = { x: ox + Math.floor(w / 2), y: oy + Math.floor(h / 2) };
@@ -141,6 +161,7 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
 
   // Apply rectangular side-padding identity (gallery / balcony / flank cover) away from doorway aprons
   for (const slot of slots) {
+    if (slot.role === 'LANDMARK') continue;
     if (slot.paddedAxis && slot.padStyle) {
       stampPaddedStrip(tiles, slot, flatMode);
     }
@@ -156,6 +177,24 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
     slot.biome =
       floorType?.biome ??
       (theme === 'cliffside_bridge' ? 'cliffside' : theme === 'sunken_orrery' ? 'orrery' : theme === 'relic_sanctum' ? 'sanctum' : 'ruins');
+
+    if (slot.role === 'LANDMARK') {
+      slot.biome = pickedStructure?.biome || slot.biome;
+      slot.archetype = `landmark_${pickedStructure?.id || 'ziggurat'}`;
+      slot.structureId = pickedStructure?.id || 'ziggurat';
+      slot.isLandmark = true;
+      if (slot.hasKeyTerminal) {
+        slot.terminal = {
+          x: slot.rect.x + 17,
+          y: slot.rect.y + 3,
+          kind: 'KEY',
+          bonusType: 'key',
+          unlocked: false,
+          claimed: false
+        };
+      }
+      continue;
+    }
 
     if (slot.role === 'START') {
       slot.archetype = 'start_sanctuary';
@@ -233,7 +272,10 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
 
   for (const slot of slots) {
     if (slot.role === 'START' || slot.role === 'EXIT') continue;
-    const waypoints = buildSafePatrolWaypoints(tiles, slot, rng);
+    const waypoints =
+      slot.role === 'LANDMARK'
+        ? [{ x: slot.rect.x + 4, y: slot.rect.y + 4 }, { x: slot.rect.x + slot.rect.w - 5, y: slot.rect.y + 4 }]
+        : buildSafePatrolWaypoints(tiles, slot, rng);
     pods.push({
       roomId: slot.id,
       role: slot.role,
@@ -257,6 +299,7 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
     width: gridSize,
     height: gridSize,
     cliffside: Boolean(config.cliffside),
+    landmarkStructureId: pickedStructure?.id || null,
     activeBounds: { minX, maxX, minY, maxY },
     tiles,
     rooms: slots,
@@ -292,6 +335,7 @@ function applyCliffsideTransform(tiles, slots, rng = Math.random) {
   // 2. Stamp partial fortified cliff perimeters (corner pillars, braziers & half-cover parapets)
   //    while leaving open cliff drop-off gaps and keeping all doors/stairs/spawns clear.
   for (const slot of slots) {
+    if (slot.role === 'LANDMARK') continue;
     const { x, y, w: rw, h: rh } = slot.rect;
     for (let ty = y; ty < y + rh; ty++) {
       for (let tx = x; tx < x + rw; tx++) {
@@ -480,6 +524,266 @@ function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false) 
   return buildValidatedGraph(() => 0.5, 6, 3, flatMode);
 }
 
+function buildLandmarkValidatedGraph(rng, targetRooms, macroSize, flatMode, pickedStructure) {
+  // Dedicated 3x3 Mega-Landmark ring builder: 1x 2x2 Landmark + 5 perimeter 1x1 rooms (zero softlocks)
+  if (macroSize === 3) {
+    const cornerPresets = [
+      {
+        lm: { gx: 0, gy: 0 },
+        ring: [
+          { gx: 0, gy: 2 },
+          { gx: 1, gy: 2 },
+          { gx: 2, gy: 2 },
+          { gx: 2, gy: 1 },
+          { gx: 2, gy: 0 }
+        ]
+      },
+      {
+        lm: { gx: 1, gy: 0 },
+        ring: [
+          { gx: 2, gy: 2 },
+          { gx: 1, gy: 2 },
+          { gx: 0, gy: 2 },
+          { gx: 0, gy: 1 },
+          { gx: 0, gy: 0 }
+        ]
+      },
+      {
+        lm: { gx: 0, gy: 1 },
+        ring: [
+          { gx: 0, gy: 0 },
+          { gx: 1, gy: 0 },
+          { gx: 2, gy: 0 },
+          { gx: 2, gy: 1 },
+          { gx: 2, gy: 2 }
+        ]
+      },
+      {
+        lm: { gx: 1, gy: 1 },
+        ring: [
+          { gx: 2, gy: 0 },
+          { gx: 1, gy: 0 },
+          { gx: 0, gy: 0 },
+          { gx: 0, gy: 1 },
+          { gx: 0, gy: 2 }
+        ]
+      }
+    ];
+    const preset = cornerPresets[Math.floor(rng() * cornerPresets.length)];
+    const ring = rng() < 0.5 ? [...preset.ring].reverse() : preset.ring;
+    const p0 = ring[0];
+    const p1 = ring[1];
+    const p2 = ring[2];
+    const p3 = ring[3];
+    const p4 = ring[4];
+
+    const slots = [
+      {
+        id: 0, gx: p0.gx, gy: p0.gy, spanX: 1, spanY: 1,
+        role: 'START', archetype: 'start_sanctuary', elevation: 0, rect: null, center: null, doors: [], terminal: null
+      },
+      {
+        id: 1, gx: preset.lm.gx, gy: preset.lm.gy, spanX: 2, spanY: 2,
+        role: 'LANDMARK', isLandmark: true, structureId: pickedStructure?.id || 'ziggurat', hasKeyTerminal: true,
+        elevation: 0, rect: null, center: null, doors: [], terminal: null
+      },
+      {
+        id: 2, gx: p1.gx, gy: p1.gy, spanX: 1, spanY: 1,
+        role: 'KEY_A', archetype: 'twin_pillar_vault', elevation: 0, rect: null, center: null, doors: [], terminal: null
+      },
+      {
+        id: 3, gx: p2.gx, gy: p2.gy, spanX: 1, spanY: 1,
+        role: 'BONUS', archetype: 'aether_reliquary', elevation: 0, rect: null, center: null, doors: [], terminal: null
+      },
+      {
+        id: 4, gx: p3.gx, gy: p3.gy, spanX: 1, spanY: 1,
+        role: 'ANTECHAMBER', archetype: 'fortified_sanctum', elevation: flatMode ? 0 : 1, rect: null, center: null, doors: [], terminal: null
+      },
+      {
+        id: 5, gx: p4.gx, gy: p4.gy, spanX: 1, spanY: 1,
+        role: 'EXIT', archetype: 'extraction_pad', elevation: flatMode ? 0 : 1, rect: null, center: null, doors: [], terminal: null
+      }
+    ];
+
+    const edges = [
+      { a: 0, b: 1, hasStair: false },
+      { a: 1, b: 2, hasStair: false },
+      { a: 2, b: 3, hasStair: false },
+      { a: 1, b: 4, hasStair: !flatMode },
+      { a: 4, b: 5, hasStair: false }
+    ];
+    return { slots, edges };
+  }
+
+  // 4x4 & 5x5 floors: embed 2x2 Landmark + grow remaining 1x1 rooms safely around it
+  const maxFreeSlots = macroSize * macroSize - 4;
+  const targetFree = Math.max(6, Math.min(maxFreeSlots, targetRooms - 2));
+
+  for (let attempt = 0; attempt < 90; attempt++) {
+    const lx = rng() < 0.5 ? 1 : Math.max(0, Math.min(macroSize - 2, Math.floor(rng() * (macroSize - 1))));
+    const ly = rng() < 0.5 ? 1 : Math.max(0, Math.min(macroSize - 2, Math.floor(rng() * (macroSize - 1))));
+
+    const slots = [];
+    const slotMap = new Map();
+    const edges = [];
+
+    const addSlot = (gx, gy, spanX = 1, spanY = 1, role = 'COMBAT') => {
+      const id = slots.length;
+      const slot = {
+        id,
+        gx,
+        gy,
+        spanX,
+        spanY,
+        role,
+        archetype: 'pillared_hall',
+        elevation: 0,
+        rect: null,
+        center: null,
+        doors: [],
+        terminal: null
+      };
+      slots.push(slot);
+      for (let ox = 0; ox < spanX; ox++) {
+        for (let oy = 0; oy < spanY; oy++) {
+          slotMap.set(`${gx + ox},${gy + oy}`, slot);
+        }
+      }
+      return slot;
+    };
+
+    // Pick a free cell adjacent to the 2x2 Landmark to spawn START, or fallback to perimeter
+    const freeCells = [];
+    for (let gy = 0; gy < macroSize; gy++) {
+      for (let gx = 0; gx < macroSize; gx++) {
+        if (gx >= lx && gx <= lx + 1 && gy >= ly && gy <= ly + 1) continue;
+        freeCells.push({ gx, gy });
+      }
+    }
+    const adjToLandmark = freeCells.filter((p) => {
+      const touchX = p.gx >= lx && p.gx <= lx + 1 && (p.gy === ly - 1 || p.gy === ly + 2);
+      const touchY = p.gy >= ly && p.gy <= ly + 1 && (p.gx === lx - 1 || p.gx === lx + 2);
+      return touchX || touchY;
+    });
+    if (adjToLandmark.length === 0) continue;
+
+    const startPt = adjToLandmark[Math.floor(rng() * adjToLandmark.length)];
+    const startSlot = addSlot(startPt.gx, startPt.gy, 1, 1, 'START');
+    const landmarkSlot = addSlot(lx, ly, 2, 2, 'LANDMARK');
+    landmarkSlot.isLandmark = true;
+    landmarkSlot.structureId = pickedStructure?.id || 'ziggurat';
+    edges.push({ a: startSlot.id, b: landmarkSlot.id, hasStair: false });
+
+    const singleRooms = [startSlot];
+    let current = startSlot;
+    let safety = 0;
+    while (singleRooms.length < targetFree && safety++ < 200) {
+      const candidates = DIRS
+        .map((d) => ({ gx: current.gx + d.dx, gy: current.gy + d.dy }))
+        .filter((p) => p.gx >= 0 && p.gx < macroSize && p.gy >= 0 && p.gy < macroSize && !slotMap.has(`${p.gx},${p.gy}`));
+      if (candidates.length === 0) {
+        current = singleRooms[Math.floor(rng() * singleRooms.length)];
+        continue;
+      }
+      const nextPt = candidates[Math.floor(rng() * candidates.length)];
+      const nextSlot = addSlot(nextPt.gx, nextPt.gy, 1, 1, 'COMBAT');
+      edges.push({ a: current.id, b: nextSlot.id, hasStair: false });
+      singleRooms.push(nextSlot);
+      current = nextSlot;
+    }
+
+    // Add 1 extra bridge connection from Landmark to an adjacent outer single room for loop flow
+    for (const s of singleRooms) {
+      if (s.id === startSlot.id) continue;
+      const touchX = s.gx >= lx && s.gx <= lx + 1 && (s.gy === ly - 1 || s.gy === ly + 2);
+      const touchY = s.gy >= ly && s.gy <= ly + 1 && (s.gx === lx - 1 || s.gx === lx + 2);
+      if (touchX || touchY) {
+        const exists = edges.some((e) => (e.a === landmarkSlot.id && e.b === s.id) || (e.a === s.id && e.b === landmarkSlot.id));
+        if (!exists) {
+          edges.push({ a: landmarkSlot.id, b: s.id, hasStair: false });
+          break;
+        }
+      }
+    }
+
+    const adj = Array.from({ length: slots.length }, () => []);
+    for (const e of edges) {
+      adj[e.a].push(e.b);
+      adj[e.b].push(e.a);
+    }
+
+    const leaves = slots.filter((s) => s.id !== startSlot.id && s.role !== 'LANDMARK' && adj[s.id].length === 1);
+    if (leaves.length < 2) continue;
+
+    const dist = Array(slots.length).fill(Infinity);
+    dist[startSlot.id] = 0;
+    const q = [startSlot.id];
+    while (q.length > 0) {
+      const u = q.shift();
+      for (const v of adj[u]) {
+        if (dist[v] === Infinity) {
+          dist[v] = dist[u] + 1;
+          q.push(v);
+        }
+      }
+    }
+
+    leaves.sort((a, b) => dist[b.id] - dist[a.id]);
+    const exitSlot = leaves[0];
+    const antechamberId = adj[exitSlot.id][0];
+    const antechamberSlot = slots[antechamberId];
+    if (!antechamberSlot || antechamberSlot.id === startSlot.id || antechamberSlot.role === 'LANDMARK') continue;
+    const bonusSlot = leaves.find((l) => l.id !== exitSlot.id && l.id !== antechamberSlot.id);
+    if (!bonusSlot) continue;
+
+    exitSlot.role = 'EXIT';
+    antechamberSlot.role = 'ANTECHAMBER';
+    bonusSlot.role = 'BONUS';
+
+    const middle = slots
+      .filter((s) =>
+        s.id !== startSlot.id &&
+        s.role !== 'LANDMARK' &&
+        s.id !== exitSlot.id &&
+        s.id !== antechamberSlot.id &&
+        s.id !== bonusSlot.id
+      )
+      .sort((a, b) => dist[b.id] - dist[a.id]);
+    if (middle.length < 2) continue;
+    middle[0].role = 'KEY_A';
+    middle[1].role = 'KEY_B';
+
+    const blocked = new Set([exitSlot.id, antechamberSlot.id]);
+    const reachable = new Set([startSlot.id]);
+    const rq = [startSlot.id];
+    while (rq.length > 0) {
+      const u = rq.shift();
+      for (const v of adj[u]) {
+        if (!blocked.has(v) && !reachable.has(v)) {
+          reachable.add(v);
+          rq.push(v);
+        }
+      }
+    }
+
+    if (!reachable.has(middle[0].id) || !reachable.has(middle[1].id) || !reachable.has(bonusSlot.id) || !reachable.has(landmarkSlot.id)) {
+      continue;
+    }
+
+    if (!flatMode) {
+      exitSlot.elevation = 1;
+      antechamberSlot.elevation = 1;
+      for (const e of edges) {
+        e.hasStair = slots[e.a].elevation !== slots[e.b].elevation;
+      }
+    }
+    return { slots, edges };
+  }
+
+  // Reliable 4x4/5x5 deterministic fallback with embedded 2x2 Landmark
+  return buildLandmarkValidatedGraph(rng, 7, 3, flatMode, pickedStructure);
+}
+
 function stampPaddedStrip(tiles, slot, flatMode = false) {
   const { x, y, w, h } = slot.rect;
   const allowBalcony = !flatMode && slot.elevation === 0;
@@ -531,7 +835,9 @@ function stampPaddedStrip(tiles, slot, flatMode = false) {
 function carveMultiPortalCorridors(tiles, rA, rB, edge, rng = Math.random) {
   const doorCells = [];
   const portals = computeEdgePortals(rA, rB, edge, rng);
-  const horiz = rA.gy === rB.gy;
+  const aSpanX = rA.spanX || 1;
+  const bSpanX = rB.spanX || 1;
+  const horiz = rA.gx + aSpanX === rB.gx || rB.gx + bSpanX === rA.gx;
   edge.portals = [];
 
   for (const lane of portals) {
@@ -541,12 +847,13 @@ function carveMultiPortalCorridors(tiles, rA, rB, edge, rng = Math.random) {
 
     if (horiz) {
       const y = lane.pos;
-      const minX = Math.min(rA.center.x, rB.center.x);
-      const maxX = Math.max(rA.center.x, rB.center.x);
-      const midX = Math.floor((minX + maxX) / 2);
+      const aIsLeft = rA.gx + aSpanX <= rB.gx;
+      const doorX_A = aIsLeft ? rA.rect.x + rA.rect.w - 1 : rA.rect.x;
+      const doorX_B = aIsLeft ? rB.rect.x : rB.rect.x + rB.rect.w - 1;
+      const startX = Math.min(doorX_A, doorX_B);
+      const endX = Math.max(doorX_A, doorX_B);
+      const midX = Math.floor((startX + endX) / 2);
 
-      const doorX_A = rB.center.x > rA.center.x ? rA.rect.x + rA.rect.w - 1 : rA.rect.x;
-      const doorX_B = rA.center.x > rB.center.x ? rB.rect.x + rB.rect.w - 1 : rB.rect.x;
       rA.doors.push({ x: doorX_A, y, portalId });
       rB.doors.push({ x: doorX_B, y, portalId });
       frameAnchors.push(
@@ -562,12 +869,10 @@ function carveMultiPortalCorridors(tiles, rA, rB, edge, rng = Math.random) {
         frameAnchors
       });
 
-      const startX = Math.min(doorX_A, doorX_B);
-      const endX = Math.max(doorX_A, doorX_B);
       const stairDir =
         rB.elevation > rA.elevation
-          ? { x: rB.center.x > rA.center.x ? 1 : -1, y: 0 }
-          : { x: rA.center.x > rB.center.x ? 1 : -1, y: 0 };
+          ? { x: doorX_B > doorX_A ? 1 : -1, y: 0 }
+          : { x: doorX_A > doorX_B ? 1 : -1, y: 0 };
 
       for (let x = startX; x <= endX; x++) {
         const inA = x >= rA.rect.x && x < rA.rect.x + rA.rect.w;
@@ -586,7 +891,7 @@ function carveMultiPortalCorridors(tiles, rA, rB, edge, rng = Math.random) {
               cell.stairDir = stairDir;
               cell.elevation = 0;
             } else if (edge.hasStair) {
-              const closerToA = Math.abs(x - rA.center.x) < Math.abs(x - rB.center.x);
+              const closerToA = Math.abs(x - doorX_A) < Math.abs(x - doorX_B);
               cell.elevation = closerToA ? rA.elevation : rB.elevation;
             } else {
               cell.elevation = rA.elevation;
@@ -599,12 +904,14 @@ function carveMultiPortalCorridors(tiles, rA, rB, edge, rng = Math.random) {
       }
     } else {
       const x = lane.pos;
-      const minY = Math.min(rA.center.y, rB.center.y);
-      const maxY = Math.max(rA.center.y, rB.center.y);
-      const midY = Math.floor((minY + maxY) / 2);
+      const aSpanY = rA.spanY || 1;
+      const aIsTop = rA.gy + aSpanY <= rB.gy;
+      const doorY_A = aIsTop ? rA.rect.y + rA.rect.h - 1 : rA.rect.y;
+      const doorY_B = aIsTop ? rB.rect.y : rB.rect.y + rB.rect.h - 1;
+      const startY = Math.min(doorY_A, doorY_B);
+      const endY = Math.max(doorY_A, doorY_B);
+      const midY = Math.floor((startY + endY) / 2);
 
-      const doorY_A = rB.center.y > rA.center.y ? rA.rect.y + rA.rect.h - 1 : rA.rect.y;
-      const doorY_B = rA.center.y > rB.center.y ? rB.rect.y + rB.rect.h - 1 : rB.rect.y;
       rA.doors.push({ x, y: doorY_A, portalId });
       rB.doors.push({ x, y: doorY_B, portalId });
       frameAnchors.push(
@@ -620,12 +927,10 @@ function carveMultiPortalCorridors(tiles, rA, rB, edge, rng = Math.random) {
         frameAnchors
       });
 
-      const startY = Math.min(doorY_A, doorY_B);
-      const endY = Math.max(doorY_A, doorY_B);
       const stairDir =
         rB.elevation > rA.elevation
-          ? { x: 0, y: rB.center.y > rA.center.y ? 1 : -1 }
-          : { x: 0, y: rA.center.y > rB.center.y ? 1 : -1 };
+          ? { x: 0, y: doorY_B > doorY_A ? 1 : -1 }
+          : { x: 0, y: doorY_A > doorY_B ? 1 : -1 };
 
       for (let y = startY; y <= endY; y++) {
         const inA = y >= rA.rect.y && y < rA.rect.y + rA.rect.h;
@@ -644,7 +949,7 @@ function carveMultiPortalCorridors(tiles, rA, rB, edge, rng = Math.random) {
               cell.stairDir = stairDir;
               cell.elevation = 0;
             } else if (edge.hasStair) {
-              const closerToA = Math.abs(y - rA.center.y) < Math.abs(y - rB.center.y);
+              const closerToA = Math.abs(y - doorY_A) < Math.abs(y - doorY_B);
               cell.elevation = closerToA ? rA.elevation : rB.elevation;
             } else {
               cell.elevation = rA.elevation;

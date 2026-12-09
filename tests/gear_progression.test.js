@@ -564,7 +564,7 @@ describe('Weapons, Gear, Breakpoints & 7-Rank Progression', () => {
       offHandId: 'tower_shield',
       armorId: 'heavy_plate',
       trophyId: 'trophy_archon_singularity',
-      consumables: ['concussion_flask', 'catalyst_vial', 'field_bandage', 'aether_capacitor_cell']
+      consumables: ['cryo_frost_canister', 'grease_oil_flask', 'coagulant_draught', 'adrenaline_injector']
     });
     assert.equal(eqRes.ok, true);
     assert.equal(eqRes.loadout.consumables.length, 4);
@@ -601,7 +601,7 @@ describe('Weapons, Gear, Breakpoints & 7-Rank Progression', () => {
       tier: 5,
       catalystId: 'blazing',
       trophyId: 'trophy_archon_singularity',
-      consumables: ['concussion_flask', 'aether_capacitor_cell']
+      consumables: ['cryo_frost_canister', 'adrenaline_injector']
     });
     cm.setLabPlayerRank(4, true);
     assert.equal(player.getWeaponTheme().id, 'paladin_warhammer');
@@ -609,30 +609,29 @@ describe('Weapons, Gear, Breakpoints & 7-Rank Progression', () => {
     assert.equal(player.useProgressionMastery, true);
     assert.equal(player.getTrophySkillId(), 'trophy_archon_singularity');
 
-    // Execute Concussion Flask (1 AP, 4 Poise break -> Staggers dummy) & Aether Surge Cell (0 AP, +1 AP & +2 Shield)
+    // Execute Cryo-Frost Canister (1 AP, 2x2 Black Ice + CHILLED) & Adrenaline Injector (1 AP, +1 AP surge)
     const targetDummy = dummies[0];
-    targetDummy.maxPoise = 4;
-    targetDummy.poise = 4;
     const dummyHpBefore = targetDummy.hp;
     await cm.executeAction(player, {
       type: 'consumable',
-      consumableId: 'concussion_flask',
+      consumableId: 'cryo_frost_canister',
       targetCell: { ...targetDummy.gridPos },
       targetUnit: null
     });
-    assert.ok(targetDummy.hp < dummyHpBefore, 'Concussion Flask damages enemy dummy');
-    assert.equal(targetDummy.hasStatus(StatusType.STAGGERED), true, 'Concussion Flask breaks poise -> STAGGERED');
+    assert.ok(targetDummy.hp < dummyHpBefore, 'Cryo-Frost Canister damages enemy dummy');
+    assert.equal(targetDummy.hasStatus(StatusType.CHILLED), true, 'Cryo-Frost Canister applies CHILLED');
 
-    const shieldBefore = player.shield;
-    const apAfterFlask = player.ap;
+    cm.damageLabConfig.sandboxInfiniteAp = false;
+    player.ap = 1;
+    player.canMove = false;
+    player.canAct = true;
     await cm.executeAction(player, {
       type: 'consumable',
-      consumableId: 'aether_capacitor_cell',
+      consumableId: 'adrenaline_injector',
       targetCell: { ...player.gridPos },
       targetUnit: player
     });
-    assert.equal(player.ap, Math.min(2, apAfterFlask + CONSUMABLES.aether_capacitor_cell.grantAp));
-    assert.equal(player.shield, shieldBefore + CONSUMABLES.aether_capacitor_cell.grantShield);
+    assert.equal(player.ap, Math.min(2, CONSUMABLES.adrenaline_injector.grantAp));
 
     // CampaignProgression must remain untouched by Damage Lab edits/actions
     assert.equal(JSON.stringify(prog.state), snapBefore, 'Damage Lab does not mutate CampaignProgression state');

@@ -250,13 +250,16 @@ export class VfxManager {
       ELECTRIFIED: 0x06b6d4,
       WILDFIRE: 0xfb6a22,
       SCORCHED_EARTH: 0xf97316,
+      OIL: 0x78552b,
+      ACID: 0x84cc16,
+      SMOKE_CLOUD: 0x94a3b8,
       HAZARD: 0x38bdf8
     };
     const color = colors[kind] ?? colors.HAZARD;
     const group = new THREE.Group();
     const tileGeometry = new THREE.PlaneGeometry(tileSize * 0.88, tileSize * 0.88);
     const tileMaterial = new THREE.MeshBasicMaterial({
-      color, transparent: true, opacity: 0.24, side: THREE.DoubleSide, depthWrite: false
+      color, transparent: true, opacity: kind === 'OIL' ? 0.34 : 0.24, side: THREE.DoubleSide, depthWrite: false
     });
     const geometries = new Set([tileGeometry]);
     const materials = new Set([tileMaterial]);
@@ -265,10 +268,33 @@ export class VfxManager {
     let particleGeometry;
     let particleMaterial;
     let particleType;
-    if (kind === 'TOXIC_MIRE') {
-      particleGeometry = new THREE.SphereGeometry(0.13, 8, 6);
-      particleMaterial = new THREE.MeshBasicMaterial({ color: 0x86efac, transparent: true, opacity: 0.78, depthWrite: false });
+    if (kind === 'TOXIC_MIRE' || kind === 'ACID') {
+      particleGeometry = new THREE.SphereGeometry(kind === 'ACID' ? 0.14 : 0.13, 8, 6);
+      particleMaterial = new THREE.MeshBasicMaterial({
+        color: kind === 'ACID' ? 0xa3e635 : 0x86efac,
+        transparent: true,
+        opacity: 0.8,
+        depthWrite: false
+      });
       particleType = 'bubble';
+    } else if (kind === 'OIL') {
+      particleGeometry = new THREE.CylinderGeometry(0.16, 0.2, 0.04, 10);
+      particleMaterial = new THREE.MeshBasicMaterial({
+        color: 0xb45309,
+        transparent: true,
+        opacity: 0.56,
+        depthWrite: false
+      });
+      particleType = 'slick';
+    } else if (kind === 'SMOKE_CLOUD') {
+      particleGeometry = new THREE.DodecahedronGeometry(0.42, 1);
+      particleMaterial = new THREE.MeshBasicMaterial({
+        color: 0xcbd5e1,
+        transparent: true,
+        opacity: 0.46,
+        depthWrite: false
+      });
+      particleType = 'smoke';
     } else if (['MOLTEN_SLAG', 'WILDFIRE', 'SCORCHED_EARTH'].includes(kind)) {
       particleGeometry = new THREE.IcosahedronGeometry(0.11, 0);
       particleMaterial = new THREE.MeshBasicMaterial({ color: 0xffb454, transparent: true, opacity: 0.9, depthWrite: false });
@@ -322,6 +348,10 @@ export class VfxManager {
         if (particleType === 'ring') {
           mesh.rotation.x = -Math.PI / 2;
           mesh.position.y += 0.09;
+        } else if (particleType === 'smoke') {
+          mesh.position.y += 0.36 + particleIndex * 0.44;
+        } else if (particleType === 'slick') {
+          mesh.position.y += 0.06;
         } else {
           mesh.position.y += 0.12 + particleIndex * 0.15;
         }
@@ -344,7 +374,7 @@ export class VfxManager {
       age: 0,
       update: (delta) => {
         effect.age += delta;
-        tileMaterial.opacity = 0.2 + (Math.sin(effect.age * 2.4) + 1) * 0.035;
+        tileMaterial.opacity = (kind === 'OIL' ? 0.3 : 0.2) + (Math.sin(effect.age * 2.4) + 1) * 0.035;
         if (particleType === 'ring') {
           particleMaterial.opacity = 0.58 + (Math.sin(effect.age * 2.8) + 1) * 0.1;
         }
@@ -355,6 +385,16 @@ export class VfxManager {
             const rise = (effect.age * 0.34 + particleIndex * 0.5 + phase / (Math.PI * 2)) % 1;
             mesh.position.set(baseX + Math.sin(effect.age + phase) * 0.08, baseY + 0.1 + rise * 0.48, baseZ + Math.cos(effect.age * 0.8 + phase) * 0.08);
             mesh.scale.setScalar(0.65 + (wave + 1) * 0.2);
+          } else if (particleType === 'slick') {
+            mesh.position.y = baseY + 0.06;
+            mesh.rotation.y = phase + effect.age * 0.25;
+            mesh.scale.setScalar(0.85 + (wave + 1) * 0.14);
+          } else if (particleType === 'smoke') {
+            mesh.position.x = baseX + Math.sin(effect.age * 0.9 + phase) * 0.22;
+            mesh.position.y = baseY + 0.38 + particleIndex * 0.42 + Math.sin(effect.age * 1.1 + phase) * 0.08;
+            mesh.position.z = baseZ + Math.cos(effect.age * 0.85 + phase) * 0.22;
+            mesh.rotation.y = effect.age * 0.4 + phase;
+            mesh.scale.setScalar(0.85 + (wave + 1) * 0.18);
           } else if (particleType === 'ember') {
             const rise = (effect.age * 0.72 + particleIndex * 0.5 + phase / (Math.PI * 2)) % 1;
             mesh.position.set(baseX + Math.sin(effect.age * 1.8 + phase) * 0.14, baseY + 0.1 + rise * 0.7, baseZ + Math.cos(effect.age * 1.5 + phase) * 0.14);

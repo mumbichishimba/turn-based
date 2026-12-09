@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { StatusEffect, StatusType, STATUS_COLORS, NEGATIVE_STATUSES } from '../data/statuses.js';
 import { SKILLS } from '../data/skills.js';
 import { Faction } from '../data/units.js';
-import { getWeaponTheme } from '../data/equipment.js';
+import { getWeaponTheme, CONSUMABLES } from '../data/equipment.js';
 import { getUnlockedSkillCount } from '../data/breakpoints.js';
 import { CoverType } from './gridManager.js';
 import { resolveUnitStats, scaleHazardDamage } from './statResolver.js';
@@ -31,12 +31,20 @@ export class UnitController {
     this.loadout = null;
     this.activeTheme = null;
     this.trophySkillId = null;
+    this.isMagicCapable = blueprint.isMagicCapable !== false;
+    this.activeWeaponCoating = null;
+    this.coatingUsedThisTurn = false;
+    this.threatTier = blueprint.threatTier || (blueprint.archetype === 'archon_vessel' ? 'MINI_BOSS' : 'STANDARD_MOB');
+    this.enemyFactionId = blueprint.enemyFactionId || null;
+    this.organBroken = false;
+    this.revivedWithPhoenix = false;
     this.satchelCharges = [];
     this.statOverrides = {};
     this.weaknesses = [...(blueprint.weaknesses || [])];
     this.resistances = [...(blueprint.resistances || [])];
     this.isDummy = Boolean(blueprint.isDummy);
     this.waveScale = { hpMult: 1, baseCritOverride: null };
+    this.statuses = [];
 
     // Runtime Stats derived via StatResolver
     const resolved = resolveUnitStats(this);
@@ -76,7 +84,6 @@ export class UnitController {
     this.surfaceId = startCell.surfaceId || 'surface_0';
     this.isOverwatching = false;
     this.suppressingTarget = null;
-    this.statuses = [];
     this.cooldowns = new Map(); // skillId -> turnsRemaining
 
     // Three.js Greybox Capsule + Faction Base Ring
@@ -84,6 +91,7 @@ export class UnitController {
     this.mesh.position.copy(grid.gridToWorld(startCell.x, startCell.y, 0.9, this.surfaceId));
     this.scene.add(this.mesh);
     this.grid.setOccupant(startCell.x, startCell.y, this, this.surfaceId);
+    this.setFacingAngle(blueprint.faction === Faction.RADIANT ? 270 : 90, false);
   }
 
   getResolvedStats() {
@@ -118,9 +126,17 @@ export class UnitController {
     }
     this.armor = resolved.gearArmor;
 
-    const rawConsumables = this.loadout?.consumables || [];
+    if (profile?.isMagicCapable !== undefined) {
+      this.isMagicCapable = Boolean(profile.isMagicCapable);
+    }
+    const sourceBelt = Array.isArray(this.loadout?.beltSlots) && this.loadout.beltSlots.length > 0
+      ? this.loadout.beltSlots
+      : (this.loadout?.consumables || []);
     const cap = resolved.satchelCapacity ?? 2;
-    this.satchelCharges = rawConsumables.slice(0, cap).map((id) => ({ id, used: false }));
+    this.satchelCharges = sourceBelt
+      .slice(0, cap)
+      .map((entry) => this._buildSatchelSlot(entry, 2))
+      .filter(Boolean);
     return resolved;
   }
 
@@ -222,7 +238,8 @@ export class UnitController {
 
   getEffectiveArmor() {
     const bonus = this.getStatus(StatusType.IRON_ARMOR)?.magnitude ?? 0;
-    return Math.max(0, this.armor + bonus);
+    const acidPenalty = this.hasStatus(StatusType.ACID_CORRODED) ? 2 : 0;
+    return Math.max(0, this.armor + bonus - acidPenalty);
   }
 
   getEffectiveAim() {
@@ -350,6 +367,69 @@ export class UnitController {
     this.grid.setOccupant(this.gridPos.x, this.gridPos.y, this, this.surfaceId);
   }
 
+  _buildSatchelSlot(rawEntry, maxStack = 2) {
+    const legacyMap = {
+      concussion_flask: 'cryo_frost_canister',
+      catalyst_vial: 'grease_oil_flask',
+      field_bandage: 'coagulant_draught',
+      aether_capacitor_cell: 'adrenaline_injector',
+      smoke_canister: 'smoke_steam_bomb'
+    };
+    const rawId = typeof rawEntry === 'string' ? rawEntry : rawEntry?.id;
+    const id = legacyMap[rawId] || rawId;
+    if (!id) return null;
+    const count = typeof rawEntry === 'string'
+      ? maxStack
+      : Math.max(0, Math.min(maxStack, Math.round(Number(rawEntry?.count ?? maxStack))));
+    const slot = { id, count, maxStack };
+    Object.defineProperty(slot, 'used', {
+      enumerable: true,
+      configurable: true,
+      get() { return this.count <= 0; },
+      set(val) {
+        if (val) this.count = Math.max(0, this.count - 1);
+        else if (this.count <= 0) this.count = 1;
+      }
+    });
+    return slot;
+  }
+
+  hasConsumableCharge(consumableId) {
+    return (this.satchelCharges || []).some((c) => c.id === consumableId && (c.count ?? (c.used ? 0 : 1)) > 0);
+  }
+
+  getConsumableChargeCount(consumableId) {
+    return (this.satchelCharges || [])
+      .filter((c) => c.id === consumableId)
+      .reduce((sum, c) => sum + Math.max(0, c.count ?? (c.used ? 0 : 1)), 0);
+  }
+
+  consumeSatchelCharge(consumableId) {
+    const slot = (this.satchelCharges || []).find((c) => c.id === consumableId && (c.count ?? (c.used ? 0 : 1)) > 0);
+    if (!slot) return false;
+    if (typeof slot.count === 'number') {
+      slot.count = Math.max(0, slot.count - 1);
+    } else {
+      slot.used = true;
+    }
+    return true;
+  }
+
+  reviveInCombat(hpPct = 0.25, targetCell = null) {
+    if (!this.isDead()) return false;
+    if (targetCell) {
+      this.gridPos = { x: targetCell.x, y: targetCell.y };
+      this.surfaceId = targetCell.surfaceId || this.surfaceId;
+    }
+    this.hp = Math.max(1, Math.round(this.maxHp * Math.max(0.05, Math.min(1, hpPct))));
+    this.poise = Math.max(1, Math.floor(this.maxPoise * 0.5));
+    this.revivedWithPhoenix = true;
+    this.cleanseNegativeStatuses();
+    this.grid?.setOccupant?.(this.gridPos.x, this.gridPos.y, this, this.surfaceId);
+    this.reviveVisuals();
+    return true;
+  }
+
   applyStatUpdate(patch = {}) {
     const wasDead = this.isDead();
     if (patch.attributes) {
@@ -415,6 +495,17 @@ export class UnitController {
       this.hp = Math.min(this.hp, this.maxHp);
     }
 
+    if (patch.loadout && (patch.resetHp || patch.refreshSatchel)) {
+      const sourceBelt = Array.isArray(this.loadout?.beltSlots) && this.loadout.beltSlots.length > 0
+        ? this.loadout.beltSlots
+        : (this.loadout?.consumables || []);
+      const cap = resolved.satchelCapacity ?? 2;
+      this.satchelCharges = sourceBelt
+        .slice(0, cap)
+        .map((entry) => this._buildSatchelSlot(entry, 2))
+        .filter(Boolean);
+    }
+
     if (wasDead && !this.isDead()) {
       this.reviveVisuals();
     }
@@ -424,6 +515,10 @@ export class UnitController {
   setActiveHighlight(isActive) {
     if (!this._activeRing) return;
     this._activeRing.visible = isActive;
+  }
+
+  queueFatigueNextTurn(duration = 2) {
+    this._pendingFatigueDuration = Math.max(this._pendingFatigueDuration || 0, duration);
   }
 
   // --- Turn Lifecycle (Trails AT-Bar) ---
@@ -437,11 +532,32 @@ export class UnitController {
     this.isOverwatching = false;
     this.reactionCharges = 1;
     this.quickStepUsedThisTurn = false;
+    this.coatingUsedThisTurn = false;
+    if (this.activeWeaponCoating) {
+      this.activeWeaponCoating.usedThisTurn = false;
+      if (this.activeWeaponCoating.remainingTurns !== undefined) {
+        this.activeWeaponCoating.remainingTurns -= 1;
+        if (this.activeWeaponCoating.remainingTurns <= 0) {
+          this.activeWeaponCoating = null;
+        }
+      }
+    }
     this.clearSuppressionLink();
+    if (this._pendingFatigueDuration > 0) {
+      this.addStatus(StatusType.FATIGUED, this._pendingFatigueDuration);
+      this._pendingFatigueDuration = 0;
+    }
     if (this.nextTurnApPenalty > 0) {
       this.nextTurnApPenalty -= 1;
       this.canMove = false;
       this.ap = 1;
+    }
+    const fatiguedStatus = this.getStatus(StatusType.FATIGUED);
+    if (fatiguedStatus && !fatiguedStatus._turnPenaltyApplied) {
+      fatiguedStatus._turnPenaltyApplied = true;
+      this.canMove = false;
+      this.ap = 1;
+      this.turnActionDelay += 15;
     }
 
     // Tick cooldowns
@@ -500,6 +616,15 @@ export class UnitController {
     this.turnActionDelay += atDelay;
   }
 
+  getConsumableApCost(consumableId) {
+    const item = CONSUMABLES[consumableId];
+    if (!item) return 1;
+    if (item.isMagicRelic && !this.isMagicCapable) {
+      return Math.max(2, item.apCost ?? 1);
+    }
+    return item.apCost ?? 1;
+  }
+
   canUseSkill(skillId) {
     const skill = SKILLS[skillId];
     if (!skill) return false;
@@ -509,7 +634,8 @@ export class UnitController {
       if (idx !== -1 && !this.isSkillUnlocked(idx)) return false;
     }
     if (!this.canAct && !this.hasZeroApAvailable) return false;
-    const effectiveCost = this.hasZeroApAvailable ? 0 : skill.apCost;
+    const rawCost = (skill.isTrophy && !this.isMagicCapable) ? 2 : skill.apCost;
+    const effectiveCost = this.hasZeroApAvailable ? 0 : rawCost;
     if (this.ap < effectiveCost) return false;
     if ((this.cooldowns.get(skillId) ?? 0) > 0) return false;
     return true;
@@ -752,13 +878,64 @@ export class UnitController {
     }, durationMs);
   }
 
+  setFacingAngle(angleDeg, animate = false) {
+    const num = Number(angleDeg);
+    if (!Number.isFinite(num)) return;
+    const normalized = ((num % 360) + 360) % 360;
+    this.facingAngleDeg = normalized;
+    if (!this.mesh) return;
+    const rad = (normalized * Math.PI) / 180;
+    const targetRotY = Math.atan2(Math.cos(rad), Math.sin(rad));
+    if (animate) {
+      let delta = targetRotY - this.mesh.rotation.y;
+      while (delta > Math.PI) delta -= Math.PI * 2;
+      while (delta < -Math.PI) delta += Math.PI * 2;
+      gsap.killTweensOf(this.mesh.rotation);
+      gsap.to(this.mesh.rotation, {
+        y: this.mesh.rotation.y + delta,
+        duration: gsapDuration(140),
+        ease: 'power2.out'
+      });
+    } else {
+      this.mesh.rotation.y = targetRotY;
+    }
+  }
+
+  faceWorldDirection(dx, dz, animate = false) {
+    if (dx * dx + dz * dz < 1e-6) return;
+    const angleDeg = ((Math.atan2(dz, dx) * 180) / Math.PI + 360) % 360;
+    this.setFacingAngle(angleDeg, animate);
+  }
+
+  faceCell(cell, animate = false) {
+    if (!cell || !this.gridPos) return;
+    this.faceWorldDirection(cell.x - this.gridPos.x, cell.y - this.gridPos.y, animate);
+  }
+
+  faceTarget(targetOrWorldPos, animate = false) {
+    if (!targetOrWorldPos) return;
+    const worldPos = targetOrWorldPos?.mesh?.position || (targetOrWorldPos.z !== undefined ? targetOrWorldPos : null);
+    if (worldPos && this.mesh) {
+      const dx = worldPos.x - this.mesh.position.x;
+      const dz = worldPos.z - this.mesh.position.z;
+      if (dx * dx + dz * dz >= 1e-6) {
+        this.faceWorldDirection(dx, dz, animate);
+        return;
+      }
+    }
+    const cell = targetOrWorldPos?.gridPos || targetOrWorldPos;
+    if (cell && cell.x !== undefined && cell.y !== undefined) {
+      this.faceCell(cell, animate);
+    }
+  }
+
   playAttackLunge(targetWorldPos) {
     if (!this.mesh || !targetWorldPos || this.isDead()) return Promise.resolve();
     const origin = this.mesh.position.clone();
     const dir = new THREE.Vector3(targetWorldPos.x - origin.x, 0, targetWorldPos.z - origin.z);
     if (dir.lengthSq() > 0.001) {
       dir.normalize();
-      this.mesh.rotation.y = Math.atan2(dir.x, dir.z);
+      this.faceWorldDirection(dir.x, dir.z);
     }
     const peak = origin.clone().addScaledVector(dir, 0.42);
     return new Promise((resolve) => {
@@ -817,6 +994,7 @@ export class UnitController {
       this._deathTimeline.kill();
       this._deathTimeline = null;
     }
+    if (this.mesh?.rotation) gsap.killTweensOf(this.mesh.rotation);
     if (this._statusRing) {
       gsap.killTweensOf(this._statusRing.scale);
       gsap.killTweensOf(this._statusRingMat);
@@ -825,6 +1003,136 @@ export class UnitController {
     if (this._bodyMat) this._bodyMat.dispose();
     if (this._silMat) this._silMat.dispose();
     if (this._statusRingMat) this._statusRingMat.dispose();
+  }
+
+  _createFaceRig(isEnemy, isArchon) {
+    const faceGroup = new THREE.Group();
+    faceGroup.name = 'faceGroup';
+    faceGroup.position.set(0, isArchon ? 0.56 : 0.42, 0);
+    const arch = this.data.archetype;
+
+    if (this.isDummy) {
+      const mask = new THREE.Mesh(SHARED_GEOS.dummyMaskPlate, SHARED_MATS.dummyMaskWood);
+      mask.name = 'dummyMaskPlate';
+      faceGroup.add(mask);
+
+      const target = new THREE.Mesh(SHARED_GEOS.dummyTargetRing, SHARED_MATS.dummyTargetRed);
+      target.position.set(0, 0.01, 0.468);
+      faceGroup.add(target);
+
+      const barH = new THREE.Mesh(SHARED_GEOS.dummyCrossBar, SHARED_MATS.dummyTargetRed);
+      barH.position.set(0, 0.01, 0.468);
+      const barV = new THREE.Mesh(SHARED_GEOS.dummyCrossBar, SHARED_MATS.dummyTargetRed);
+      barV.rotation.z = Math.PI / 2;
+      barV.position.set(0, 0.01, 0.468);
+      faceGroup.add(barH, barV);
+      return faceGroup;
+    }
+
+    if (isEnemy) {
+      if (isArchon) {
+        const visor = new THREE.Mesh(SHARED_GEOS.visorPlateArchon, SHARED_MATS.visorDarkSteel);
+        faceGroup.add(visor);
+        const brow = new THREE.Mesh(SHARED_GEOS.visorBrowCrest, SHARED_MATS.visorCrestGold);
+        brow.position.set(0, 0.14, 0.49);
+        brow.scale.set(1.2, 1.0, 1.1);
+        faceGroup.add(brow);
+        const eyeC = new THREE.Mesh(SHARED_GEOS.eyeOrbStandard, SHARED_MATS.eyeArchonGold);
+        eyeC.position.set(0, 0.03, 0.535);
+        const eyeL = new THREE.Mesh(SHARED_GEOS.eyeSlitEnemy, SHARED_MATS.eyeEnemyMagenta);
+        eyeL.position.set(-0.17, -0.02, 0.505);
+        eyeL.rotation.y = -0.3;
+        const eyeR = new THREE.Mesh(SHARED_GEOS.eyeSlitEnemy, SHARED_MATS.eyeEnemyMagenta);
+        eyeR.position.set(0.17, -0.02, 0.505);
+        eyeR.rotation.y = 0.3;
+        faceGroup.add(eyeC, eyeL, eyeR);
+      } else if (arch === 'aether_fusilier') {
+        const visor = new THREE.Mesh(SHARED_GEOS.visorPlateStandard, SHARED_MATS.visorDarkSteel);
+        faceGroup.add(visor);
+        const mono = new THREE.Mesh(SHARED_GEOS.eyeMonoLens, SHARED_MATS.visorGoggleFrame);
+        mono.position.set(0.14, 0.02, 0.44);
+        mono.rotation.y = 0.28;
+        const glowLens = new THREE.Mesh(SHARED_GEOS.eyeOrbStandard, SHARED_MATS.eyeEnemyMagenta);
+        glowLens.position.set(0.14, 0.02, 0.455);
+        glowLens.scale.setScalar(1.08);
+        const slitL = new THREE.Mesh(SHARED_GEOS.eyeSlitEnemy, SHARED_MATS.eyeEnemyMagenta);
+        slitL.position.set(-0.14, 0.02, 0.435);
+        slitL.rotation.y = -0.28;
+        faceGroup.add(mono, glowLens, slitL);
+      } else {
+        // Striker-Shell & other Magitech troopers
+        const visor = new THREE.Mesh(SHARED_GEOS.visorPlateStandard, SHARED_MATS.visorDarkSteel);
+        faceGroup.add(visor);
+        const slitL = new THREE.Mesh(SHARED_GEOS.eyeSlitEnemy, SHARED_MATS.eyeEnemyRed);
+        slitL.position.set(-0.13, 0.03, 0.435);
+        slitL.rotation.set(0, -0.26, -0.22);
+        const slitR = new THREE.Mesh(SHARED_GEOS.eyeSlitEnemy, SHARED_MATS.eyeEnemyRed);
+        slitR.position.set(0.13, 0.03, 0.435);
+        slitR.rotation.set(0, 0.26, 0.22);
+        const jaw = new THREE.Mesh(SHARED_GEOS.jawGuard, SHARED_MATS.visorGoggleFrame);
+        jaw.position.set(0, -0.14, 0.40);
+        faceGroup.add(slitL, slitR, jaw);
+      }
+      return faceGroup;
+    }
+
+    // Radiant Operatives
+    const visor = new THREE.Mesh(SHARED_GEOS.visorPlateStandard, SHARED_MATS.visorDarkSteel);
+    faceGroup.add(visor);
+
+    const eyeMat =
+      arch === 'knight' ? SHARED_MATS.eyeRadiantGold
+      : arch === 'pyromancer' || arch === 'lithomancer' ? SHARED_MATS.eyeRadiantAmber
+      : arch === 'illusionist' ? SHARED_MATS.eyeRadiantViolet
+      : arch === 'ranger' ? SHARED_MATS.eyeRadiantEmerald
+      : SHARED_MATS.eyeRadiantCyan;
+
+    if (arch === 'ranger') {
+      const gogL = new THREE.Mesh(SHARED_GEOS.eyeMonoLens, SHARED_MATS.visorGoggleFrame);
+      gogL.position.set(-0.13, 0.02, 0.435);
+      gogL.rotation.y = -0.25;
+      const gogR = new THREE.Mesh(SHARED_GEOS.eyeMonoLens, SHARED_MATS.visorGoggleFrame);
+      gogR.position.set(0.13, 0.02, 0.435);
+      gogR.rotation.y = 0.25;
+      faceGroup.add(gogL, gogR);
+    }
+
+    const eyeL = new THREE.Mesh(SHARED_GEOS.eyeOrbStandard, eyeMat);
+    eyeL.position.set(-0.13, 0.02, 0.445);
+    const eyeR = new THREE.Mesh(SHARED_GEOS.eyeOrbStandard, eyeMat);
+    eyeR.position.set(0.13, 0.02, 0.445);
+    faceGroup.add(eyeL, eyeR);
+
+    if (arch === 'knight') {
+      const brow = new THREE.Mesh(SHARED_GEOS.visorBrowCrest, SHARED_MATS.visorCrestGold);
+      brow.position.set(0, 0.13, 0.42);
+      const tBridge = new THREE.Mesh(SHARED_GEOS.visorVerticalT, SHARED_MATS.visorCrestGold);
+      tBridge.position.set(0, -0.01, 0.45);
+      faceGroup.add(brow, tBridge);
+    } else if (arch === 'pyromancer') {
+      const brow = new THREE.Mesh(SHARED_GEOS.visorBrowCrest, SHARED_MATS.eyeRadiantAmber);
+      brow.position.set(0, 0.13, 0.42);
+      faceGroup.add(brow);
+    } else if (arch === 'stormcaller') {
+      const finL = new THREE.Mesh(SHARED_GEOS.browFin, SHARED_MATS.eyeRadiantCyan);
+      finL.position.set(-0.24, 0.14, 0.36);
+      finL.rotation.set(0.25, 0, 0.32);
+      const finR = new THREE.Mesh(SHARED_GEOS.browFin, SHARED_MATS.eyeRadiantCyan);
+      finR.position.set(0.24, 0.14, 0.36);
+      finR.rotation.set(0.25, 0, -0.32);
+      faceGroup.add(finL, finR);
+    } else if (arch === 'lithomancer') {
+      const jaw = new THREE.Mesh(SHARED_GEOS.jawGuard, SHARED_MATS.visorGoggleFrame);
+      jaw.position.set(0, -0.14, 0.40);
+      faceGroup.add(jaw);
+    } else if (arch === 'illusionist') {
+      const brow = new THREE.Mesh(SHARED_GEOS.visorBrowCrest, SHARED_MATS.eyeRadiantViolet);
+      brow.position.set(0, 0.12, 0.42);
+      brow.scale.set(0.85, 0.7, 0.9);
+      faceGroup.add(brow);
+    }
+
+    return faceGroup;
   }
 
   _createCapsuleMesh(colorHex, faction) {
@@ -861,6 +1169,10 @@ export class UnitController {
     this._bodyMat = mat;
     group.add(body);
 
+    const faceGroup = this._createFaceRig(isEnemy, isArchon);
+    this._faceGroup = faceGroup;
+    group.add(faceGroup);
+
     // Floating dark-metallic hexagonal crown halo for Archon-Vessel elites
     if (isArchon) {
       const crown = new THREE.Mesh(SHARED_GEOS.archonCrownRing, SHARED_MATS.archonCrown);
@@ -889,6 +1201,15 @@ export class UnitController {
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = -0.84;
     group.add(ring);
+
+    const chevron = new THREE.Mesh(
+      SHARED_GEOS.facingChevron,
+      isEnemy ? SHARED_MATS.enemyChevron : SHARED_MATS.radiantChevron
+    );
+    chevron.position.set(0, -0.825, 0.72);
+    chevron.name = 'facingChevron';
+    this._facingChevron = chevron;
+    group.add(chevron);
 
     const activeRing = new THREE.Mesh(SHARED_GEOS.unitActiveRing, SHARED_MATS.activeRing);
     activeRing.rotation.x = -Math.PI / 2;

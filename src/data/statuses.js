@@ -20,7 +20,9 @@ export const StatusType = Object.freeze({
   SILENCED: 'SILENCED',
   INCAPACITATED: 'INCAPACITATED',
   IMMOBILIZED: 'IMMOBILIZED',
-  PRONE: 'PRONE'
+  PRONE: 'PRONE',
+  FATIGUED: 'FATIGUED',           // -1 Move, +15 AT / -1 starting AP next turn from Adrenaline crash
+  ACID_CORRODED: 'ACID_CORRODED'  // -2 effective Armor from Caustic Acid
 });
 
 export const STATUS_COLORS = Object.freeze({
@@ -44,7 +46,9 @@ export const STATUS_COLORS = Object.freeze({
   [StatusType.SILENCED]: 0x818cf8,
   [StatusType.INCAPACITATED]: 0xd946ef,
   [StatusType.IMMOBILIZED]: 0x94a3b8,
-  [StatusType.PRONE]: 0xf59e0b
+  [StatusType.PRONE]: 0xf59e0b,
+  [StatusType.FATIGUED]: 0x64748b,
+  [StatusType.ACID_CORRODED]: 0x84cc16
 });
 
 export const NEGATIVE_STATUSES = new Set([
@@ -61,7 +65,9 @@ export const NEGATIVE_STATUSES = new Set([
   StatusType.SILENCED,
   StatusType.INCAPACITATED,
   StatusType.IMMOBILIZED,
-  StatusType.PRONE
+  StatusType.PRONE,
+  StatusType.FATIGUED,
+  StatusType.ACID_CORRODED
 ]);
 
 export class StatusEffect {

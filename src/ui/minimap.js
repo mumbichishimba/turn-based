@@ -7,6 +7,7 @@ const COLORS = {
   KEY_B: '#eab308',
   BONUS: '#a855f7',
   ANTECHAMBER: '#ef4444',
+  LANDMARK: '#14b8a6',
   CLEARED: '#475569',
   EXIT: '#f59e0b',
   CORRIDOR: '#334155',
@@ -166,11 +167,21 @@ export class Minimap {
       }
       ctx.globalAlpha = 1.0;
 
-      // Draw terminal icons on explored/visible rooms
+      // Draw terminal icons & LANDMARK 'L' markers on explored/visible rooms
       ctx.font = 'bold 9px monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (const room of floor.rooms) {
+        if (room.role === 'LANDMARK' && room.center) {
+          const lVis = this.revealAll
+            ? 2
+            : (grid.getCellVisibility(room.center.x, room.center.y) || (this.roomStates.get(room.id) !== 'UNSEEN' ? 1 : 0));
+          if (lVis > 0) {
+            ctx.globalAlpha = lVis === 2 ? 1.0 : 0.65;
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText('L', room.center.x * scale, room.center.y * scale);
+          }
+        }
         if (!room.terminal) continue;
         const tVis = this.revealAll ? 2 : grid.getCellVisibility(room.terminal.x, room.terminal.y);
         if (tVis === 0) continue;
@@ -267,9 +278,14 @@ export class Minimap {
       ctx.lineWidth = room.elevation >= 1 ? 1.8 : 1;
       ctx.strokeRect(x * scale, y * scale, w * scale, h * scale);
 
+      if (room.role === 'LANDMARK' && room.center) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText('L', room.center.x * scale, room.center.y * scale);
+      }
+
       if (room.terminal) {
-        const tx = room.center.x * scale;
-        const ty = room.center.y * scale;
+        const tx = (room.terminal.x ?? room.center.x) * scale;
+        const ty = (room.terminal.y ?? room.center.y) * scale;
         ctx.fillStyle = room.terminal.claimed ? '#22c55e' : '#ffffff';
         const icon = room.terminal.claimed ? '✓' : room.terminal.kind === 'KEY' ? 'K' : 'B';
         ctx.fillText(icon, tx, ty);

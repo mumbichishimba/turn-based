@@ -156,37 +156,76 @@ export const TROPHY_TOMES = Object.freeze({
   })
 });
 
+export const LEGACY_CONSUMABLE_MIGRATION_MAP = Object.freeze({
+  concussion_flask: 'cryo_frost_canister',
+  catalyst_vial: 'grease_oil_flask',
+  field_bandage: 'coagulant_draught',
+  aether_capacitor_cell: 'adrenaline_injector',
+  smoke_canister: 'smoke_steam_bomb'
+});
+
 export const CONSUMABLES = Object.freeze({
-  concussion_flask: Object.freeze({
-    id: 'concussion_flask', name: 'Concussion Flask',
+  grease_oil_flask: Object.freeze({
+    id: 'grease_oil_flask', name: 'Grease / Oil Flask', category: 'L0 Throwable',
     targetType: 'GROUND_AOE', range: 5, aoeRadius: 1, apCost: 1,
-    baseDamage: 3, poiseDamage: 4, element: 'AIR', volatilityDelta: 15,
-    desc: '3x3 Thrown Flask: 3 DMG + 4 Posture/Poise Break (triggers Stagger cleanly)'
+    zoneKind: 'OIL', zoneDuration: 3, volatilityDelta: 35,
+    desc: 'L0 2×2 Throwable (1 AP): Coats ground in Flammable Oil; any Fire hit ignites Wildfire (+35 Volatility).'
   }),
-  catalyst_vial: Object.freeze({
-    id: 'catalyst_vial', name: 'Volatile Catalyst Vial',
+  caustic_acid_vial: Object.freeze({
+    id: 'caustic_acid_vial', name: 'Caustic Acid Vial', category: 'L0 Throwable',
     targetType: 'GROUND_AOE', range: 5, aoeRadius: 1, apCost: 1,
-    baseDamage: 2, poiseDamage: 1, element: 'FIRE', applyStatus: StatusType.BURNING,
-    volatilityDelta: 55,
-    desc: '3x3 Alchemical Bomb: 2 Fire DMG + Burn + +55 Tile Volatility (triggers ruptures)'
+    zoneKind: 'ACID', zoneDuration: 2, baseDamage: 2, armorShred: 2,
+    applyStatus: StatusType.ACID_CORRODED,
+    desc: 'L0 2×2 Throwable (1 AP): Floods zone in Acid, stripping -2 Armor & dealing corrosive tick damage.'
   }),
-  field_bandage: Object.freeze({
-    id: 'field_bandage', name: 'Alchemical Poultice',
+  cryo_frost_canister: Object.freeze({
+    id: 'cryo_frost_canister', name: 'Cryo-Frost Canister', category: 'L0 Throwable',
+    targetType: 'GROUND_AOE', range: 5, aoeRadius: 1, apCost: 1,
+    zoneKind: 'BLACK_ICE', zoneDuration: 2, baseDamage: 2, element: 'ICE',
+    applyStatus: StatusType.CHILLED,
+    desc: 'L0 2×2 Throwable (1 AP): Chills zone (-2 Move) and freezes ground into frictionless Black Ice.'
+  }),
+  smoke_steam_bomb: Object.freeze({
+    id: 'smoke_steam_bomb', name: 'Smoke / Steam Bomb', category: 'L2 Throwable',
+    targetType: 'GROUND_AOE', range: 5, aoeRadius: 1, apCost: 1,
+    zoneKind: 'SMOKE_CLOUD', zoneDuration: 2, aimPenalty: 40,
+    desc: 'L2 3×3 Throwable (1 AP): Deploys opaque Smoke Cloud for 2 turns, blocking ranged LoS (-40% Aim).'
+  }),
+  conductive_blade_oil: Object.freeze({
+    id: 'conductive_blade_oil', name: 'Conductive Blade Oil', category: 'Weapon Coating',
+    targetType: 'SELF', range: 0, allowSelf: true, apCost: 0,
+    isCoating: true, coatingElement: 'LIGHTNING', coatingAttacks: 2,
+    desc: '0 AP (1/turn): Coats weapon for 2 attacks — converts 50% DMG to Lightning & arcs across wet/metal tiles.'
+  }),
+  pyre_resin_coating: Object.freeze({
+    id: 'pyre_resin_coating', name: 'Pyre Resin Coating', category: 'Weapon Coating',
+    targetType: 'SELF', range: 0, allowSelf: true, apCost: 0,
+    isCoating: true, coatingElement: 'FIRE', coatingAttacks: 2,
+    desc: '0 AP (1/turn): Coats weapon for 2 attacks — converts 50% DMG to Fire & ignites Oil zones into Wildfire.'
+  }),
+  coagulant_draught: Object.freeze({
+    id: 'coagulant_draught', name: 'Coagulant Draught', category: 'Medical Stim',
     targetType: 'ALLY', range: 2, allowSelf: true, apCost: 1,
-    healAmount: 6, cleanseNegative: true,
-    desc: 'Restores 6 HP (FAI-scaled) and cleanses negative status effects'
+    healAmount: 8, cleanseStatuses: [StatusType.BLEEDING, StatusType.POISONED],
+    desc: '1 AP Medical Stim: Restores 8 HP (FAI-scaled) and immediately cleanses Bleeding & Poisoned.'
   }),
-  aether_capacitor_cell: Object.freeze({
-    id: 'aether_capacitor_cell', name: 'Aether Surge Cell',
-    targetType: 'ALLY', range: 2, allowSelf: true, apCost: 0,
-    grantAp: 1, advanceAt: 15, grantShield: 2,
-    desc: 'Free (0 AP) Charge: +1 AP, -15 AT Delay, +2 Shield'
+  adrenaline_injector: Object.freeze({
+    id: 'adrenaline_injector', name: 'Adrenaline Injector', category: 'Stamina Stim',
+    targetType: 'ALLY', range: 1, allowSelf: true, apCost: 1,
+    grantAp: 1, clearControl: true, inflictFatigue: true,
+    desc: '1 AP Stamina Stim: Grants +1 AP this turn, clears Pinned/Rooted/Prone; inflicts 1 Fatigue next turn.'
   }),
-  smoke_canister: Object.freeze({
-    id: 'smoke_canister', name: 'Refraction Smoke Bomb',
-    targetType: 'ALLY', range: 4, allowSelf: true, aoeRadius: 1, apCost: 1,
-    applyStatus: StatusType.HUNKERED, grantShield: 2,
-    desc: 'Radius-1 Ally Screen: grants Hunkered (1T) & +2 Shield'
+  phoenix_aether_vial: Object.freeze({
+    id: 'phoenix_aether_vial', name: 'Phoenix Aether-Vial', category: 'Revival Relic',
+    targetType: 'DOWNED_ALLY', range: 1, allowSelf: false, apCost: 1,
+    reviveHpPct: 0.25, isMagicRelic: true,
+    desc: '1 AP Adjacent Relic: Revives a downed operative in combat at 25% Max HP, preventing Infirmary trauma.'
+  }),
+  soul_tether_crystal: Object.freeze({
+    id: 'soul_tether_crystal', name: 'Soul Tether Crystal', category: 'Extraction Relic',
+    targetType: 'OUT_OF_COMBAT', range: 0, allowSelf: true, apCost: 2,
+    extractSquad: true, isMagicRelic: true,
+    desc: '2 AP Out-of-Combat Relic: Emergency rift extracting squad + 100% of Expedition Loot Pouch to The Aegis.'
   })
 });
 
@@ -366,60 +405,74 @@ export const WEAPON_THEMES = Object.freeze({
   })
 });
 
+export { WEAPON_MODS, BOSS_SIGNATURE_WEAPONS } from './inventoryAndDropsData.js';
+
 export const DEFAULT_LOADOUT_BY_CLASS = Object.freeze({
   knight: Object.freeze({
     themeId: 'paladin_greatsword',
     tier: 1,
     catalystId: null,
+    weaponModId: null,
+    signatureWeaponId: null,
     offHandId: 'none',
     armorId: 'medium_carapace',
     trophyId: null,
-    consumables: ['concussion_flask', 'field_bandage']
+    consumables: ['cryo_frost_canister', 'coagulant_draught']
   }),
   pyromancer: Object.freeze({
     themeId: 'pyromancer_cinder',
     tier: 1,
     catalystId: null,
+    weaponModId: null,
+    signatureWeaponId: null,
     offHandId: 'none',
     armorId: 'light_weave',
     trophyId: null,
-    consumables: ['catalyst_vial', 'field_bandage']
+    consumables: ['grease_oil_flask', 'coagulant_draught']
   }),
   stormcaller: Object.freeze({
     themeId: 'tempest_fulgurite',
     tier: 1,
     catalystId: null,
+    weaponModId: null,
+    signatureWeaponId: null,
     offHandId: 'none',
     armorId: 'light_weave',
     trophyId: null,
-    consumables: ['catalyst_vial', 'aether_capacitor_cell']
+    consumables: ['conductive_blade_oil', 'adrenaline_injector']
   }),
   lithomancer: Object.freeze({
     themeId: 'lithomancer_mason',
     tier: 1,
     catalystId: null,
+    weaponModId: null,
+    signatureWeaponId: null,
     offHandId: 'none',
     armorId: 'heavy_plate',
     trophyId: null,
-    consumables: ['concussion_flask', 'smoke_canister']
+    consumables: ['caustic_acid_vial', 'smoke_steam_bomb']
   }),
   illusionist: Object.freeze({
     themeId: 'illusionist_mirrors',
     tier: 1,
     catalystId: null,
+    weaponModId: null,
+    signatureWeaponId: null,
     offHandId: 'none',
     armorId: 'light_weave',
     trophyId: null,
-    consumables: ['smoke_canister', 'aether_capacitor_cell']
+    consumables: ['smoke_steam_bomb', 'adrenaline_injector']
   }),
   ranger: Object.freeze({
     themeId: 'pathfinder_longbow',
     tier: 1,
     catalystId: null,
+    weaponModId: null,
+    signatureWeaponId: null,
     offHandId: 'none',
     armorId: 'infiltrator_rig',
     trophyId: null,
-    consumables: ['concussion_flask', 'field_bandage']
+    consumables: ['pyre_resin_coating', 'coagulant_draught']
   })
 });
 

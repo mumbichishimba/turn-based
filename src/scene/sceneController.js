@@ -351,7 +351,7 @@ export class SceneController {
     }
   }
 
-  refreshSpatialOverlays(unit, inputMode, units, isPlayerInput, meleeDirection = null) {
+  refreshSpatialOverlays(unit, inputMode, units, isPlayerInput, meleeDirection = null, extra = {}) {
     this._clearGroup(this.overlayGroup);
     this.cachedReachable.clear();
     this.cachedTargets.clear();
@@ -515,8 +515,11 @@ export class SceneController {
     if (inputMode.startsWith('consumable:')) {
       const cid = inputMode.slice(11);
       const item = CONSUMABLES[cid];
-      const hasUnused = (unit.satchelCharges || []).some((c) => c.id === cid && !c.used);
-      if (!item || !hasUnused || unit.ap < item.apCost) return;
+      const hasUnused = unit.hasConsumableCharge
+        ? unit.hasConsumableCharge(cid)
+        : (unit.satchelCharges || []).some((c) => c.id === cid && !c.used);
+      const apCost = unit.getConsumableApCost ? unit.getConsumableApCost(cid) : (item?.apCost ?? 1);
+      if (!item || !hasUnused || (unit.ap < apCost && !unit.hasZeroApAvailable)) return;
       if (item.targetType === 'ALLY') {
         for (const u of units) {
           if (u.isDead() || u.data.faction !== Faction.RADIANT) continue;
@@ -526,6 +529,18 @@ export class SceneController {
             this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
           }
         }
+      } else if (item.targetType === 'DOWNED_ALLY') {
+        for (const u of units) {
+          if (!u.isDead() || u.data.faction !== Faction.RADIANT) continue;
+          const dist = Math.max(Math.abs(u.gridPos.x - unit.gridPos.x), Math.abs(u.gridPos.y - unit.gridPos.y));
+          if (dist <= (item.range ?? 1)) {
+            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
+            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
+          }
+        }
+      } else if (item.targetType === 'SELF' || item.targetType === 'OUT_OF_COMBAT') {
+        this.cachedTargets.set(`${unit.gridPos.x},${unit.gridPos.y}`, { unit, cell: unit.gridPos });
+        this._addTileOverlay(this.overlayGroup, unit.gridPos.x, unit.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
       } else {
         for (let x = 0; x < this.grid.width; x++) {
           for (let y = 0; y < this.grid.height; y++) {
@@ -536,6 +551,21 @@ export class SceneController {
             this._addTileOverlay(this.overlayGroup, x, y, this.mats.skillAreaTile, this.mats.skillAreaEdge, 0.032);
           }
         }
+      }
+      return;
+    }
+
+    if (inputMode === 'face') {
+      this.previewFaceDirection(unit, null);
+      return;
+    }
+
+    if (inputMode === 'loot_cache' && unit.ap >= 1) {
+      const caches = extra.adjacentCaches || [];
+      for (const cache of caches) {
+        const key = `${cache.x},${cache.y}`;
+        this.cachedTargets.set(key, { cache, cell: { x: cache.x, y: cache.y } });
+        this._addTileOverlay(this.overlayGroup, cache.x, cache.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
       }
     }
   }
@@ -609,6 +639,52 @@ export class SceneController {
     const fillMat = isWallSlam || dropTiers >= 2 ? this.mats.attackTile : this.mats.sprintPathTile;
     const edgeMat = isWallSlam || dropTiers >= 2 ? this.mats.attackEdge : this.mats.sprintEdge;
     this._addTileOverlay(this.hoverGroup, landingCell.x, landingCell.y, fillMat, edgeMat, 0.065);
+  }
+
+  previewFaceDirection(unit, targetCell = null) {
+    this._clearGroup(this.hoverGroup);
+    if (!unit?.gridPos) return;
+    let angleDeg = unit.facingAngleDeg ?? 0;
+    if (targetCell && (targetCell.x !== unit.gridPos.x || targetCell.y !== unit.gridPos.y)) {
+      angleDeg = ((Math.atan2(targetCell.y - unit.gridPos.y, targetCell.x - unit.gridPos.x) * 180) / Math.PI + 360) % 360;
+    }
+    const rad = (angleDeg * Math.PI) / 180;
+    const surfId = unit.surfaceId || 'surface_0';
+    const origin = this.grid.gridToWorld(unit.gridPos.x, unit.gridPos.y, 0.11, surfId);
+
+    const sectorGeo = new THREE.RingGeometry(0.45, 2.35, 16, 1, -rad - Math.PI / 4, Math.PI / 2);
+    sectorGeo.rotateX(-Math.PI / 2);
+    const sectorMat = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const sector = new THREE.Mesh(sectorGeo, sectorMat);
+    sector.position.copy(origin);
+    this.hoverGroup.add(sector);
+
+    const end = new THREE.Vector3(
+      origin.x + Math.cos(rad) * 2.7,
+      origin.y + 0.02,
+      origin.z + Math.sin(rad) * 2.7
+    );
+    const lineGeo = new THREE.BufferGeometry().setFromPoints([origin, end]);
+    const lineMat = new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.92 });
+    this.hoverGroup.add(new THREE.Line(lineGeo, lineMat));
+
+    if (targetCell && (targetCell.x !== unit.gridPos.x || targetCell.y !== unit.gridPos.y)) {
+      this._addTileOverlay(
+        this.hoverGroup,
+        targetCell.x,
+        targetCell.y,
+        this.mats.moveTile,
+        this.mats.moveEdge,
+        0.05,
+        targetCell.surfaceId || surfId
+      );
+    }
   }
 
   update(delta, elapsed) {

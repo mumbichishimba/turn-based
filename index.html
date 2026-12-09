@@ -37,6 +37,8 @@
           <div id="hud-relic-pills" class="hud-relic-pills"></div>
         </div>
         <div class="top-bar-right">
+          <select id="select-live-structure" class="top-select live-structure-select" hidden aria-label="Swap Landmark Building Live" title="Swap Landmark Building Live"></select>
+          <button id="btn-pouch-inspector" class="top-btn pouch-pill" type="button" title="Inspect 12-Slot Expedition Loot Pouch">Pouch 0/12</button>
           <button id="btn-layer-view" class="top-btn top-hide-xs" type="button" title="Toggle Overlapping Surface Auto-Fade [L]">Layer: Auto</button>
           <button id="btn-speed" class="top-btn" type="button" title="Toggle Combat Speed">1× Speed</button>
           <button id="btn-room-viewer" class="top-btn top-btn-lab top-hide-xs" type="button" title="Open the 3D Room Type Viewer">Room Viewer</button>
@@ -111,6 +113,7 @@
             <button class="academy-tab is-active" data-tab="squad" type="button" role="tab">Squad</button>
             <button class="academy-tab" data-tab="armory" type="button" role="tab">Armory</button>
             <button class="academy-tab" data-tab="research" type="button" role="tab">Research</button>
+            <button class="academy-tab" data-tab="stash" type="button" role="tab">Stash &amp; Craft</button>
             <button class="academy-tab" data-tab="deploy" type="button" role="tab">Deploy</button>
           </div>
           <div id="academy-content" class="academy-content"></div>
@@ -149,7 +152,7 @@
           </div>
 
           <div class="mission-section">
-            <div class="mission-label">3. Dungeon &amp; Room Sizing</div>
+            <div class="mission-label">3. Dungeon, Faction &amp; Extraction Stakes</div>
             <div class="mission-toggles" style="display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;">
               <label class="mission-toggle">
                 <span><strong>Floor Size</strong></span>
@@ -191,6 +194,37 @@
                   <option value="cliffside">Cliffside (Open-Air)</option>
                 </select>
               </label>
+              <label class="mission-toggle">
+                <span><strong>Landmark Building</strong></span>
+                <select id="opt-landmark-structure" class="top-select">
+                  <option value="auto" selected>Auto (Random Landmark)</option>
+                  <option value="ziggurat">Sun-Carved Ziggurat</option>
+                  <option value="temple">Aether Cathedral Temple</option>
+                  <option value="explorable_tower">Spire Watchtower</option>
+                  <option value="garrison">Iron-Barrow Garrison</option>
+                  <option value="tiny_settlement">Frontier Hollow (Settlement)</option>
+                  <option value="none">None (Classic Floor)</option>
+                </select>
+              </label>
+              <label class="mission-toggle">
+                <span><strong>Enemy Faction</strong></span>
+                <select id="opt-enemy-faction" class="top-select">
+                  <option value="auto" selected>Auto (Biome-Mapped)</option>
+                  <option value="primeval_behemoths">Primeval Behemoths</option>
+                  <option value="siphon_cult">Siphon-Cult of the Void-Eye</option>
+                  <option value="star_veiled_hegemony">Star-Veiled Hegemony</option>
+                  <option value="iron_barrow">Iron-Barrow Reclaimers</option>
+                  <option value="blight_wood">Natural Evil (Blight-Wood)</option>
+                  <option value="magitech_ai">Magitech-AI (False Intelligence)</option>
+                </select>
+              </label>
+              <label class="mission-toggle">
+                <span><strong>Extraction Risk</strong></span>
+                <select id="opt-extraction-mode" class="top-select">
+                  <option value="standard" selected>Standard (50% Reagent Loss)</option>
+                  <option value="hardcore">Hardcore (Salvage Marker Drop)</option>
+                </select>
+              </label>
             </div>
           </div>
 
@@ -230,6 +264,7 @@
             <button class="academy-tab room-filter-btn" data-filter="Key" type="button">Key</button>
             <button class="academy-tab room-filter-btn" data-filter="Bonus" type="button">Bonus</button>
             <button class="academy-tab room-filter-btn" data-filter="Boss" type="button">Antechamber</button>
+            <button class="academy-tab room-filter-btn" data-filter="Landmark" type="button">Landmark</button>
           </div>
           <div class="room-viewer-body">
             <div id="room-viewer-list" class="room-viewer-list"></div>
@@ -260,6 +295,53 @@
           </div>
           <p class="relic-modal-sub">Strict Roguelike: Squad HP carries over to the next floor. Select 1 passive relic for your run:</p>
           <div id="relic-draft-grid" class="relic-draft-grid"></div>
+        </div>
+      </div>
+
+      <!-- Transient Auto-Loot Sweep Summary Banner -->
+      <div id="hud-loot-sweep-banner" class="loot-sweep-banner" hidden aria-live="polite"></div>
+
+      <!-- 12-Slot Expedition Loot Pouch Inspector Modal -->
+      <div id="hud-pouch-modal" class="modal-backdrop" hidden>
+        <div class="modal-panel academy-panel pouch-modal-panel" role="dialog" aria-modal="true" aria-labelledby="pouch-modal-title">
+          <div class="modal-header">
+            <h2 id="pouch-modal-title">Expedition Loot Pouch (0/12 · At Risk)</h2>
+            <button id="btn-close-pouch" class="top-btn" type="button">Close</button>
+          </div>
+          <div id="pouch-modal-meta" class="ws-op-sub" style="margin-bottom:8px;"></div>
+          <div id="pouch-grid" class="pouch-grid"></div>
+          <div class="mission-footer" style="margin-top:12px;gap:8px;">
+            <button id="btn-soul-tether-extract" class="action-btn is-primary" type="button" hidden>Use Soul Tether Crystal (Extract 100%)</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 12-Slot Pouch Overflow Swap Modal -->
+      <div id="hud-overflow-modal" class="modal-backdrop" hidden>
+        <div class="modal-panel academy-panel pouch-modal-panel" role="dialog" aria-modal="true" aria-labelledby="overflow-modal-title">
+          <div class="modal-header">
+            <h2 id="overflow-modal-title">Expedition Pouch Full (12/12)</h2>
+          </div>
+          <div id="overflow-incoming-card" class="ws-slot-row" style="margin-bottom:10px;"></div>
+          <div class="ws-op-sub" style="margin-bottom:8px;">Select any slot below to replace it with the incoming item, or discard the incoming drop without losing your turn:</div>
+          <div id="overflow-pouch-grid" class="pouch-grid"></div>
+          <div class="mission-footer" style="margin-top:12px;">
+            <button id="btn-discard-incoming" class="action-btn" type="button">Discard Incoming Item</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Between-Floor Safe Haven Sanctuary Modal -->
+      <div id="hud-safe-haven-modal" class="modal-backdrop" hidden>
+        <div class="modal-panel academy-panel safe-haven-panel" role="dialog" aria-modal="true" aria-labelledby="safe-haven-title">
+          <div class="modal-header">
+            <h2 id="safe-haven-title">Safe Haven Sanctuary</h2>
+          </div>
+          <div id="safe-haven-content" class="academy-content"></div>
+          <div class="mission-footer" style="margin-top:12px;gap:10px;">
+            <button id="btn-haven-extract" class="action-btn" type="button">Extract Now (100% Stash Bank)</button>
+            <button id="btn-haven-deeper" class="action-btn is-primary" type="button">Press Deeper</button>
+          </div>
         </div>
       </div>
 

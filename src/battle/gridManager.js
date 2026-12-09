@@ -72,6 +72,7 @@ export class GridManager {
     this.coverInstanced = { half: null, full: null, wall: null };
     this.abyssPlane = null;
     this.animatedProps = [];
+    this.cutawayGroups = [];
     this.fogEnabled = true;
     this.surfaceRegistry = new SurfaceRegistry(tileSize);
 
@@ -84,6 +85,7 @@ export class GridManager {
     this.activeBulwarks = [];
     this.activeRifts.clear();
     this.walkableMeshes = [];
+    this.cutawayGroups = [];
     this.floorInstanced = null;
     this.fogInstanced = null;
     this.fogUnseenInstanced = null;
@@ -308,22 +310,22 @@ export class GridManager {
 
     let switchedSurface = false;
     if (fromCell.x !== toCell.x || fromCell.y !== toCell.y) {
-      if (targetCell && !targetCell.isVoid && targetCell.cover === CoverType.NONE) {
-        if (curSurf === 'surface_0' && !this.canStep(fromCell.x, fromCell.y, toCell.x, toCell.y)) {
+      const conns = this.surfaceRegistry.getConnectorsFrom(fromCell.x, fromCell.y, curSurf);
+      for (const c of conns) {
+        if (c.toCell.x === toCell.x && c.toCell.y === toCell.y && !this.isSolid(toCell.x, toCell.y, c.toSurfaceId)) {
+          if (unit) unit.surfaceId = c.toSurfaceId;
+          switchedSurface = true;
+          break;
+        }
+      }
+      if (!switchedSurface) {
+        if (targetCell && !targetCell.isVoid && targetCell.cover === CoverType.NONE) {
+          if (curSurf === 'surface_0' && !this.canStep(fromCell.x, fromCell.y, toCell.x, toCell.y)) {
+            return false;
+          }
+        } else {
           return false;
         }
-      } else {
-        const conns = this.surfaceRegistry.getConnectorsFrom(fromCell.x, fromCell.y, curSurf);
-        let foundConn = false;
-        for (const c of conns) {
-          if (c.toCell.x === toCell.x && c.toCell.y === toCell.y && !this.isSolid(toCell.x, toCell.y, c.toSurfaceId)) {
-            if (unit) unit.surfaceId = c.toSurfaceId;
-            foundConn = true;
-            switchedSurface = true;
-            break;
-          }
-        }
-        if (!foundConn) return false;
       }
     } else if (!targetCell || targetCell.isVoid || targetCell.cover !== CoverType.NONE) {
       return false;
@@ -504,6 +506,20 @@ export class GridManager {
     return [...reachable.values()];
   }
 
+  registerCutawayGroup({ id = null, bounds, elevation = 1, group, materials = [], hideWhenUnder = false }) {
+    if (!group || !bounds) return null;
+    const entry = {
+      id: id || `cut_${this.cutawayGroups.length}`,
+      bounds,
+      elevation,
+      group,
+      materials,
+      hideWhenUnder: Boolean(hideWhenUnder)
+    };
+    this.cutawayGroups.push(entry);
+    return entry;
+  }
+
   updateSurfaceFade(viewerWorldPos, viewerElevation, mode = 'auto') {
     if (!viewerWorldPos) return;
     const gx = Math.floor(viewerWorldPos.x / this.tileSize);
@@ -522,6 +538,26 @@ export class GridManager {
       } else {
         surface.material.transparent = false;
         surface.material.opacity = 1.0;
+      }
+    }
+
+    for (const entry of this.cutawayGroups) {
+      const b = entry.bounds;
+      const under = gx >= b.x - 2 && gx <= b.x + b.w + 1 && gy >= b.y - 2 && gy <= b.y + b.h + 1;
+      const shouldCut =
+        (mode === 'below' && entry.elevation > 0) ||
+        (mode === 'auto' && entry.elevation > viewerElevation && under);
+
+      if (entry.hideWhenUnder) {
+        entry.group.visible = !shouldCut;
+      } else {
+        entry.group.visible = true;
+        for (const mat of entry.materials) {
+          if (!mat) continue;
+          mat.transparent = shouldCut;
+          mat.opacity = shouldCut ? 0.16 : 1.0;
+          mat.depthWrite = !shouldCut;
+        }
       }
     }
   }

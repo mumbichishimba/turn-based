@@ -4,6 +4,8 @@ import {
   CATALYSTS,
   OFF_HANDS,
   ARMOR_RIGS,
+  WEAPON_MODS,
+  BOSS_SIGNATURE_WEAPONS,
   getWeaponTheme
 } from '../data/equipment.js';
 import {
@@ -75,6 +77,12 @@ function normalizeLoadout(rawLoadout, bp, mergedAttrs) {
     ? CATALYSTS[rawCatId]
     : null;
 
+  const rawModId = rawLoadout.weaponMod?.id || rawLoadout.weaponModId || null;
+  const weaponMod = rawModId && WEAPON_MODS[rawModId] ? WEAPON_MODS[rawModId] : null;
+
+  const rawSigId = rawLoadout.signatureWeapon?.id || rawLoadout.signatureWeaponId || null;
+  const signatureWeapon = rawSigId && BOSS_SIGNATURE_WEAPONS[rawSigId] ? BOSS_SIGNATURE_WEAPONS[rawSigId] : null;
+
   const rawOffId = rawLoadout.offHand?.id || rawLoadout.offHandId || 'none';
   const offHandAllowed = canEquipOffHand(theme, mergedAttrs);
   const offHand = offHandAllowed && OFF_HANDS[rawOffId] ? OFF_HANDS[rawOffId] : OFF_HANDS.none;
@@ -82,7 +90,7 @@ function normalizeLoadout(rawLoadout, bp, mergedAttrs) {
   const rawArmorId = rawLoadout.armorRig?.id || rawLoadout.armorId || null;
   const armorRig = rawArmorId && ARMOR_RIGS[rawArmorId] ? ARMOR_RIGS[rawArmorId] : null;
 
-  return { theme, tier, tierData, catalyst, offHand, armorRig };
+  return { theme, tier, tierData, catalyst, weaponMod, signatureWeapon, offHand, armorRig };
 }
 
 export function resolveUnitStats(unitOrBlueprint, extraOverrides = {}) {
@@ -136,7 +144,13 @@ export function resolveUnitStats(unitOrBlueprint, extraOverrides = {}) {
         );
 
   const baseAimRaw = bp.baseAim ?? bp.aim ?? STAT_BASELINES.BASE_AIM;
-  const baseAim = baseAimRaw + STAT_BASELINES.AIM_PER_DEX * dex + (gear?.offHand?.aimBonus ?? 0) + (overrides.aimBonus ?? 0);
+  const baseAim =
+    baseAimRaw +
+    STAT_BASELINES.AIM_PER_DEX * dex +
+    (gear?.offHand?.aimBonus ?? 0) +
+    (gear?.weaponMod?.aimBonus ?? 0) +
+    (gear?.signatureWeapon?.aimBonus ?? 0) +
+    (overrides.aimBonus ?? 0);
 
   const baseEvaRaw = bp.baseEvasion ?? STAT_BASELINES.BASE_EVASION;
   const evasion = Math.max(
@@ -155,6 +169,8 @@ export function resolveUnitStats(unitOrBlueprint, extraOverrides = {}) {
       STAT_BASELINES.CRIT_PER_DEX * dex +
       (gear?.armorRig?.critDelta ?? 0) +
       (gear?.offHand?.critBonus ?? 0) +
+      (gear?.weaponMod?.critBonus ?? 0) +
+      (gear?.signatureWeapon?.critBonus ?? 0) +
       (overrides.critBonus ?? 0)
   );
 
@@ -165,31 +181,45 @@ export function resolveUnitStats(unitOrBlueprint, extraOverrides = {}) {
     ? 1.0
     : +(1 + STAT_BASELINES.POISE_MULT_PER_STR * str).toFixed(4);
   const elemMult = +(1 + STAT_BASELINES.ELEM_MULT_PER_INT * int).toFixed(4);
-  const hazardResistPct = Math.min(STAT_BASELINES.MAX_HAZARD_RESIST, STAT_BASELINES.HAZARD_RESIST_PER_INT * int);
+  const hazardResistPct = Math.min(
+    STAT_BASELINES.MAX_HAZARD_RESIST,
+    STAT_BASELINES.HAZARD_RESIST_PER_INT * int + (gear?.weaponMod?.hazardResist ?? 0)
+  );
   const hazardFlatResist = gear?.armorRig?.hazardResist ?? 0;
 
   const faiUnderPenalty = softFloor.underFai ? 0.75 : 1.0;
   const supportMult = +((1 + STAT_BASELINES.SUPPORT_MULT_PER_FAI * fai) * faiUnderPenalty).toFixed(4);
   const antiWardMult = +((1 + STAT_BASELINES.ANTI_WARD_PER_FAI * fai) * faiUnderPenalty).toFixed(4);
 
+  const isFatigued = Boolean(unit?.hasStatus?.('FATIGUED'));
   const moveRange = Math.max(
     1,
     (bp.moveRange ?? STAT_BASELINES.MOVE_RANGE) +
       (gear?.armorRig?.moveDelta ?? 0) +
       (gear?.offHand?.moveBonus ?? 0) -
-      (softFloor.underStr ? 1 : 0) +
+      (softFloor.underStr ? 1 : 0) -
+      (isFatigued ? 1 : 0) +
       (overrides.moveBonus ?? 0)
   );
   const powerBonus = overrides.powerBonus ?? 0;
 
   const gearArmor = gear?.armorRig
-    ? gear.armorRig.armor + (gear.offHand?.armorBonus ?? 0)
-    : (bp.armor ?? 0) + (gear?.offHand?.armorBonus ?? 0);
-  const gearStartingShield = (bp.startingShield ?? 0) + (gear?.armorRig?.shield ?? 0) + (gear?.offHand?.shieldBonus ?? 0);
+    ? gear.armorRig.armor + (gear.offHand?.armorBonus ?? 0) + (gear.weaponMod?.armorBonus ?? 0)
+    : (bp.armor ?? 0) + (gear?.offHand?.armorBonus ?? 0) + (gear?.weaponMod?.armorBonus ?? 0);
+  const gearStartingShield =
+    (bp.startingShield ?? 0) +
+    (gear?.armorRig?.shield ?? 0) +
+    (gear?.offHand?.shieldBonus ?? 0) +
+    (gear?.weaponMod?.shieldBonus ?? 0);
   const gearPoiseBonus =
     (softFloor.underStr ? 0 : (gear?.tierData?.poiseBonus ?? 0)) +
     (gear?.offHand?.poiseBonus ?? 0) +
+    (gear?.weaponMod?.poiseBonus ?? 0) +
+    (gear?.signatureWeapon?.poiseBonus ?? 0) +
     (rankMasteryActive ? rankMastery.poiseBonus : 0);
+  const weaponDmgMult = gear?.signatureWeapon
+    ? Math.max(gear?.tierData?.dmgMult ?? 1.0, gear.signatureWeapon.dmgMult)
+    : (gear?.tierData?.dmgMult ?? 1.0);
 
   return {
     str,
@@ -212,18 +242,27 @@ export function resolveUnitStats(unitOrBlueprint, extraOverrides = {}) {
     antiWardMult,
     moveRange,
     powerBonus,
-    weaponDmgMult: gear?.tierData?.dmgMult ?? 1.0,
-    weaponTier: gear?.tier ?? 1,
+    weaponDmgMult,
+    weaponTier: gear?.signatureWeapon ? Math.max(gear?.tier ?? 1, gear.signatureWeapon.tierOverride) : (gear?.tier ?? 1),
     catalyst: gear?.catalyst ?? null,
+    weaponMod: gear?.weaponMod ?? null,
+    signatureWeapon: gear?.signatureWeapon ?? null,
     offHand: gear?.offHand ?? null,
     armorRig: gear?.armorRig ?? null,
     gearArmor,
     gearStartingShield,
     gearPoiseBonus,
-    gearRangeBonus: (gear?.tierData?.rangeBonus ?? 0) + (gear?.offHand?.rangeBonus ?? 0),
+    gearRangeBonus:
+      (gear?.tierData?.rangeBonus ?? 0) +
+      (gear?.offHand?.rangeBonus ?? 0) +
+      (gear?.weaponMod?.rangeBonus ?? 0) +
+      (gear?.signatureWeapon?.rangeBonus ?? 0),
     gearAoeBonus: gear?.tierData?.aoeBonus ?? 0,
     critElemPulse: Boolean(gear?.tierData?.critElemPulse),
-    volatilityGearBonus: (gear?.catalyst?.volatilityDelta ?? 0) + (gear?.offHand?.volatilityBonus ?? 0),
+    volatilityGearBonus:
+      (gear?.catalyst?.volatilityDelta ?? 0) +
+      (gear?.offHand?.volatilityBonus ?? 0) +
+      (gear?.weaponMod?.volatilityBonus ?? 0),
     breakpoints,
     softFloor,
     satchelCapacity: getBeltSatchelCapacity(str),
@@ -278,12 +317,20 @@ export function resolveAffinity(skill, defender, context = {}) {
   if (catalystElem && !skill?.isSupport) {
     attackTags.add(String(catalystElem).toUpperCase());
   }
+  const sigElem = context.signatureWeapon?.element || context.attackerStats?.signatureWeapon?.element || null;
+  if (sigElem && !skill?.isSupport) {
+    attackTags.add(String(sigElem).toUpperCase());
+  }
+  const coatingElem = context.coatingElement || context.attacker?.activeWeaponCoating?.element || null;
+  if (coatingElem && !skill?.isSupport) {
+    attackTags.add(String(coatingElem).toUpperCase());
+  }
   if (skill?.element) attackTags.add(String(skill.element).toUpperCase());
   if (Array.isArray(skill?.tags)) {
     for (const t of skill.tags) attackTags.add(String(t).toUpperCase());
   }
 
-  const hasAnyElement = Boolean(skill?.element || (catalystElem && !skill?.isSupport));
+  const hasAnyElement = Boolean(skill?.element || ((catalystElem || sigElem || coatingElem) && !skill?.isSupport));
 
   const rawWeak = defender?.weaknesses ?? defender?.data?.weaknesses ?? [];
   const rawRes = defender?.resistances ?? defender?.data?.resistances ?? [];

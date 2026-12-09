@@ -15,6 +15,7 @@ export const RADIANT_CLASS_KEYS = Object.freeze([
 export const UNIT_BLUEPRINTS = Object.freeze({
   knight: {
     archetype: 'knight', name: 'Paladin', faction: Faction.RADIANT, color: 0x3b82f6,
+    isMagicCapable: true,
     defaultThemeId: 'paladin_greatsword',
     attributes: { str: 3, dex: 1, int: 0, fai: 2 },
     baseHp: 20, maxHp: 26, armor: 2, spd: 95, moveRange: 5, attackRange: 6, baseDamage: 5,
@@ -24,6 +25,7 @@ export const UNIT_BLUEPRINTS = Object.freeze({
   },
   pyromancer: {
     archetype: 'pyromancer', name: 'Pyromancer', faction: Faction.RADIANT, color: 0xf97316,
+    isMagicCapable: true,
     defaultThemeId: 'pyromancer_cinder',
     attributes: { str: 0, dex: 1, int: 3, fai: 2 },
     baseHp: 20, maxHp: 20, armor: 0, spd: 105, moveRange: 5, attackRange: 7, baseDamage: 5,
@@ -33,6 +35,7 @@ export const UNIT_BLUEPRINTS = Object.freeze({
   },
   stormcaller: {
     archetype: 'stormcaller', name: 'Tempest Caller', faction: Faction.RADIANT, color: 0x06b6d4,
+    isMagicCapable: true,
     defaultThemeId: 'tempest_fulgurite',
     attributes: { str: 0, dex: 2, int: 4, fai: 0 },
     baseHp: 20, maxHp: 20, armor: 0, spd: 105, moveRange: 5, attackRange: 6, baseDamage: 5,
@@ -42,6 +45,7 @@ export const UNIT_BLUEPRINTS = Object.freeze({
   },
   lithomancer: {
     archetype: 'lithomancer', name: 'Lithomancer', faction: Faction.RADIANT, color: 0xf59e0b,
+    isMagicCapable: true,
     defaultThemeId: 'lithomancer_mason',
     attributes: { str: 2, dex: 0, int: 3, fai: 1 },
     baseHp: 20, maxHp: 24, armor: 1, spd: 100, moveRange: 5, attackRange: 6, baseDamage: 5,
@@ -51,6 +55,7 @@ export const UNIT_BLUEPRINTS = Object.freeze({
   },
   illusionist: {
     archetype: 'illusionist', name: 'Illusionist', faction: Faction.RADIANT, color: 0x818cf8,
+    isMagicCapable: true,
     defaultThemeId: 'illusionist_mirrors',
     attributes: { str: 0, dex: 2, int: 3, fai: 1 },
     baseHp: 20, maxHp: 20, armor: 0, spd: 110, moveRange: 5, attackRange: 7, baseDamage: 4,
@@ -60,6 +65,7 @@ export const UNIT_BLUEPRINTS = Object.freeze({
   },
   ranger: {
     archetype: 'ranger', name: 'Pathfinder', faction: Faction.RADIANT, color: 0x10b981,
+    isMagicCapable: false,
     defaultThemeId: 'pathfinder_longbow',
     attributes: { str: 0, dex: 4, int: 1, fai: 1 },
     baseHp: 20, maxHp: 20, armor: 0, spd: 115, moveRange: 6, attackRange: 12, baseDamage: 5,

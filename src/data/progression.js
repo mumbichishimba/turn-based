@@ -6,6 +6,8 @@ import {
   ARMOR_RIGS,
   TROPHY_TOMES,
   CONSUMABLES,
+  WEAPON_MODS,
+  BOSS_SIGNATURE_WEAPONS,
   DEFAULT_LOADOUT_BY_CLASS,
   getWeaponTheme
 } from './equipment.js';
@@ -16,6 +18,24 @@ import {
   getRankMasteryBonuses,
   canEquipOffHand
 } from './breakpoints.js';
+import {
+  INVENTORY_CONFIG,
+  CRAFTING_BLUEPRINTS,
+  isMagicCapableClass,
+  getItemDef
+} from './inventoryAndDropsData.js';
+import {
+  createStarterStash,
+  normalizeBeltSlots,
+  addToStash,
+  removeFromStash,
+  getStashEntriesByTab,
+  executeCraftRecipe,
+  extractPouchToStash,
+  donateToOutpostChest,
+  resolveSquadWipe,
+  addToPouch
+} from './inventoryManager.js';
 
 export const GUILD_RANKS = Object.freeze([
   { rank: 1, title: 'Initiate', xpRequired: 0, cumulativePoints: 0, unlock: 'Basic Attacks + Weapon Art I' },
@@ -95,6 +115,7 @@ function createInitialState() {
   for (const classKey of RADIANT_CLASS_KEYS) {
     const def = DEFAULT_LOADOUT_BY_CLASS[classKey] || DEFAULT_LOADOUT_BY_CLASS.knight;
     forgedTiers[def.themeId] = 1;
+    const beltSlots = normalizeBeltSlots(def.consumables || [], 0);
     operatives[classKey] = {
       classKey,
       name: UNIT_BLUEPRINTS[classKey]?.name || classKey,
@@ -105,16 +126,19 @@ function createInitialState() {
         themeId: def.themeId,
         tier: 1,
         catalystId: null,
+        weaponModId: null,
+        signatureWeaponId: null,
         offHandId: def.offHandId || 'none',
         armorId: def.armorId || 'medium_carapace',
         trophyId: null,
-        consumables: [...(def.consumables || [])]
+        beltSlots,
+        consumables: beltSlots.map((s) => s.id)
       }
     };
   }
 
   return {
-    version: 1,
+    version: 2,
     activeSquad: ['knight', 'pyromancer', 'stormcaller', 'ranger'],
     currencies: {
       gold: 120,
@@ -124,6 +148,18 @@ function createInitialState() {
     forgedTiers,
     unlockedCatalysts: ['blazing', 'radiant'],
     unlockedTrophies: [],
+    unlockedBlueprints: [],
+    unlockedSignatureWeapons: [],
+    stash: createStarterStash(),
+    outpost: {
+      garrisonPoints: 0,
+      tier: 1,
+      heatReductionPct: 0,
+      heat: 25,
+      totalDonated: 0
+    },
+    salvageMarkers: [],
+    infirmaryTrauma: {},
     missionsCompleted: 0,
     missionsAttempted: 0,
     operatives
@@ -150,6 +186,7 @@ export class CampaignProgression {
       this.state = {
         ...base,
         ...parsed,
+        version: 2,
         currencies: { ...base.currencies, ...(parsed.currencies || {}) },
         forgedTiers: { ...base.forgedTiers, ...(parsed.forgedTiers || {}) },
         unlockedCatalysts: Array.isArray(parsed.unlockedCatalysts)
@@ -158,6 +195,18 @@ export class CampaignProgression {
         unlockedTrophies: Array.isArray(parsed.unlockedTrophies)
           ? [...new Set(parsed.unlockedTrophies)]
           : base.unlockedTrophies,
+        unlockedBlueprints: Array.isArray(parsed.unlockedBlueprints)
+          ? [...new Set(parsed.unlockedBlueprints)]
+          : base.unlockedBlueprints,
+        unlockedSignatureWeapons: Array.isArray(parsed.unlockedSignatureWeapons)
+          ? [...new Set(parsed.unlockedSignatureWeapons)]
+          : base.unlockedSignatureWeapons,
+        stash: parsed.stash && typeof parsed.stash === 'object' ? { ...parsed.stash } : base.stash,
+        outpost: { ...base.outpost, ...(parsed.outpost || {}) },
+        salvageMarkers: Array.isArray(parsed.salvageMarkers) ? [...parsed.salvageMarkers] : [],
+        infirmaryTrauma: parsed.infirmaryTrauma && typeof parsed.infirmaryTrauma === 'object'
+          ? { ...parsed.infirmaryTrauma }
+          : {},
         activeSquad: Array.isArray(parsed.activeSquad) && parsed.activeSquad.length === 4
           ? parsed.activeSquad.filter((k) => RADIANT_CLASS_KEYS.includes(k))
           : base.activeSquad,
@@ -167,17 +216,23 @@ export class CampaignProgression {
       for (const classKey of RADIANT_CLASS_KEYS) {
         const savedOp = parsed.operatives?.[classKey];
         if (savedOp) {
+          const attrs = { ...base.operatives[classKey].attributes, ...(savedOp.attributes || {}) };
+          const rawBelt = savedOp.loadout?.beltSlots || savedOp.loadout?.consumables || base.operatives[classKey].loadout.beltSlots;
+          const beltSlots = normalizeBeltSlots(rawBelt, attrs.str);
           this.state.operatives[classKey] = {
             ...base.operatives[classKey],
             ...savedOp,
             rank: getRankForXp(savedOp.xp ?? 0),
-            attributes: { ...base.operatives[classKey].attributes, ...(savedOp.attributes || {}) },
+            attributes: attrs,
             loadout: {
               ...base.operatives[classKey].loadout,
               ...(savedOp.loadout || {}),
-              consumables: Array.isArray(savedOp.loadout?.consumables)
-                ? [...savedOp.loadout.consumables]
-                : [...base.operatives[classKey].loadout.consumables]
+              weaponModId: WEAPON_MODS[savedOp.loadout?.weaponModId] ? savedOp.loadout.weaponModId : null,
+              signatureWeaponId: BOSS_SIGNATURE_WEAPONS[savedOp.loadout?.signatureWeaponId]
+                ? savedOp.loadout.signatureWeaponId
+                : null,
+              beltSlots,
+              consumables: beltSlots.map((s) => s.id)
             }
           };
         }
@@ -447,6 +502,35 @@ export class CampaignProgression {
       next.catalystId = null;
     }
 
+    if (patch.weaponModId !== undefined) {
+      const prevModId = next.weaponModId || null;
+      const desiredModId = patch.weaponModId || null;
+      if (desiredModId !== prevModId) {
+        if (desiredModId) {
+          if (!WEAPON_MODS[desiredModId]) return { ok: false, reason: 'Unknown Weapon Mod.' };
+          if (!removeFromStash(this.state.stash, desiredModId, 1)) {
+            return { ok: false, reason: 'Weapon Mod not available in Hub Stash.' };
+          }
+        }
+        if (prevModId && WEAPON_MODS[prevModId]) {
+          addToStash(this.state.stash, prevModId, 1);
+        }
+        next.weaponModId = desiredModId;
+      }
+    }
+
+    if (patch.signatureWeaponId !== undefined) {
+      if (!patch.signatureWeaponId) {
+        next.signatureWeaponId = null;
+      } else if (!BOSS_SIGNATURE_WEAPONS[patch.signatureWeaponId]) {
+        return { ok: false, reason: 'Unknown Boss Signature Weapon.' };
+      } else if (!this.state.unlockedSignatureWeapons.includes(patch.signatureWeaponId)) {
+        return { ok: false, reason: 'Boss Signature Weapon not unlocked yet.' };
+      } else {
+        next.signatureWeaponId = patch.signatureWeaponId;
+      }
+    }
+
     if (patch.offHandId !== undefined) {
       const theme = getWeaponTheme(next.themeId, classKey);
       if (patch.offHandId !== 'none' && !OFF_HANDS[patch.offHandId]) {
@@ -473,22 +557,163 @@ export class CampaignProgression {
       }
     }
 
-    if (Array.isArray(patch.consumables)) {
-      const cap = getBeltSatchelCapacity(op.attributes.str);
-      next.consumables = patch.consumables.filter((id) => Boolean(CONSUMABLES[id])).slice(0, cap);
+    if (Array.isArray(patch.beltSlots)) {
+      next.beltSlots = normalizeBeltSlots(patch.beltSlots, op.attributes.str);
+      next.consumables = next.beltSlots.map((s) => s.id);
+    } else if (Array.isArray(patch.consumables)) {
+      next.beltSlots = normalizeBeltSlots(patch.consumables, op.attributes.str);
+      next.consumables = next.beltSlots.map((s) => s.id);
     }
 
     op.loadout = next;
     this._sanitizeConsumables(op);
     this.save();
-    return { ok: true, loadout: { ...op.loadout } };
+    return { ok: true, loadout: { ...op.loadout, beltSlots: op.loadout.beltSlots.map((s) => ({ ...s })) } };
   }
 
   _sanitizeConsumables(op) {
-    const cap = getBeltSatchelCapacity(op.attributes.str);
-    op.loadout.consumables = (op.loadout.consumables || [])
-      .filter((id) => Boolean(CONSUMABLES[id]))
-      .slice(0, cap);
+    const beltSlots = normalizeBeltSlots(op.loadout.beltSlots || op.loadout.consumables || [], op.attributes.str);
+    op.loadout.beltSlots = beltSlots;
+    op.loadout.consumables = beltSlots.map((s) => s.id);
+  }
+
+  getStashTab(tabKey = 'all') {
+    return getStashEntriesByTab(this.state.stash, tabKey);
+  }
+
+  getStashCount(itemId) {
+    return Math.max(0, Number(this.state.stash?.[itemId] || 0));
+  }
+
+  unlockSignatureWeapon(sigId) {
+    if (!BOSS_SIGNATURE_WEAPONS[sigId]) return { ok: false, reason: 'Unknown Signature Weapon.' };
+    if (!this.state.unlockedSignatureWeapons.includes(sigId)) {
+      this.state.unlockedSignatureWeapons.push(sigId);
+      this.save();
+    }
+    return { ok: true, unlockedSignatureWeapons: [...this.state.unlockedSignatureWeapons] };
+  }
+
+  unlockBlueprint(bpId) {
+    if (!CRAFTING_BLUEPRINTS[bpId]) return { ok: false, reason: 'Unknown Blueprint.' };
+    if (!this.state.unlockedBlueprints.includes(bpId)) {
+      this.state.unlockedBlueprints.push(bpId);
+      this.save();
+    }
+    return { ok: true, unlockedBlueprints: [...this.state.unlockedBlueprints] };
+  }
+
+  craftRecipe(recipeId, { targetClassKey = null, useAlt = false, pouch = null, isSafeHaven = false } = {}) {
+    const container = isSafeHaven && pouch ? pouch : this.state.stash;
+    const res = executeCraftRecipe(recipeId, {
+      container,
+      currencies: this.state.currencies,
+      unlockedBlueprints: this.state.unlockedBlueprints,
+      useAlt,
+      isSafeHaven
+    });
+    if (!res.ok) return res;
+
+    let placedOnBelt = false;
+    const outputDef = getItemDef(res.outputId);
+    if (targetClassKey && CONSUMABLES[res.outputId]) {
+      const op = this.getOperative(targetClassKey);
+      if (op) {
+        const cap = getBeltSatchelCapacity(op.attributes.str);
+        const maxStack = INVENTORY_CONFIG.maxStackPerBeltSlot;
+        const slots = normalizeBeltSlots(op.loadout.beltSlots || [], op.attributes.str);
+        const existing = slots.find((s) => s.id === res.outputId && s.count < maxStack);
+        if (existing) {
+          existing.count = Math.min(maxStack, existing.count + res.outputQty);
+          placedOnBelt = true;
+        } else if (slots.length < cap) {
+          slots.push({ id: res.outputId, count: Math.min(maxStack, res.outputQty) });
+          placedOnBelt = true;
+        }
+        if (placedOnBelt) {
+          op.loadout.beltSlots = slots;
+          op.loadout.consumables = slots.map((s) => s.id);
+        }
+      }
+    }
+
+    if (!placedOnBelt) {
+      if (isSafeHaven && pouch) {
+        addToPouch(pouch, res.outputId, res.outputQty);
+      } else {
+        addToStash(this.state.stash, res.outputId, res.outputQty);
+      }
+    }
+
+    if (!isSafeHaven && outputDef?.category === 'signature_weapon') {
+      this.unlockSignatureWeapon(res.outputId);
+    }
+
+    this.save();
+    return { ...res, placedOnBelt, currencies: this.getCurrencies() };
+  }
+
+  refillOperativeBeltFromStash(classKey) {
+    const op = this.getOperative(classKey);
+    if (!op) return { ok: false, reason: 'Unknown operative.' };
+    const maxStack = INVENTORY_CONFIG.maxStackPerBeltSlot;
+    const slots = normalizeBeltSlots(op.loadout.beltSlots || op.loadout.consumables || [], op.attributes.str);
+    let refilled = 0;
+
+    for (const slot of slots) {
+      while (slot.count < maxStack && removeFromStash(this.state.stash, slot.id, 1)) {
+        slot.count += 1;
+        refilled += 1;
+      }
+    }
+
+    op.loadout.beltSlots = slots;
+    op.loadout.consumables = slots.map((s) => s.id);
+    this.save();
+    return { ok: true, refilled, beltSlots: slots.map((s) => ({ ...s })) };
+  }
+
+  bankExpeditionPouch(pouch) {
+    const res = extractPouchToStash(pouch, this.state.stash, this.state);
+    this.save();
+    return res;
+  }
+
+  donateToOutpost(itemId, qty = 1, sourcePouch = null) {
+    const container = sourcePouch || this.state.stash;
+    const res = donateToOutpostChest({
+      itemId,
+      qty,
+      container,
+      outpost: this.state.outpost
+    });
+    if (res.ok) this.save();
+    return res;
+  }
+
+  applySquadWipe(pouch, extractionMode = 'standard', floorMeta = {}) {
+    const res = resolveSquadWipe(pouch, extractionMode, floorMeta, this.state.stash, this.state);
+    if (res.mode === 'standard' && res.rescueCost) {
+      this.state.currencies.gold = Math.max(0, this.state.currencies.gold - res.rescueCost.gold);
+      this.state.currencies.rawAether = Math.max(0, this.state.currencies.rawAether - res.rescueCost.rawAether);
+    } else if (res.mode === 'hardcore' && res.salvageMarker) {
+      this.state.salvageMarkers.push(res.salvageMarker);
+    }
+    this.save();
+    return res;
+  }
+
+  reclaimSalvageMarker(markerId, pouch) {
+    const idx = this.state.salvageMarkers.findIndex((m) => m.id === markerId);
+    if (idx < 0) return { ok: false, reason: 'Salvage marker not found.' };
+    const [marker] = this.state.salvageMarkers.splice(idx, 1);
+    const overflow = [];
+    for (const entry of marker.items || []) {
+      const addRes = addToPouch(pouch, entry.itemId, entry.count, entry.meta || {});
+      overflow.push(...addRes.overflow);
+    }
+    this.save();
+    return { ok: true, reclaimed: marker.items || [], overflow };
   }
 
   awardMissionRewards({ victory = false, turnsTaken = 6, alliesDowned = 0, enemiesKilled = 0, bossesDefeated = [] } = {}) {
@@ -584,6 +809,10 @@ export class CampaignProgression {
     const theme = getWeaponTheme(op.loadout.themeId, classKey);
     const tier = Math.max(1, Math.min(5, op.loadout.tier || 1));
     const catalyst = op.loadout.catalystId ? (CATALYSTS[op.loadout.catalystId] || null) : null;
+    const weaponMod = op.loadout.weaponModId ? (WEAPON_MODS[op.loadout.weaponModId] || null) : null;
+    const signatureWeapon = op.loadout.signatureWeaponId
+      ? (BOSS_SIGNATURE_WEAPONS[op.loadout.signatureWeaponId] || null)
+      : null;
     const offHand = OFF_HANDS[op.loadout.offHandId] || OFF_HANDS.none;
     const armorRig = ARMOR_RIGS[op.loadout.armorId] || ARMOR_RIGS.medium_carapace;
     const trophy = op.loadout.trophyId ? (TROPHY_TOMES[op.loadout.trophyId] || null) : null;
@@ -591,10 +820,12 @@ export class CampaignProgression {
     const softFloor = evaluateSoftStatFloor(op.attributes, theme, tier);
     const rankMastery = getRankMasteryBonuses(op.rank);
     const satchelCapacity = getBeltSatchelCapacity(op.attributes.str);
+    const beltSlots = normalizeBeltSlots(op.loadout.beltSlots || op.loadout.consumables || [], op.attributes.str);
 
     return {
       classKey,
       name: op.name,
+      isMagicCapable: UNIT_BLUEPRINTS[classKey]?.isMagicCapable ?? isMagicCapableClass(classKey),
       xp: op.xp,
       rank: op.rank,
       attributes: { ...op.attributes },
@@ -607,10 +838,13 @@ export class CampaignProgression {
         tier,
         tierData: WEAPON_TIERS[tier],
         catalyst,
+        weaponMod,
+        signatureWeapon,
         offHand: canEquipOffHand(theme, op.attributes) ? offHand : OFF_HANDS.none,
         armorRig,
         trophy,
-        consumables: [...(op.loadout.consumables || [])].slice(0, satchelCapacity)
+        beltSlots,
+        consumables: beltSlots.map((s) => s.id)
       }
     };
   }

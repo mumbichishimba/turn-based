@@ -78,7 +78,9 @@ export function pickRoomDimensions(role, sizeOverride = 'mixed', rng = Math.rand
  * Width is 3 tiles (halfWidth 1) when overlap permits, avoiding redundant parallel divider walls.
  */
 export function computeEdgePortals(rA, rB, _edge, _rng = Math.random) {
-  const horiz = rA.gy === rB.gy;
+  const aSpanX = rA.spanX || 1;
+  const bSpanX = rB.spanX || 1;
+  const horiz = rA.gx + aSpanX === rB.gx || rB.gx + bSpanX === rA.gx;
 
   const spanMin = horiz
     ? Math.max(rA.rect.y + 1, rB.rect.y + 1)

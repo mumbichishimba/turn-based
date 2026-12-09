@@ -198,8 +198,11 @@ export class FreeRoamController {
     this.ambushSetup.busy = true;
     const dx = targetCell.x - origin.x;
     const dy = targetCell.y - origin.y;
-    if (unit === this.leader) this.leaderFacing.set(dx, 0, dy).normalize();
-    if (dx !== 0 || dy !== 0) unit.mesh.rotation.y = Math.atan2(dx, dy);
+    if (unit === this.leader && (dx !== 0 || dy !== 0)) this.leaderFacing.set(dx, 0, dy).normalize();
+    if (dx !== 0 || dy !== 0) {
+      if (typeof unit.faceWorldDirection === 'function') unit.faceWorldDirection(dx, dy);
+      else if (unit.mesh?.rotation) unit.mesh.rotation.y = Math.atan2(dx, dy);
+    }
     try {
       for (let i = 1; i < path.length; i++) {
         await unit.tweenToCell(path[i], 110);
@@ -417,6 +420,7 @@ export class FreeRoamController {
     if (!match) return false;
 
     const { enemy: bestTarget, pod: bestPod } = match;
+    attacker.faceTarget?.(bestTarget);
     this.vfx?.spawnBolt(attacker.mesh.position.clone(), bestTarget.mesh.position.clone(), 0x38bdf8, false, 0.25);
     this.vfx?.spawnShockwave(bestTarget.mesh.position, 0x38bdf8, 1.5, 0.28);
     bestTarget.flashHit?.();
@@ -449,6 +453,7 @@ export class FreeRoamController {
 
   _moveLeaderContinuous(dir, dt, speedMult = 1.0) {
     this.leaderFacing.copy(dir);
+    this.leader?.faceWorldDirection?.(dir.x, dir.z);
     _step.copy(dir).multiplyScalar(this.moveSpeed * speedMult * dt);
     const pos = this.leader.mesh.position;
 
@@ -469,6 +474,11 @@ export class FreeRoamController {
     if (wp.surfaceId) this.leader.surfaceId = wp.surfaceId;
 
     if (dist <= step) {
+      if (dist > 0.01) {
+        _wpDelta.normalize();
+        this.leaderFacing.copy(_wpDelta);
+        this.leader?.faceWorldDirection?.(_wpDelta.x, _wpDelta.z);
+      }
       pos.x = target.x;
       pos.z = target.z;
       this.clickWaypoints.shift();
@@ -478,6 +488,7 @@ export class FreeRoamController {
     } else {
       _wpDelta.normalize();
       this.leaderFacing.copy(_wpDelta);
+      this.leader?.faceWorldDirection?.(_wpDelta.x, _wpDelta.z);
       pos.x += _wpDelta.x * step;
       pos.z += _wpDelta.z * step;
     }

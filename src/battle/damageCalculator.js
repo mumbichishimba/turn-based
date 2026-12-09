@@ -253,6 +253,14 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
       value: netReactionMod
     });
   }
+  if (context.smokeBlocked && !isMelee) {
+    hitChance -= 40;
+    aimBreakdown.push({ label: 'Smoke Cloud LoS', value: -40 });
+  }
+  if (context.nonMagePenalty) {
+    hitChance -= 35;
+    aimBreakdown.push({ label: 'Non-Mage Relic Interference', value: -35 });
+  }
 
   hitChance = clamp(hitChance, COMBAT_CONSTANTS.MIN_HIT_CHANCE, COMBAT_CONSTANTS.MAX_HIT_CHANCE);
 
@@ -306,13 +314,15 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
       ? Math.min(skill.damageMult ?? skill.damageMultiplier, COMBAT_CONSTANTS.STANDARD_MULT_CAP)
       : 1.0;
   const splashScale = context.isSecondarySplash ? COMBAT_CONSTANTS.AOE_SPLASH_FALLOFF : 1.0;
+  const nonMageScale = context.nonMagePenalty ? 0.65 : 1.0;
   const scaledBase = Math.max(
     1,
-    +(rawScaling.scaledBase * skillDamageMult * splashScale + extraFlat).toFixed(4)
+    +((rawScaling.scaledBase * skillDamageMult * splashScale + extraFlat) * nonMageScale).toFixed(4)
   );
   const baseRaw = Math.round(scaledBase);
 
-  const affinity = resolveAffinity(skill, defender, { isFlanked, attackerStats });
+  const coatingElement = context.coatingElement ?? attacker.activeWeaponCoating?.element ?? null;
+  const affinity = resolveAffinity(skill, defender, { isFlanked, attackerStats, coatingElement });
   const baseCritMult = skill?.isFinesse ? attackerStats.critMultFinesse : COMBAT_CONSTANTS.BASE_CRIT_MULTIPLIER;
   const triggersBonusCrit =
     (skill?.bonusCritDamagePct ?? 0) > 0 &&
@@ -342,12 +352,16 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
       ? 1
       : 0;
   const armorShred = (skill?.armorShred ?? 0) + (attackerStats.catalyst?.armorShred ?? 0) + armorBreakerBonus;
-  const effectiveArmor = Math.max(0, defender.getEffectiveArmor() - armorShred);
+  const acidCorroded = Boolean(defender.hasStatus?.(StatusType.ACID_CORRODED));
+  const baseEffectiveArmor = typeof defender.getEffectiveArmor === 'function'
+    ? defender.getEffectiveArmor()
+    : Math.max(0, (defender.armor ?? 0) + (defender.getStatus?.(StatusType.IRON_ARMOR)?.magnitude ?? 0) - (acidCorroded ? 2 : 0));
+  const effectiveArmor = Math.max(0, baseEffectiveArmor - armorShred);
   const hasAegis = Boolean(defender.hasStatus?.(StatusType.AEGIS_STANCE));
   const ignoreArmor = Boolean(skill?.ignoreArmor);
   const defenderShield = defender.shield ?? 0;
 
-  const effectiveElem = skill?.element || attackerStats.catalyst?.element || null;
+  const effectiveElem = skill?.element || coatingElement || attackerStats.catalyst?.element || null;
   const isRadiantOrLightning = effectiveElem === 'RADIANT' || effectiveElem === 'LIGHTNING';
   const shieldCounterMult = Math.max(
     affinity.shieldShredMult,
@@ -429,6 +443,10 @@ export function calculateAttackPreview(attacker, defender, skill = null, context
     antiWardMult,
     effectiveArmor,
     armorShred,
+    acidCorroded,
+    coatingElement,
+    smokeBlocked: Boolean(context.smokeBlocked),
+    nonMagePenalty: Boolean(context.nonMagePenalty),
     defenderShield,
     hasAegis,
     ignoreArmor,

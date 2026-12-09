@@ -14,6 +14,23 @@ import {
   getWeaponTierData
 } from '../data/equipment.js';
 import {
+  INVENTORY_CONFIG,
+  ITEM_CATALOG,
+  getItemDef,
+  WEAPON_MODS,
+  BOSS_SIGNATURE_WEAPONS,
+  CRAFTING_BLUEPRINTS,
+  CRAFTING_RECIPES,
+  OUTPOST_GARRISON_TIERS,
+  ENEMY_FACTIONS
+} from '../data/inventoryAndDropsData.js';
+import {
+  getPouchSummary,
+  evaluateRecipeAvailability,
+  getOutpostTierMeta,
+  createEmptyPouch
+} from '../data/inventoryManager.js';
+import {
   ATTRIBUTE_BREAKPOINTS,
   getBeltSatchelCapacity,
   getUnlockedSkillCount,
@@ -31,6 +48,7 @@ import gsap from 'gsap';
 import { gsapDuration, gsapFadeIn, gsapFadeOut } from '../utils/gsapAnimation.js';
 import { downloadActionLog } from '../utils/actionLog.js';
 import { DUNGEON_FLOOR_TYPES } from '../data/floorTypes.js';
+import { LANDMARK_STRUCTURES, getLandmarkStructure } from '../dungeon/structures/structureRegistry.js';
 import { getHudIcon, getSkillIcon, getUnitPortraitSvg, getLogIcon } from './hudIcons.js';
 import { CLASS_ULTIMATES, DIRECTIONAL_ART_TIERS } from '../battle/directionalCombat.js';
 
@@ -61,11 +79,13 @@ export class BattleHUD {
     this.onExportActionLog = callbacks.onExportActionLog || null;
     this.onMeleeDirection = callbacks.onMeleeDirection || null;
     this.onRoomChange = callbacks.onRoomChange || null;
+    this.onLiveStructureSwap = callbacks.onLiveStructureSwap || null;
     this.onMissionDeploy = callbacks.onMissionDeploy || null;
     this.progression = callbacks.progression || null;
     this.onProgressionChanged = callbacks.onProgressionChanged || null;
     this.onDeployActiveSquad = callbacks.onDeployActiveSquad || null;
     this.onReturnToHub = callbacks.onReturnToHub || null;
+    this.onOpenPouch = callbacks.onOpenPouch || null;
 
     this.unitPlatesEl = document.getElementById('unit-plates');
     this.floatingNumbersEl = document.getElementById('floating-numbers');
@@ -89,9 +109,12 @@ export class BattleHUD {
     this.menuDrawerEl = document.getElementById('hud-menu-drawer');
 
     this.selectRoomType = document.getElementById('select-room-type');
+    this.selectLiveStructure = document.getElementById('select-live-structure');
+    this._activeLandmarkLabel = null;
     this.missionRoomGridEl = document.getElementById('mission-room-grid');
     this.btnSpeed = document.getElementById('btn-speed');
     this.btnSfxToggle = document.getElementById('btn-sfx-toggle');
+    this.btnPouchInspector = document.getElementById('btn-pouch-inspector');
     this.seedBadgeEl = document.getElementById('seed-badge');
     this.relicPillsEl = document.getElementById('hud-relic-pills');
     this.relicModalEl = document.getElementById('hud-relic-modal');
@@ -110,12 +133,35 @@ export class BattleHUD {
     this.modFortifiedEl = document.getElementById('mod-fortified');
     this.modAcceleratedEl = document.getElementById('mod-accelerated');
 
+    this.lootSweepBannerEl = document.getElementById('hud-loot-sweep-banner');
+    this.pouchModalEl = document.getElementById('hud-pouch-modal');
+    this.pouchModalTitleEl = document.getElementById('pouch-modal-title');
+    this.pouchModalMetaEl = document.getElementById('pouch-modal-meta');
+    this.pouchGridEl = document.getElementById('pouch-grid');
+    this.btnClosePouch = document.getElementById('btn-close-pouch');
+    this.btnSoulTetherExtract = document.getElementById('btn-soul-tether-extract');
+
+    this.overflowModalEl = document.getElementById('hud-overflow-modal');
+    this.overflowIncomingCardEl = document.getElementById('overflow-incoming-card');
+    this.overflowPouchGridEl = document.getElementById('overflow-pouch-grid');
+    this.btnDiscardIncoming = document.getElementById('btn-discard-incoming');
+
+    this.safeHavenModalEl = document.getElementById('hud-safe-haven-modal');
+    this.safeHavenTitleEl = document.getElementById('safe-haven-title');
+    this.safeHavenContentEl = document.getElementById('safe-haven-content');
+    this.btnHavenExtract = document.getElementById('btn-haven-extract');
+    this.btnHavenDeeper = document.getElementById('btn-haven-deeper');
+
     this.battleEndEl = document.getElementById('hud-battle-end');
     this.battleEndTitleEl = document.getElementById('battle-end-title');
     this.battleEndSubtitleEl = document.getElementById('battle-end-subtitle');
     this.btnRedeploy = document.getElementById('btn-redeploy');
     this.btnReturnToHub = document.getElementById('btn-return-hub');
     this.btnExportActions = document.getElementById('btn-export-actions');
+
+    this.activeStashTab = 'gear';
+    this.havenSelectedClass = 'knight';
+    this.havenToast = '';
 
     this._renderFloorTypeOptions();
     this.selectedRoom = this.selectRoomType?.value || 'standard_patrol';
@@ -141,7 +187,13 @@ export class BattleHUD {
     if (this.selectRoomType) {
       this.selectRoomType.innerHTML = `${DUNGEON_FLOOR_TYPES.map(
         (type) => `<option value="${type.id}"${type.id === 'standard_patrol' ? ' selected' : ''}>${type.name}</option>`
-      ).join('')}<option value="ancient_fortress">Ancient Fortress (Multi-Level)</option>`;
+      ).join('')}<option value="fixed_structure">Fixed Landmark Room (Swappable)</option><option value="ancient_fortress">Ancient Fortress (Multi-Level)</option>`;
+    }
+
+    if (this.selectLiveStructure) {
+      this.selectLiveStructure.innerHTML = LANDMARK_STRUCTURES.map(
+        (s) => `<option value="${s.id}">Building: ${esc(s.shortName)}</option>`
+      ).join('');
     }
 
     if (this.missionRoomGridEl) {
@@ -153,11 +205,31 @@ export class BattleHUD {
           </button>`
       );
       floorCards.push(`
+        <button class="mission-card" data-room="fixed_structure" type="button">
+          <strong>Fixed Landmark Room</strong>
+          <span>36×36 swappable mega-building shell (Ziggurat, Temple, Watchtower, Garrison, Settlement).</span>
+        </button>`);
+      floorCards.push(`
         <button class="mission-card" data-room="ancient_fortress" type="button">
           <strong>Ancient Fortress</strong>
           <span>Fixed multi-level fortress arena with patrol encounters.</span>
         </button>`);
       this.missionRoomGridEl.innerHTML = floorCards.join('');
+    }
+  }
+
+  setLiveStructureControl(visible, activeId = null) {
+    if (this.selectLiveStructure) {
+      this.selectLiveStructure.hidden = !visible;
+      if (visible && activeId) {
+        const hasOption = [...this.selectLiveStructure.options].some((o) => o.value === activeId);
+        if (hasOption) this.selectLiveStructure.value = activeId;
+      }
+    }
+    if (visible && activeId) {
+      this._activeLandmarkLabel = getLandmarkStructure(activeId).shortName.toUpperCase();
+    } else {
+      this._activeLandmarkLabel = null;
     }
   }
 
@@ -214,10 +286,13 @@ export class BattleHUD {
         }
       };
       applySelect('opt-exterior-mode', prefs.exteriorMode);
+      applySelect('opt-landmark-structure', prefs.landmarkStructure);
       applySelect('opt-dungeon-size', prefs.dungeonSize);
       applySelect('opt-room-size', prefs.roomSize);
       applySelect('opt-verticality', prefs.verticality);
       applySelect('opt-cover-density', prefs.coverDensity);
+      applySelect('opt-enemy-faction', prefs.enemyFaction);
+      applySelect('opt-extraction-mode', prefs.extractionMode);
     } catch {
       // Ignore storage failures in non-browser or restricted environments
     }
@@ -228,10 +303,13 @@ export class BattleHUD {
       if (typeof localStorage === 'undefined') return;
       const prefs = {
         exteriorMode: document.getElementById('opt-exterior-mode')?.value || 'walled',
+        landmarkStructure: document.getElementById('opt-landmark-structure')?.value || 'auto',
         dungeonSize: document.getElementById('opt-dungeon-size')?.value || '3x3',
         roomSize: document.getElementById('opt-room-size')?.value || 'mixed',
         verticality: document.getElementById('opt-verticality')?.value || 'standard',
-        coverDensity: document.getElementById('opt-cover-density')?.value || 'normal'
+        coverDensity: document.getElementById('opt-cover-density')?.value || 'normal',
+        enemyFaction: document.getElementById('opt-enemy-faction')?.value || 'auto',
+        extractionMode: document.getElementById('opt-extraction-mode')?.value || 'standard'
       };
       localStorage.setItem(MAP_PREFS_STORAGE_KEY, JSON.stringify(prefs));
     } catch {
@@ -255,19 +333,29 @@ export class BattleHUD {
       verticality: document.getElementById('opt-verticality')?.value || 'standard',
       coverDensity: document.getElementById('opt-cover-density')?.value || 'normal',
       cliffside: (document.getElementById('opt-exterior-mode')?.value || 'walled') === 'cliffside',
+      landmarkStructure: document.getElementById('opt-landmark-structure')?.value || 'auto',
+      enemyFaction: document.getElementById('opt-enemy-faction')?.value || 'auto',
+      extractionMode: document.getElementById('opt-extraction-mode')?.value || 'standard',
       fortifiedEnemies: Boolean(this.modFortifiedEl?.checked),
       acceleratedAT: Boolean(this.modAcceleratedEl?.checked)
     };
   }
 
   isModalOpen() {
-    return !this.academyModalEl.hidden || !this.missionModalEl.hidden;
+    return Boolean(
+      (this.academyModalEl && !this.academyModalEl.hidden) ||
+      (this.missionModalEl && !this.missionModalEl.hidden) ||
+      (this.pouchModalEl && !this.pouchModalEl.hidden) ||
+      (this.overflowModalEl && !this.overflowModalEl.hidden) ||
+      (this.safeHavenModalEl && !this.safeHavenModalEl.hidden)
+    );
   }
 
   closeModals() {
     this.closeMenuDrawer();
     this.animateModalClose(this.academyModalEl);
     this.animateModalClose(this.missionModalEl);
+    this.animateModalClose(this.pouchModalEl);
   }
 
   openAcademy(tab = this.activeAcademyTab) {
@@ -387,7 +475,11 @@ export class BattleHUD {
     this.latestPayload = null;
     this.atBarEl.hidden = false;
     this.combatLogWrapEl.hidden = false;
-    this.setFloorReadout(`FLOOR ${String(wave).padStart(2, '0')}/${String(maxWaves).padStart(2, '0')}`, 'ROAM');
+    if (this._activeLandmarkLabel) {
+      this.setFloorReadout(`LANDMARK · ${this._activeLandmarkLabel}`, 'ROAM');
+    } else {
+      this.setFloorReadout(`FLOOR ${String(wave).padStart(2, '0')}/${String(maxWaves).padStart(2, '0')}`, 'ROAM');
+    }
     if (this.meleeTrayEl) {
       this.meleeTrayEl.hidden = true;
       this.meleeTrayEl.innerHTML = '';
@@ -594,11 +686,236 @@ export class BattleHUD {
     }, gsapDuration(720));
   }
 
+  updatePouchPill(pouchOrSummary) {
+    if (!this.btnPouchInspector) return;
+    const summary = Array.isArray(pouchOrSummary)
+      ? getPouchSummary(pouchOrSummary)
+      : (pouchOrSummary || getPouchSummary(createEmptyPouch()));
+    const used = summary.usedSlots ?? 0;
+    const max = summary.maxSlots ?? INVENTORY_CONFIG.expeditionPouchSlots;
+    this.btnPouchInspector.textContent = `Pouch ${used}/${max}`;
+    this.btnPouchInspector.classList.toggle('is-full', used >= max);
+  }
+
+  showLootSweepBanner(sweep) {
+    if (!this.lootSweepBannerEl || !sweep?.text) return;
+    this.lootSweepBannerEl.innerHTML = `<span class="sweep-kicker">${esc(sweep.reason || 'ROOM CLEARED')} — LOOT SWEPT</span><span class="sweep-text">${esc(sweep.text)}</span>`;
+    this.lootSweepBannerEl.hidden = false;
+    clearTimeout(this._sweepBannerTimer);
+    this._sweepBannerTimer = setTimeout(() => {
+      if (this.lootSweepBannerEl) this.lootSweepBannerEl.hidden = true;
+    }, 3400);
+  }
+
+  openPouchModal(pouch, { canSoulTether = false, hasSoulTether = false, onDiscard = null, onSoulTether = null } = {}) {
+    if (!this.pouchModalEl) return;
+    const summary = getPouchSummary(pouch || []);
+    this.updatePouchPill(summary);
+    if (this.pouchModalTitleEl) {
+      this.pouchModalTitleEl.textContent = `Expedition Loot Pouch (${summary.usedSlots}/${summary.maxSlots} · Unbanked)`;
+    }
+    if (this.pouchModalMetaEl) {
+      this.pouchModalMetaEl.textContent = 'Reagents stack ×10 · Mods/Catalysts/Blueprints ×3 · Keystones/Signatures/Relics ×1 · Consumables ×2';
+    }
+    if (this.btnSoulTetherExtract) {
+      this.btnSoulTetherExtract.hidden = !canSoulTether;
+      this.btnSoulTetherExtract.disabled = !hasSoulTether;
+      this.btnSoulTetherExtract.onclick = () => {
+        this.animateModalClose(this.pouchModalEl);
+        onSoulTether?.();
+      };
+    }
+    if (this.pouchGridEl) {
+      const cells = [];
+      for (let i = 0; i < INVENTORY_CONFIG.expeditionPouchSlots; i++) {
+        const slot = pouch?.[i];
+        if (!slot || !slot.itemId) {
+          cells.push(`<div class="pouch-slot is-empty"><span>Empty Slot ${i + 1}</span></div>`);
+          continue;
+        }
+        const def = getItemDef(slot.itemId);
+        const cap = def?.stackCap ?? 10;
+        cells.push(`
+          <div class="pouch-slot">
+            <div class="pouch-slot-head">
+              <strong>${esc(def?.name || slot.itemId)}</strong>
+              <span class="pouch-qty">${slot.count}/${cap}</span>
+            </div>
+            <div class="ws-op-sub">${esc(def?.category || 'item')}</div>
+            <button class="ws-btn is-danger" data-pouch-discard="${i}" type="button">Drop</button>
+          </div>
+        `);
+      }
+      this.pouchGridEl.innerHTML = cells.join('');
+      this.pouchGridEl.querySelectorAll('[data-pouch-discard]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.pouchDiscard);
+          onDiscard?.(idx);
+          this.openPouchModal(pouch, { canSoulTether, hasSoulTether, onDiscard, onSoulTether });
+        });
+      });
+    }
+    this.animateModalOpen(this.pouchModalEl);
+  }
+
+  openOverflowModal(queue = [], pouch = [], onResolve = null) {
+    if (!this.overflowModalEl) return;
+    if (!queue.length) {
+      this.animateModalClose(this.overflowModalEl);
+      return;
+    }
+    const incoming = queue[0];
+    const incDef = getItemDef(incoming.itemId);
+    if (this.overflowIncomingCardEl) {
+      this.overflowIncomingCardEl.innerHTML = `
+        <div class="ws-slot-label"><span>Incoming Drop (${queue.length} queued)</span><span>×${incoming.count}</span></div>
+        <div><strong>${esc(incDef?.name || incoming.itemId)}</strong> — ${esc(incDef?.desc || incDef?.category || '')}</div>
+      `;
+    }
+    if (this.overflowPouchGridEl) {
+      this.overflowPouchGridEl.innerHTML = Array.from({ length: INVENTORY_CONFIG.expeditionPouchSlots }, (_, i) => {
+        const slot = pouch?.[i];
+        const def = slot ? getItemDef(slot.itemId) : null;
+        return `
+          <button class="pouch-slot is-swap-target" data-swap-slot="${i}" type="button">
+            <div class="pouch-slot-head">
+              <strong>${esc(def?.name || slot?.itemId || `Slot ${i + 1}`)}</strong>
+              <span class="pouch-qty">×${slot?.count ?? 0}</span>
+            </div>
+            <div class="ws-op-sub">Click to replace slot ${i + 1}</div>
+          </button>
+        `;
+      }).join('');
+      this.overflowPouchGridEl.querySelectorAll('[data-swap-slot]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          onResolve?.('replace', Number(btn.dataset.swapSlot));
+        });
+      });
+    }
+    if (this.btnDiscardIncoming) {
+      this.btnDiscardIncoming.onclick = () => onResolve?.('discard_incoming', -1);
+    }
+    if (this.overflowModalEl.hidden) this.animateModalOpen(this.overflowModalEl);
+  }
+
+  openSafeHavenModal({ completedFloor = 1, nextFloor = 2, pouch = [], progression = null, onBrew = null, onDonate = null, onExtractNow = null, onPressDeeper = null } = {}) {
+    if (!this.safeHavenModalEl) return;
+    if (this.safeHavenTitleEl) {
+      this.safeHavenTitleEl.textContent = `Safe Haven Sanctuary — Floor ${completedFloor} Cleared`;
+    }
+
+    const renderBody = () => {
+      if (!this.safeHavenContentEl || !progression) return;
+      const pouchSummary = getPouchSummary(pouch);
+      const classKeys = progression.getActiveSquadKeys();
+      if (!classKeys.includes(this.havenSelectedClass)) this.havenSelectedClass = classKeys[0];
+      const op = progression.getOperative(this.havenSelectedClass);
+      const beltSlots = op?.loadout?.beltSlots || [];
+      const beltCap = getBeltSatchelCapacity(op?.attributes?.str ?? 0);
+      const pouchReagents = pouchSummary.items.map((it) => `${it.count}× ${it.def?.name || it.itemId}`).join(', ') || 'No reagents in Pouch';
+
+      const opButtons = classKeys.map((k) => {
+        const o = progression.getOperative(k);
+        return `<button class="ws-btn ${k === this.havenSelectedClass ? 'is-primary' : ''}" data-haven-op="${k}" type="button">${esc(o.name)} (${o.loadout.beltSlots?.length ?? 0}/${getBeltSatchelCapacity(o.attributes.str)})</button>`;
+      }).join('');
+
+      const craftCards = Object.values(CRAFTING_RECIPES)
+        .filter((r) => CONSUMABLES[r.outputId])
+        .map((r) => {
+          const check = evaluateRecipeAvailability(r.id, {
+            container: pouch,
+            currencies: progression.getCurrencies(),
+            unlockedBlueprints: progression.state.unlockedBlueprints,
+            isSafeHaven: true
+          });
+          const ingText = (r.ingredients || []).map((g) => `${g.qty}× ${getItemDef(g.itemId)?.name || g.itemId}`).join(' + ');
+          return `
+            <div class="craft-card">
+              <div class="ws-slot-label"><span>${esc(r.name)}</span><span>×${r.outputQty}</span></div>
+              <div class="ws-op-sub">${esc(ingText || 'Currencies only')}</div>
+              <button class="ws-btn is-primary" data-haven-brew="${r.id}" type="button" ${check.ok ? '' : 'disabled'}>Brew from Pouch → Belt</button>
+            </div>
+          `;
+        })
+        .join('');
+
+      const outpostTier = getOutpostTierMeta(progression.state.outpost?.garrisonPoints || 0);
+      const donatables = pouchSummary.items.filter((it) => (it.def?.outpostBurnValue ?? 0) > 0);
+
+      this.safeHavenContentEl.innerHTML = `
+        <div class="ws-slot-row" style="margin-bottom:8px;">
+          <div class="ws-slot-label"><span>Expedition Loot Pouch (${pouchSummary.usedSlots}/${pouchSummary.maxSlots} Unbanked)</span><span>Next: Floor ${nextFloor}</span></div>
+          <div class="ws-op-sub">${esc(pouchReagents)}</div>
+          <div class="ws-msg-toast">${esc(this.havenToast)}</div>
+        </div>
+        <div class="ws-slot-row" style="margin-bottom:8px;">
+          <div class="ws-slot-label"><span>Field Brewing — Select Operative Belt (${beltSlots.length}/${beltCap} Slots)</span></div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">${opButtons}</div>
+          <div class="ws-op-sub">Current Belt: ${beltSlots.map((s) => `${getItemDef(s.id)?.name || s.id} ×${s.count}`).join(' · ') || 'Empty'}</div>
+        </div>
+        <div class="ws-layout-two">
+          <div class="ws-panel-box">
+            <h4 style="margin:0;color:var(--accent-cyan)">Field Brewing (Uses Pouch Reagents)</h4>
+            <div class="haven-craft-list">${craftCards}</div>
+          </div>
+          <div class="ws-panel-box">
+            <h4 style="margin:0;color:var(--accent-amber)">Forward Outpost Ammo Burn Chest (${esc(outpostTier.label)})</h4>
+            <div class="ws-op-sub">Garrison Points: ${progression.state.outpost?.garrisonPoints || 0} · Heat Reduction: -${outpostTier.heatReductionPct}% · Heat: ${progression.state.outpost?.heat ?? 25}%</div>
+            ${donatables.length
+              ? donatables.map((d) => `<button class="ws-btn" data-haven-donate="${d.itemId}" type="button">Donate 1× ${esc(d.def?.name || d.itemId)} (${d.count} in Pouch)</button>`).join('')
+              : '<div class="ws-op-sub">No munitions or reagents available to transfer from Pouch.</div>'}
+          </div>
+        </div>
+      `;
+
+      this.safeHavenContentEl.querySelectorAll('[data-haven-op]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          this.havenSelectedClass = btn.dataset.havenOp;
+          renderBody();
+        });
+      });
+      this.safeHavenContentEl.querySelectorAll('[data-haven-brew]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const res = onBrew?.(btn.dataset.havenBrew, this.havenSelectedClass);
+          this.havenToast = res?.ok ? `Brewed ${getItemDef(res.outputId)?.name || res.outputId}!` : (res?.reason || 'Cannot brew.');
+          this.updatePouchPill(pouch);
+          renderBody();
+        });
+      });
+      this.safeHavenContentEl.querySelectorAll('[data-haven-donate]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const res = onDonate?.(btn.dataset.havenDonate);
+          this.havenToast = res?.ok ? `Transferred to Outpost Chest (Tier ${res.tier}, -${res.heatReductionPct}% Heat).` : (res?.reason || 'Transfer failed.');
+          this.updatePouchPill(pouch);
+          renderBody();
+        });
+      });
+    };
+
+    if (this.btnHavenExtract) {
+      this.btnHavenExtract.onclick = () => {
+        this.animateModalClose(this.safeHavenModalEl);
+        onExtractNow?.();
+      };
+    }
+    if (this.btnHavenDeeper) {
+      this.btnHavenDeeper.onclick = () => {
+        this.animateModalClose(this.safeHavenModalEl);
+        onPressDeeper?.();
+      };
+    }
+    renderBody();
+    this.animateModalOpen(this.safeHavenModalEl);
+  }
+
   render(payload) {
     this.latestPayload = payload;
+    if (payload.pouchSummary) this.updatePouchPill(payload.pouchSummary);
     this.atBarEl.classList.remove('is-compact');
     if (payload.damageLabMode) {
       this.setFloorReadout('DAMAGE LAB', '1-ROOM');
+    } else if (this._activeLandmarkLabel) {
+      this.setFloorReadout(`LANDMARK · ${this._activeLandmarkLabel}`, 'COMBAT');
     } else {
       const waveNum = payload.wave || 1;
       const maxW = payload.maxWaves || 3;
@@ -638,6 +955,13 @@ export class BattleHUD {
         const dropStr = rs.unlockedTrophyDrops?.length
           ? `<div class="end-reward-row" style="color:#fde047"><span>Trophy Unlocked</span><strong>${rs.unlockedTrophyDrops.map((id) => esc(TROPHY_TOMES[id]?.name || id)).join(', ')}</strong></div>`
           : '';
+        const pouchStr = rs.bankedLoot?.bankedCount
+          ? `<div class="end-reward-row" style="color:#7dd3fc"><span>Pouch Banked to Stash</span><strong>${rs.bankedLoot.bankedCount} stack(s)</strong></div>`
+          : rs.wipeSummary?.mode === 'hardcore' && rs.wipeSummary.lostItems?.length
+          ? `<div class="end-reward-row" style="color:#fca5a5"><span>Hardcore Wipe</span><strong>${rs.wipeSummary.lostItems.length} stack(s) dropped to Salvage Marker</strong></div>`
+          : rs.wipeSummary?.lostItems?.length
+          ? `<div class="end-reward-row" style="color:#fcd34d"><span>Standard Wipe (50% Lost)</span><strong>-${rs.wipeSummary.lostItems.length} stack(s) · Boss drops kept</strong></div>`
+          : '';
         const opRows = (rs.perOperative || [])
           .map((row) => {
             const badges = [
@@ -654,6 +978,7 @@ export class BattleHUD {
           <div>${esc(summaryText)}</div>
           <div class="end-rewards-box">
             <div class="end-reward-row"><span>Loot Earned${rs.executionBonusPct ? ` (+${rs.executionBonusPct}% Exec Bonus)` : ''}</span><strong>+${rs.goldEarned} Gold · +${rs.aetherEarned} Aether · +${rs.alloysEarned} Alloys</strong></div>
+            ${pouchStr}
             ${dropStr}
             ${opRows}
           </div>
@@ -779,8 +1104,9 @@ export class BattleHUD {
     const trophyId = unit.getTrophySkillId ? unit.getTrophySkillId() : null;
     const trophySkill = trophyId ? SKILLS[trophyId] : null;
     const charges = unit.satchelCharges || [];
+    const adjacentCaches = this.latestPayload?.adjacentCaches || [];
 
-    if (!trophySkill && charges.length === 0) {
+    if (!trophySkill && charges.length === 0 && adjacentCaches.length === 0 && !unit.activeWeaponCoating) {
       this.loadoutTrayEl.hidden = true;
       this.loadoutTrayEl.innerHTML = '';
       return;
@@ -791,10 +1117,14 @@ export class BattleHUD {
       const cd = unit.cooldowns.get(trophySkill.id) || 0;
       const ready = unit.canUseSkill(trophySkill.id);
       const activeCls = this.inputMode === `skill:${trophySkill.id}` ? 'is-active' : '';
-      const costStr = cd > 0 ? `CD ${cd}` : '1AP';
+      const nonMage = unit.isMagicCapable === false;
+      const costStr = cd > 0 ? `CD ${cd}` : nonMage ? '2AP · 65% · Miscast!' : '1AP';
+      const titleStr = nonMage
+        ? `${trophySkill.desc} [NON-MAGE ATTUNEMENT: 2 AP, +15 AT, 65% potency, -35% Aim, 25% Miscast (+35 Self-Vol, 12.5% near Mage)]`
+        : trophySkill.desc;
       parts.push(`<span class="loadout-tray-label">TROPHY</span>`);
       parts.push(`
-        <button class="loadout-tray-btn is-trophy ${activeCls}" data-act="trophy" title="${esc(trophySkill.desc)}" ${ready ? '' : 'disabled'}>
+        <button class="loadout-tray-btn is-trophy ${nonMage ? 'is-attune-warn' : ''} ${activeCls}" data-act="trophy" title="${esc(titleStr)}" ${ready ? '' : 'disabled'}>
           <kbd>T</kbd>
           <span>${esc(trophySkill.name)}</span>
           <span>(${costStr})</span>
@@ -802,34 +1132,55 @@ export class BattleHUD {
       `);
     }
 
+    if (unit.activeWeaponCoating) {
+      const coat = unit.activeWeaponCoating;
+      parts.push(`<span class="coating-chip" title="Active Weapon Coating">${coat.element === 'FIRE' ? 'PYRE' : 'VOLT'} (${coat.remainingAttacks})</span>`);
+    }
+
     if (charges.length > 0) {
-      if (trophySkill) parts.push('<span class="loadout-tray-sep" aria-hidden="true"></span>');
+      if (trophySkill || unit.activeWeaponCoating) parts.push('<span class="loadout-tray-sep" aria-hidden="true"></span>');
       parts.push(`<span class="loadout-tray-label">SATCHEL</span>`);
       const grouped = new Map();
       for (const ch of charges) {
         const entry = grouped.get(ch.id) || { total: 0, unused: 0 };
-        entry.total += 1;
-        if (!ch.used) entry.unused += 1;
+        const maxS = ch.maxStack ?? 2;
+        const rem = ch.count ?? (ch.used ? 0 : 1);
+        entry.total += maxS;
+        entry.unused += Math.max(0, rem);
         grouped.set(ch.id, entry);
       }
       let assignedHotkey = false;
       for (const [cid, counts] of grouped.entries()) {
         const item = CONSUMABLES[cid];
         if (!item) continue;
-        const canUse = counts.unused > 0 && unit.ap >= item.apCost;
+        const apCost = unit.getConsumableApCost ? unit.getConsumableApCost(cid) : (item.apCost ?? 1);
+        const coatingLocked = Boolean(item.isCoating && unit.coatingUsedThisTurn);
+        const canUse = counts.unused > 0 && !coatingLocked && (unit.ap >= apCost || (apCost > 0 && unit.hasZeroApAvailable));
         const activeCls = this.inputMode === `consumable:${cid}` ? 'is-active' : '';
         const kbdTag = !assignedHotkey && canUse ? '<kbd>C</kbd>' : '';
         if (kbdTag) assignedHotkey = true;
         const qtyTag = `${counts.unused}/${counts.total}`;
-        const apTag = item.apCost === 0 ? 'FREE' : `${item.apCost}AP`;
+        const nonMageRelic = Boolean(item.isMagicRelic && unit.isMagicCapable === false);
+        const apTag = item.apCost === 0 ? '0AP' : nonMageRelic ? `${apCost}AP!` : `${apCost}AP`;
         parts.push(`
-          <button class="loadout-tray-btn ${activeCls}" data-act="consumable:${cid}" title="${esc(item.desc)} (${apTag})" ${canUse ? '' : 'disabled'}>
+          <button class="loadout-tray-btn ${nonMageRelic ? 'is-attune-warn' : ''} ${activeCls}" data-act="consumable:${cid}" title="${esc(item.desc)} (${apTag})" ${canUse ? '' : 'disabled'}>
             ${kbdTag}
             <span>${esc(item.name)}</span>
-            <span>[${qtyTag}]</span>
+            <span>[${qtyTag} · ${apTag}]</span>
           </button>
         `);
       }
+    }
+
+    if (adjacentCaches.length > 0) {
+      parts.push('<span class="loadout-tray-sep" aria-hidden="true"></span>');
+      const canLoot = unit.ap >= 1;
+      const activeCls = this.inputMode === 'loot_cache' ? 'is-active' : '';
+      parts.push(`
+        <button class="loadout-tray-btn is-loot ${activeCls}" data-act="loot_cache" title="Collect adjacent 3D loot cache (1 AP)" ${canLoot ? '' : 'disabled'}>
+          <span>Loot Cache (${adjacentCaches.length}) · 1AP</span>
+        </button>
+      `);
     }
 
     this.loadoutTrayEl.hidden = false;
@@ -985,6 +1336,13 @@ export class BattleHUD {
           <span class="util-copy">
             <span class="util-title">Move <kbd>1</kbd></span>
             <span class="util-meta">${unit.canMove && unit.canAct ? `${moveRng}/${moveRng * 2}t` : `${moveRng}t`}</span>
+          </span>
+        </button>
+        <button class="util-btn ${this.inputMode === 'face' ? 'is-active' : ''}" data-act="face" title="Rotate facing direction (0 AP · Frontal Shield Block ±45°)">
+          <span class="util-icon tone-cyan">${getHudIcon('face')}</span>
+          <span class="util-copy">
+            <span class="util-title">Face <kbd>R</kbd></span>
+            <span class="util-meta">0 AP · ±45°</span>
           </span>
         </button>
         <button class="util-btn" data-act="overwatch" title="${panicked ? 'Blocked while Panicked' : pinned ? 'Blocked while Pinned' : 'Reaction fire on enemy movement (Ends Turn)'}" ${!unit.canAct || watchBlocked ? 'disabled' : ''}>
@@ -1431,6 +1789,13 @@ export class BattleHUD {
     this.btnAcademy?.addEventListener('click', () => {
       this.openAcademy();
     });
+    this.btnPouchInspector?.addEventListener('click', () => {
+      this.closeMenuDrawer();
+      this.onOpenPouch?.();
+    });
+    this.btnClosePouch?.addEventListener('click', () => {
+      this.animateModalClose(this.pouchModalEl);
+    });
     this.btnCloseAcademy?.addEventListener('click', () => {
       this.animateModalClose(this.academyModalEl);
     });
@@ -1459,8 +1824,21 @@ export class BattleHUD {
       });
     });
 
-    ['opt-exterior-mode', 'opt-dungeon-size', 'opt-room-size', 'opt-verticality', 'opt-cover-density'].forEach((id) => {
+    [
+      'opt-exterior-mode',
+      'opt-landmark-structure',
+      'opt-dungeon-size',
+      'opt-room-size',
+      'opt-verticality',
+      'opt-cover-density',
+      'opt-enemy-faction',
+      'opt-extraction-mode'
+    ].forEach((id) => {
       document.getElementById(id)?.addEventListener('change', () => this._saveMapPrefs());
+    });
+
+    this.selectLiveStructure?.addEventListener('change', () => {
+      this.onLiveStructureSwap?.(this.selectLiveStructure.value);
     });
 
     this.btnDeployMission?.addEventListener('click', () => {
@@ -1647,6 +2025,17 @@ export class BattleHUD {
       const catOptions = `<option value="">None (Base Element)</option>${prog.state.unlockedCatalysts
         .map((cid) => `<option value="${cid}" ${op.loadout.catalystId === cid ? 'selected' : ''}>${esc(CATALYSTS[cid].name)} (${CATALYSTS[cid].element})</option>`)
         .join('')}`;
+      const modOptions = `<option value="">None Equipped</option>${Object.values(WEAPON_MODS)
+        .filter((m) => prog.getStashCount(m.id) > 0 || op.loadout.weaponModId === m.id)
+        .map((m) => `<option value="${m.id}" ${op.loadout.weaponModId === m.id ? 'selected' : ''}>${esc(m.name)} (${prog.getStashCount(m.id)} in Stash) — ${esc(m.desc)}</option>`)
+        .join('')}`;
+      const unlockedSigs = prog.state.unlockedSignatureWeapons || [];
+      const sigOptions = `<option value="">Standard Class Kit</option>${Object.values(BOSS_SIGNATURE_WEAPONS)
+        .map((s) => {
+          const owned = unlockedSigs.includes(s.id) || prog.getStashCount(s.id) > 0;
+          return `<option value="${s.id}" ${op.loadout.signatureWeaponId === s.id ? 'selected' : ''} ${owned ? '' : 'disabled'}>${esc(s.name)}${owned ? '' : ' [Boss Drop / Blueprint]'}</option>`;
+        })
+        .join('')}`;
       const offHandOptions = Object.values(OFF_HANDS)
         .map((o) => `<option value="${o.id}" ${op.loadout.offHandId === o.id ? 'selected' : ''}>${esc(o.name)} — ${esc(o.desc)}</option>`)
         .join('');
@@ -1657,12 +2046,18 @@ export class BattleHUD {
         .map((tid) => `<option value="${tid}" ${op.loadout.trophyId === tid ? 'selected' : ''}>${esc(TROPHY_TOMES[tid].name)} (3T CD)</option>`)
         .join('')}`;
 
+      const beltSlots = op.loadout.beltSlots || [];
       const satchelSelects = Array.from({ length: satchelCap }, (_, idx) => {
-        const curCid = op.loadout.consumables?.[idx] || 'concussion_flask';
+        const slot = beltSlots[idx];
+        const curCid = slot?.id || op.loadout.consumables?.[idx] || 'cryo_frost_canister';
+        const curCount = slot?.count ?? 2;
         const opts = Object.values(CONSUMABLES)
-          .map((c) => `<option value="${c.id}" ${curCid === c.id ? 'selected' : ''}>${esc(c.name)} (${c.apCost}AP)</option>`)
+          .map((c) => {
+            const stashQty = prog.getStashCount(c.id);
+            return `<option value="${c.id}" ${curCid === c.id ? 'selected' : ''}>${esc(c.name)} (${c.apCost}AP · Stash:${stashQty})</option>`;
+          })
           .join('');
-        return `<select class="top-select ws-satchel-select" data-satchel-idx="${idx}">${opts}</select>`;
+        return `<div style="display:flex;gap:4px;align-items:center;"><select class="top-select ws-satchel-select" data-satchel-idx="${idx}">${opts}</select><span class="bp-pip">×${curCount}/2</span></div>`;
       }).join('');
 
       const kitArtsHtml = curTheme.skills
@@ -1675,6 +2070,9 @@ export class BattleHUD {
 
       const floorWarnHtml = profile.softFloor.hasPenalty
         ? `<div class="ws-warn-box">${profile.softFloor.warnings.map((w) => `<div>⚠ ${esc(w)}</div>`).join('')}</div>`
+        : '';
+      const nonMageTrophyWarn = !profile.isMagicCapable && op.loadout.trophyId
+        ? `<div class="ws-op-sub" style="color:#fcd34d;">⚠ Non-Mage Attunement: Trophy Tome costs 2 AP, +15 AT, 65% potency, 25% Miscast (+35 Self-Vol, halved near Mage).</div>`
         : '';
 
       bodyHtml = `
@@ -1701,8 +2099,16 @@ export class BattleHUD {
               }
             </div>
             <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>Boss Signature Weapon (Cross-Class Apex)</span></div>
+              <select id="ws-gear-sigweapon" class="top-select">${sigOptions}</select>
+            </div>
+            <div class="ws-slot-row">
               <div class="ws-slot-label"><span>Elemental Catalyst Socket ${tierData.catalystSockets > 0 ? '(Open)' : '(Requires Tier III+)'}</span></div>
               <select id="ws-gear-catalyst" class="top-select" ${tierData.catalystSockets <= 0 ? 'disabled' : ''}>${catOptions}</select>
+            </div>
+            <div class="ws-slot-row">
+              <div class="ws-slot-label"><span>Socketable Weapon Mod</span></div>
+              <select id="ws-gear-weaponmod" class="top-select">${modOptions}</select>
             </div>
           </div>
           <div class="ws-panel-box">
@@ -1717,10 +2123,14 @@ export class BattleHUD {
             <div class="ws-slot-row">
               <div class="ws-slot-label"><span>4. Trophy Skill Slot (Boss Soul Tome · 3T CD)</span></div>
               <select id="ws-gear-trophy" class="top-select">${trophyOptions}</select>
+              ${nonMageTrophyWarn}
             </div>
             <div class="ws-slot-row">
-              <div class="ws-slot-label"><span>5. Belt Satchel (${satchelCap} Slots · +1 at STR 3 &amp; STR 6)</span></div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px">${satchelSelects}</div>
+              <div class="ws-slot-label">
+                <span>5. Belt Satchel (${satchelCap} Slots × 2 Max · +1 at STR 3 &amp; STR 6)</span>
+                <button id="ws-btn-refill-belt" class="ws-btn" type="button">Refill from Stash</button>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr;gap:4px">${satchelSelects}</div>
             </div>
           </div>
         </div>
@@ -1771,14 +2181,131 @@ export class BattleHUD {
           </div>
         </div>
       `;
+    } else if (tab === 'stash') {
+      const stashTabsMeta = [
+        { key: 'gear', label: 'Weapons & Mods' },
+        { key: 'tomes_relics', label: 'Tomes & Relics' },
+        { key: 'reagents', label: 'Reagents & Carves' },
+        { key: 'munitions', label: 'Outpost Munitions' }
+      ];
+      if (!stashTabsMeta.some((t) => t.key === this.activeStashTab)) {
+        this.activeStashTab = 'gear';
+      }
+      const stashSubTabs = stashTabsMeta
+        .map(
+          (t) => `<button class="ws-btn ${t.key === this.activeStashTab ? 'is-primary' : ''}" data-stash-tab="${t.key}" type="button">${esc(t.label)}</button>`
+        )
+        .join('');
+      const stashEntries = prog.getStashTab(this.activeStashTab);
+      const stashRows = stashEntries.length
+        ? stashEntries
+            .map(
+              (entry) => `
+              <div class="ws-slot-row">
+                <div class="ws-slot-label">
+                  <span>${esc(entry.def.name)}</span>
+                  <span>×${entry.count} · Cap/Slot ${entry.def.stackCap ?? 10}</span>
+                </div>
+                <div class="ws-op-sub">${esc(entry.def.desc || entry.def.category)}</div>
+                ${entry.def.outpostBurnValue > 0 ? `<button class="ws-btn" data-outpost-donate="${entry.itemId}" type="button">Transfer 1× to Outpost (+${entry.def.outpostBurnValue} Pts)</button>` : ''}
+              </div>
+            `
+            )
+            .join('')
+        : `<div class="ws-op-sub">No items stored in this tab yet.</div>`;
+
+      const unlockedBps = prog.state.unlockedBlueprints || [];
+      const craftCards = Object.values(CRAFTING_RECIPES)
+        .map((r) => {
+          const evalMain = evaluateRecipeAvailability(r.id, {
+            container: prog.state.stash,
+            currencies,
+            unlockedBlueprints: unlockedBps,
+            useAlt: false,
+            isSafeHaven: false
+          });
+          const evalAlt = r.altIngredients
+            ? evaluateRecipeAvailability(r.id, {
+                container: prog.state.stash,
+                currencies,
+                unlockedBlueprints: unlockedBps,
+                useAlt: true,
+                isSafeHaven: false
+              })
+            : null;
+          const ingText = r.anyCatalystQty
+            ? `${r.anyCatalystQty}× Catalyst Core`
+            : (r.ingredients || [])
+                .map((g) => `${g.qty}× ${getItemDef(g.itemId)?.name || g.itemId} (${prog.getStashCount(g.itemId)})`)
+                .join(' + ');
+          const altIngText = r.altIngredients
+            ? (r.altIngredients || [])
+                .map((g) => `${g.qty}× ${getItemDef(g.itemId)?.name || g.itemId} (${prog.getStashCount(g.itemId)})`)
+                .join(' + ')
+            : '';
+          const costTags = [
+            ingText,
+            r.aetherCost ? `${r.aetherCost} Aether` : '',
+            r.goldCost ? `${r.goldCost} Gold` : ''
+          ]
+            .filter(Boolean)
+            .join(' · ');
+          const bpLocked = r.requiresBlueprintId && !unlockedBps.includes(r.requiresBlueprintId);
+          return `
+            <div class="craft-card">
+              <div class="ws-slot-label">
+                <span>${esc(r.name)} (×${r.outputQty})</span>
+                <span>${bpLocked ? 'LOCKED BLUEPRINT' : `In Stash: ${prog.getStashCount(r.outputId)}`}</span>
+              </div>
+              <div class="ws-op-sub">${esc(costTags)}</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+                <button class="ws-btn is-primary" data-craft-recipe="${r.id}" data-craft-alt="0" type="button" ${evalMain.ok ? '' : 'disabled'}>Craft</button>
+                ${evalAlt ? `<button class="ws-btn" data-craft-recipe="${r.id}" data-craft-alt="1" type="button" ${evalAlt.ok ? '' : 'disabled'}>Alt (${esc(altIngText)})</button>` : ''}
+              </div>
+            </div>
+          `;
+        })
+        .join('');
+
+      const outpost = prog.state.outpost || { garrisonPoints: 0, tier: 1, heat: 25, heatReductionPct: 0, totalDonated: 0 };
+      const tierMeta = getOutpostTierMeta(outpost.garrisonPoints);
+      const pct = Math.min(100, Math.round((outpost.garrisonPoints / 120) * 100));
+      const burnItems = ['turret_ammo_pack', 'barricade_repair_kit', 'ferry_supply_crate', 'slag_ingot', 'blackpowder_pouch']
+        .filter((id) => prog.getStashCount(id) > 0)
+        .map((id) => {
+          const d = getItemDef(id);
+          return `<button class="ws-btn" data-outpost-donate="${id}" type="button">Donate 1× ${esc(d.name)} (${prog.getStashCount(id)}) · +${d.outpostBurnValue} Pts</button>`;
+        })
+        .join('');
+
+      bodyHtml = `
+        ${topBar}
+        <div class="ws-layout-two">
+          <div class="ws-panel-box">
+            <h4 style="margin:0;color:var(--accent-cyan)">Hub &amp; Outpost Unlimited Stash</h4>
+            <div class="stash-subtabs">${stashSubTabs}</div>
+            <div class="stash-items-list">${stashRows}</div>
+          </div>
+          <div class="ws-panel-box">
+            <h4 style="margin:0;color:var(--accent-amber)">Forward Outpost Ammo Burn Chest</h4>
+            <div class="ws-op-sub"><strong>${esc(tierMeta.label)}</strong> · Garrison: ${outpost.garrisonPoints}/120 Pts · Heat: ${outpost.heat}% (-${tierMeta.heatReductionPct}% Accumulated Heat)</div>
+            <div class="outpost-meter"><div class="outpost-meter-fill" style="width:${pct}%"></div></div>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;">${burnItems || '<span class="ws-op-sub">Farm or craft munitions &amp; kits to stock the Outpost Burn Chest.</span>'}</div>
+            <h4 style="margin:8px 0 2px;color:var(--accent-cyan)">Alchemical Brewing &amp; Blueprint Forge</h4>
+            <div class="haven-craft-list">${craftCards}</div>
+          </div>
+        </div>
+      `;
     } else {
       const squadCards = prog.getActiveSquadKeys()
         .map((key) => {
           const p = prog.getOperativeCombatProfile(key);
+          const beltSlots = p.loadout.beltSlots || [];
+          const totalCharges = beltSlots.reduce((s, x) => s + (x.count ?? 0), 0);
           return `
             <div class="ws-slot-row">
               <div class="ws-slot-label"><span>${esc(p.name)} (R${p.rank})</span><span>${esc(p.loadout.theme.name)} [T${p.loadout.tierData.roman}]</span></div>
-              <div class="ws-op-sub">STR ${p.attributes.str} · DEX ${p.attributes.dex} · INT ${p.attributes.int} · FAI ${p.attributes.fai} | Armor: ${esc(p.loadout.armorRig.name)} | Satchel: ${p.loadout.consumables.length}/${p.satchelCapacity}</div>
+              <div class="ws-op-sub">STR ${p.attributes.str} · DEX ${p.attributes.dex} · INT ${p.attributes.int} · FAI ${p.attributes.fai} | Armor: ${esc(p.loadout.armorRig.name)} | Satchel: ${beltSlots.length}/${p.satchelCapacity} slots (${totalCharges} items)</div>
               ${p.softFloor.hasPenalty ? `<div class="understat-warn">⚠ ${esc(p.softFloor.warnings[0])}</div>` : '<span class="bp-pip">Build Ready (Meets Soft Floor)</span>'}
             </div>
           `;
@@ -1867,9 +2394,19 @@ export class BattleHUD {
       notifyWorkshop(res.ok ? `${curT.name} forged to Tier ${WEAPON_TIERS[res.newTier].roman}!` : res.reason);
     });
 
+    this.academyContentEl.querySelector('#ws-gear-sigweapon')?.addEventListener('change', (e) => {
+      const res = prog.equipLoadout(op.classKey, { signatureWeaponId: e.target.value || null });
+      notifyWorkshop(res.ok ? 'Signature Weapon updated.' : res.reason);
+    });
+
     this.academyContentEl.querySelector('#ws-gear-catalyst')?.addEventListener('change', (e) => {
       const res = prog.equipLoadout(op.classKey, { catalystId: e.target.value || null });
       notifyWorkshop(res.ok ? 'Catalyst updated.' : res.reason);
+    });
+
+    this.academyContentEl.querySelector('#ws-gear-weaponmod')?.addEventListener('change', (e) => {
+      const res = prog.equipLoadout(op.classKey, { weaponModId: e.target.value || null });
+      notifyWorkshop(res.ok ? 'Weapon Mod updated.' : res.reason);
     });
 
     this.academyContentEl.querySelector('#ws-gear-offhand')?.addEventListener('change', (e) => {
@@ -1892,6 +2429,36 @@ export class BattleHUD {
         const list = [...this.academyContentEl.querySelectorAll('.ws-satchel-select')].map((s) => s.value);
         const res = prog.equipLoadout(op.classKey, { consumables: list });
         notifyWorkshop(res.ok ? 'Belt Satchel updated.' : res.reason);
+      });
+    });
+
+    this.academyContentEl.querySelector('#ws-btn-refill-belt')?.addEventListener('click', () => {
+      const res = prog.refillOperativeBeltFromStash(op.classKey);
+      notifyWorkshop(res.ok ? `Refilled ${res.refilled} consumable charge(s) from Hub Stash.` : res.reason);
+    });
+
+    this.academyContentEl.querySelectorAll('[data-stash-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.activeStashTab = btn.dataset.stashTab;
+        this._renderAcademyTab('stash');
+      });
+    });
+
+    this.academyContentEl.querySelectorAll('[data-craft-recipe]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = prog.craftRecipe(btn.dataset.craftRecipe, { useAlt: btn.dataset.craftAlt === '1' });
+        notifyWorkshop(res.ok ? `Crafted ${res.outputQty}× ${getItemDef(res.outputId)?.name || res.outputId}!` : res.reason);
+      });
+    });
+
+    this.academyContentEl.querySelectorAll('[data-outpost-donate]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = prog.donateToOutpost(btn.dataset.outpostDonate, 1);
+        notifyWorkshop(
+          res.ok
+            ? `Donated to Outpost Chest (Tier ${res.tier}, -${res.heatReductionPct}% Heat)!`
+            : res.reason
+        );
       });
     });
 

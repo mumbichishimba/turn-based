@@ -142,6 +142,7 @@ export class PatrolManager {
         this.visualGroup.add(unitCone);
         podObj.unitCones.set(unit, unitCone);
         podObj.unitFacing.set(unit, initDir.clone());
+        unit.faceWorldDirection?.(initDir.x, initDir.z);
       }
       return podObj;
     });
@@ -233,7 +234,7 @@ export class PatrolManager {
           if (direction.lengthSq() > 0) {
             direction.normalize();
             pod.unitFacing.get(enemy)?.copy(direction);
-            enemy.mesh.rotation.y = Math.atan2(direction.x, direction.z);
+            enemy.faceWorldDirection?.(direction.x, direction.z);
           }
           await enemy.tweenToCell(next, 120);
           enemy.gridPos = { x: next.x, y: next.y };
