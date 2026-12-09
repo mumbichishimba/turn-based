@@ -1304,7 +1304,7 @@ function toggleFogOfWar() {
 btnFowToggle?.addEventListener('click', toggleFogOfWar);
 
 let roomViewer = null;
-document.getElementById('btn-room-viewer')?.addEventListener('click', () => {
+const openRoomViewer = () => {
   hud.closeMenuDrawer();
   if (!roomViewer) {
     roomViewer = new RoomViewer((previewRoom) => restartBattle(previewRoom, hud.getMissionOptions(), 1), {
@@ -1313,7 +1313,9 @@ document.getElementById('btn-room-viewer')?.addEventListener('click', () => {
     });
   }
   roomViewer.open();
-});
+};
+document.getElementById('btn-room-viewer')?.addEventListener('click', openRoomViewer);
+document.getElementById('btn-room-viewer-drawer')?.addEventListener('click', openRoomViewer);
 
 document.getElementById('btn-damage-lab')?.addEventListener('click', () => {
   if (combatManager.damageLabMode) exitDamageLabMode(true);

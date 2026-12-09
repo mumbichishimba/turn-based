@@ -164,6 +164,7 @@ body {
 .is-town-hub #btn-layer-view,
 .is-town-hub #btn-damage-lab,
 .is-town-hub #btn-room-viewer,
+.is-town-hub #btn-room-viewer-drawer,
 .is-town-hub #btn-new-map,
 .is-town-hub #btn-fow-toggle {
   display: none !important;
