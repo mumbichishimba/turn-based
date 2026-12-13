@@ -11,6 +11,7 @@ export class SurfaceRegistry {
     this.xzIndex = new Map(); // "x,y" -> NavigationSurface[]
     this.connectors = [];
     this.connectorsByCell = new Map(); // "surfaceId:x,y" -> Array<edge>
+    this._baseGrid = null;
   }
 
   clear() {
@@ -18,6 +19,17 @@ export class SurfaceRegistry {
     this.xzIndex.clear();
     this.connectors.length = 0;
     this.connectorsByCell.clear();
+    this._baseGrid = null;
+  }
+
+  attachBaseGrid(cells, width, height, surface) {
+    this._baseGrid = {
+      cells,
+      width,
+      height,
+      surface,
+      onlyBaseList: [surface]
+    };
   }
 
   registerSurface({
@@ -48,10 +60,13 @@ export class SurfaceRegistry {
   setSurfaceCell(surfaceId, x, y, cell) {
     const surface = this.surfaces.get(surfaceId);
     if (!surface) return null;
-    const k = `${x},${y}`;
     cell.surfaceId = surfaceId;
     cell.elevation = cell.elevation ?? surface.elevation;
     cell.worldY = cell.worldY ?? surface.worldY;
+    if (this._baseGrid && surfaceId === this._baseGrid.surface.id) {
+      return cell;
+    }
+    const k = `${x},${y}`;
     surface.cells.set(k, cell);
 
     let list = this.xzIndex.get(k);
@@ -71,13 +86,21 @@ export class SurfaceRegistry {
   }
 
   getCell(x, y, surfaceId) {
+    if (this._baseGrid && surfaceId === this._baseGrid.surface.id) {
+      return this._baseGrid.cells[x]?.[y] || null;
+    }
     const surface = this.surfaces.get(surfaceId);
     if (!surface) return null;
     return surface.cells.get(`${x},${y}`) || null;
   }
 
   getSurfacesAtXZ(x, y) {
-    return this.xzIndex.get(`${x},${y}`) || [];
+    const extra = this.xzIndex.get(`${x},${y}`);
+    if (this._baseGrid && x >= 0 && x < this._baseGrid.width && y >= 0 && y < this._baseGrid.height) {
+      if (!extra || extra.length === 0) return this._baseGrid.onlyBaseList;
+      return [this._baseGrid.surface, ...extra];
+    }
+    return extra || [];
   }
 
   resolveSurfaceAtWorld(worldPos, preferredSurfaceId = null) {

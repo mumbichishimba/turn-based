@@ -181,8 +181,12 @@ export class PatrolManager {
   setAmbushSetup(enabled) {
     this.setupMode = enabled;
     if (enabled) {
-      for (const surface of this.grid.surfaceRegistry.surfaces.values()) {
-        for (const cell of surface.cells.values()) cell.occupant = null;
+      if (typeof this.grid.clearAllOccupants === 'function') {
+        this.grid.clearAllOccupants();
+      } else {
+        for (const surface of this.grid.surfaceRegistry.surfaces.values()) {
+          for (const cell of surface.cells.values()) cell.occupant = null;
+        }
       }
     }
     for (const pod of this.pods) {

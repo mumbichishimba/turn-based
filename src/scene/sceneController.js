@@ -54,8 +54,8 @@ export class SceneController {
     this.onRightClick = callbacks.onRightClick || null;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b101d);
-    this.scene.fog = new THREE.FogExp2(0x0b101d, 0.0085);
+    this.scene.background = new THREE.Color(0x162033);
+    this.scene.fog = new THREE.FogExp2(0x162033, 0.0042);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -67,10 +67,10 @@ export class SceneController {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.22;
+    this.renderer.toneMappingExposure = 1.38;
 
     // Isometric Perspective Camera (45° Y / -35.264° X default)
-    this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 420);
+    this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 900);
     this.currentRadius = 42;
     this.desiredRadius = 42;
     this.cameraYaw = Math.PI / 4;
@@ -125,11 +125,11 @@ export class SceneController {
   }
 
   _setupLights() {
-    this.ambientLight = new THREE.AmbientLight(0xdbeafe, 0.38);
-    this.hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x283548, 0.95);
+    this.ambientLight = new THREE.AmbientLight(0xeef4ff, 0.78);
+    this.hemiLight = new THREE.HemisphereLight(0xf4f8ff, 0x4b5870, 1.48);
     this.scene.add(this.ambientLight, this.hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xfff7e6, 1.65);
+    const dirLight = new THREE.DirectionalLight(0xfff9ed, 2.25);
     dirLight.position.set(42, 66, 38);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(2048, 2048);
@@ -146,27 +146,41 @@ export class SceneController {
     this.scene.add(dirLight.target);
     dirLight.target.position.set(24, 0, 24);
 
-    this.rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.72);
+    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 1.05);
     this.rimLight.position.set(-42, 34, -40);
     this.scene.add(this.rimLight);
+
+    // Local warm-neutral fill light tracking cameraTarget so active units & stonework stay clear
+    this.cameraFillLight = new THREE.PointLight(0xeef6ff, 1.75, 110, 1.15);
+    this.cameraFillLight.position.set(16, 18, 34);
+    this.scene.add(this.cameraFillLight);
   }
 
   setLightingPreset(mode = 'dungeon') {
     if (mode === 'town_hub') {
       this.scene.background.setHex(0x9eb7bc);
-      this.scene.fog = new THREE.FogExp2(0xb8ccd2, 0.003);
-      if (this.hemiLight) this.hemiLight.intensity = 1.15;
-      if (this.dirLight) this.dirLight.intensity = 1.75;
-      if (this.rimLight) this.rimLight.intensity = 0.45;
-      this.renderer.toneMappingExposure = 1.15;
-    } else {
-      this.scene.background.setHex(0x0b101d);
-      this.scene.fog = new THREE.FogExp2(0x0b101d, 0.0082);
-      if (this.ambientLight) this.ambientLight.intensity = 0.46;
-      if (this.hemiLight) this.hemiLight.intensity = 1.15;
+      this.scene.fog = new THREE.FogExp2(0xb8ccd2, 0.0024);
+      if (this.ambientLight) this.ambientLight.intensity = 0.58;
+      if (this.hemiLight) {
+        this.hemiLight.intensity = 1.25;
+        this.hemiLight.groundColor.setHex(0x5c6870);
+      }
       if (this.dirLight) this.dirLight.intensity = 1.85;
-      if (this.rimLight) this.rimLight.intensity = 0.78;
-      this.renderer.toneMappingExposure = 1.24;
+      if (this.rimLight) this.rimLight.intensity = 0.55;
+      if (this.cameraFillLight) this.cameraFillLight.intensity = 0.45;
+      this.renderer.toneMappingExposure = 1.18;
+    } else {
+      this.scene.background.setHex(0x162033);
+      this.scene.fog = new THREE.FogExp2(0x162033, 0.0042);
+      if (this.ambientLight) this.ambientLight.intensity = 0.78;
+      if (this.hemiLight) {
+        this.hemiLight.intensity = 1.48;
+        this.hemiLight.groundColor.setHex(0x4b5870);
+      }
+      if (this.dirLight) this.dirLight.intensity = 2.25;
+      if (this.rimLight) this.rimLight.intensity = 1.05;
+      if (this.cameraFillLight) this.cameraFillLight.intensity = 1.75;
+      this.renderer.toneMappingExposure = 1.38;
     }
   }
 
@@ -617,18 +631,125 @@ export class SceneController {
     }
   }
 
-  showHoverPath(path, isSprint) {
-    this._clearGroup(this.hoverGroup);
-    for (let i = 1; i < path.length; i++) {
-      this._addTileOverlay(
-        this.hoverGroup,
-        path[i].x,
-        path[i].y,
-        isSprint ? this.mats.sprintPathTile : this.mats.pathTile,
-        null,
-        0.045
-      );
+  _ensureHoverLineAssets() {
+    if (this._hoverLineAssetsReady) return;
+    this._hoverLineAssetsReady = true;
+    this._hoverRingGeo = new THREE.RingGeometry(0.42, 0.56, 28);
+    this._hoverRingGeo.rotateX(-Math.PI / 2);
+    this._hoverSnapGeo = new THREE.OctahedronGeometry(0.30, 0);
+    this._hoverLineMats = {
+      cyan: new THREE.LineDashedMaterial({ color: 0x7dd3fc, dashSize: 0.45, gapSize: 0.25, transparent: true, opacity: 0.94 }),
+      sprint: new THREE.LineDashedMaterial({ color: 0xfacc15, dashSize: 0.45, gapSize: 0.25, transparent: true, opacity: 0.94 }),
+      emerald: new THREE.LineDashedMaterial({ color: 0x34d399, dashSize: 0.45, gapSize: 0.25, transparent: true, opacity: 0.96 }),
+      blocked: new THREE.LineDashedMaterial({ color: 0xf87171, dashSize: 0.45, gapSize: 0.25, transparent: true, opacity: 0.92 })
+    };
+    this._hoverRingMats = {
+      cyan: new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
+      sprint: new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }),
+      emerald: new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.95, side: THREE.DoubleSide, depthWrite: false }),
+      blocked: new THREE.MeshBasicMaterial({ color: 0xef4444, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false })
+    };
+    this._hoverSnapMat = new THREE.MeshBasicMaterial({ color: 0x34d399, wireframe: true, transparent: true, opacity: 0.95 });
+  }
+
+  _canWalkDirectSegment(pA, pB, surfId = 'surface_0') {
+    const dx = pB.x - pA.x;
+    const dz = pB.z - pA.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.25) return true;
+    const steps = Math.max(2, Math.ceil(dist / 0.85));
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      const sx = pA.x + dx * t;
+      const sz = pA.z + dz * t;
+      const c = this.grid.worldToGrid({ x: sx, z: sz });
+      if (!this.grid.inBounds(c.x, c.y)) return false;
+      const cell = this.grid.getCell(c.x, c.y, surfId);
+      if (!cell || cell.isVoid || cell.cover === CoverType.WALL || cell.cover === CoverType.FULL) return false;
+      const elev = this.grid.getElevationY(c.x, c.y, surfId);
+      if (Math.abs(elev - pA.y) > 0.35) return false;
     }
+    return true;
+  }
+
+  buildWorldLineFromPath(path, startPoint = null, endPoint = null) {
+    if (!path || path.length === 0) return [];
+    const raw = path.map((c) => {
+      const surf = c.surfaceId || 'surface_0';
+      const w = this.grid.gridToWorld(c.x, c.y, 0, surf);
+      return { x: w.x, y: this.grid.getElevationY(c.x, c.y, surf), z: w.z, surf };
+    });
+    if (startPoint) {
+      raw[0].x = startPoint.x;
+      raw[0].z = startPoint.z;
+    }
+    if (endPoint && raw.length > 0) {
+      const last = raw[raw.length - 1];
+      last.x = endPoint.x;
+      last.z = endPoint.z;
+    }
+    if (raw.length <= 2) {
+      return raw.map((p) => new THREE.Vector3(p.x, p.y, p.z));
+    }
+    const simplified = [raw[0]];
+    let curr = 0;
+    while (curr < raw.length - 1) {
+      let furthest = curr + 1;
+      for (let j = raw.length - 1; j > curr + 1; j--) {
+        if (raw[j].surf === raw[curr].surf && this._canWalkDirectSegment(raw[curr], raw[j], raw[curr].surf)) {
+          furthest = j;
+          break;
+        }
+      }
+      simplified.push(raw[furthest]);
+      curr = furthest;
+    }
+    return simplified.map((p) => new THREE.Vector3(p.x, p.y, p.z));
+  }
+
+  showHoverWorldLinePath(points, options = {}) {
+    if (!options.keepExisting) this._clearGroup(this.hoverGroup);
+    if (!points || points.length < 2) return;
+    this._ensureHoverLineAssets();
+    const variant = options.snapAnchor
+      ? 'emerald'
+      : options.blocked
+        ? 'blocked'
+        : options.isSprint
+          ? 'sprint'
+          : (options.variant || 'cyan');
+
+    const vec3s = points.map((p) => new THREE.Vector3(p.x, (p.y ?? 0) + 0.09, p.z));
+    const geo = new THREE.BufferGeometry().setFromPoints(vec3s);
+    const line = new THREE.Line(geo, this._hoverLineMats[variant] || this._hoverLineMats.cyan);
+    line.computeLineDistances();
+    line.renderOrder = 4;
+    line.userData.disposeGeo = true;
+    this.hoverGroup.add(line);
+
+    const endPt = vec3s[vec3s.length - 1];
+    const rp = options.targetRingPoint || endPt;
+    const ringMat = options.targetRingVariant
+      ? (this._hoverRingMats[options.targetRingVariant] || this._hoverRingMats.sprint)
+      : (this._hoverRingMats[variant] || this._hoverRingMats.cyan);
+    const ring = new THREE.Mesh(this._hoverRingGeo, ringMat);
+    ring.position.set(rp.x, (rp.y ?? endPt.y) + 0.01, rp.z);
+    ring.renderOrder = 4;
+    this.hoverGroup.add(ring);
+
+    if (options.snapAnchor?.snapPosition) {
+      const sp = options.snapAnchor.snapPosition;
+      const diamond = new THREE.Mesh(this._hoverSnapGeo, this._hoverSnapMat);
+      diamond.position.set(sp.x, endPt.y + 0.68, sp.z);
+      diamond.rotation.y = Math.PI / 4;
+      diamond.renderOrder = 5;
+      this.hoverGroup.add(diamond);
+    }
+  }
+
+  showHoverPath(path, isSprint = false, options = {}) {
+    const pts = this.buildWorldLineFromPath(path, options.startPoint || null, options.endPoint || null);
+    this.showHoverWorldLinePath(pts, { ...options, isSprint });
   }
 
   showHoverArea(center, radius = 0) {
@@ -644,28 +765,16 @@ export class SceneController {
     }
   }
 
-  showHoverMoveAndTarget(path, targetCell) {
-    this._clearGroup(this.hoverGroup);
-    for (let i = 1; i < path.length; i++) {
-      this._addTileOverlay(
-        this.hoverGroup,
-        path[i].x,
-        path[i].y,
-        this.mats.pathTile,
-        null,
-        0.045,
-        path[i].surfaceId || 'surface_0'
-      );
-    }
-    this._addTileOverlay(
-      this.hoverGroup,
-      targetCell.x,
-      targetCell.y,
-      this.mats.hoverCursor,
-      this.mats.attackEdge,
-      0.05,
-      targetCell.surfaceId || 'surface_0'
-    );
+  showHoverMoveAndTarget(path, targetCell, options = {}) {
+    const pts = this.buildWorldLineFromPath(path, options.startPoint || null, options.endPoint || null);
+    const targetWorld = targetCell
+      ? this.grid.gridToWorld(targetCell.x, targetCell.y, 0.09, targetCell.surfaceId || 'surface_0')
+      : null;
+    this.showHoverWorldLinePath(pts, {
+      ...options,
+      targetRingPoint: options.targetRingPoint || targetWorld,
+      targetRingVariant: options.targetMode === 'enemy' ? 'sprint' : undefined
+    });
   }
 
   showGhostSightlines(fromCell, targets) {
@@ -789,6 +898,9 @@ export class SceneController {
       this.dirLight.position.set(this.cameraTarget.x + 26, this.cameraTarget.y + 58, this.cameraTarget.z + 18);
       this.dirLight.target.updateMatrixWorld();
     }
+    if (this.cameraFillLight) {
+      this.cameraFillLight.position.set(this.cameraTarget.x - 8, this.cameraTarget.y + 18, this.cameraTarget.z + 10);
+    }
 
     if (this._shakeTime > 0) {
       this._shakeTime = Math.max(0, this._shakeTime - delta);
@@ -864,6 +976,10 @@ export class SceneController {
   }
 
   _clearGroup(group) {
-    while (group.children.length > 0) group.remove(group.children[0]);
+    while (group.children.length > 0) {
+      const child = group.children[0];
+      group.remove(child);
+      if (child.userData?.disposeGeo && child.geometry) child.geometry.dispose();
+    }
   }
 }

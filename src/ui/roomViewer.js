@@ -101,13 +101,13 @@ export class RoomViewer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.22;
+    this.renderer.toneMappingExposure = 1.38;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b101d);
-    this.scene.fog = new THREE.FogExp2(0x0b101d, 0.0055);
+    this.scene.background = new THREE.Color(0x162033);
+    this.scene.fog = new THREE.FogExp2(0x162033, 0.0036);
 
-    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 320);
+    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 420);
     this.camera.position.set(34, 28, 34);
 
     this.controls = new OrbitControls(this.camera, this.canvasEl);
@@ -117,13 +117,13 @@ export class RoomViewer {
     this.controls.maxDistance = 160;
     this.controls.maxPolarAngle = Math.PI * 0.46;
 
-    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x283548, 0.95);
-    const ambient = new THREE.AmbientLight(0xdbeafe, 0.42);
-    const dir = new THREE.DirectionalLight(0xfff7e6, 1.55);
+    const hemi = new THREE.HemisphereLight(0xf4f8ff, 0x4b5870, 1.48);
+    const ambient = new THREE.AmbientLight(0xeef4ff, 0.78);
+    const dir = new THREE.DirectionalLight(0xfff9ed, 2.25);
     dir.position.set(32, 54, 28);
     dir.castShadow = true;
     dir.shadow.mapSize.set(1024, 1024);
-    const fill = new THREE.DirectionalLight(0x7dd3fc, 0.65);
+    const fill = new THREE.DirectionalLight(0x93c5fd, 1.05);
     fill.position.set(-28, 22, -26);
     this.scene.add(hemi, ambient, dir, fill);
 

@@ -136,8 +136,8 @@ export class Minimap {
     const { ctx, canvas, floor, scale } = this;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    // Tile-level 3-Stage Fog of War rendering when grid is provided
-    if (grid && grid.cells) {
+    // Tile-level 3-Stage Fog of War rendering when grid is provided (vector fallback for huge 200x200..500x500 floors)
+    if (grid && grid.cells && grid.width <= 128) {
       const roomColorMap = new Map();
       for (const room of floor.rooms) {
         const state = this.roomStates.get(room.id);

@@ -416,8 +416,14 @@ export class DebugOverlay {
     // 1. CoverAnchorNodes + outward normal arrows
     if (this.layers.coverAnchors) {
       const anchors = this.combat?.coverAnchors || [];
+      const focus = this.sceneCtrl?.cameraTarget || this.combat?.activeUnit?.mesh?.position || null;
+      const cullDist = anchors.length > 80 ? 38 : Infinity;
       for (const a of anchors) {
         if (!a || a.destroyed) continue;
+        if (focus && cullDist < Infinity && a.snapPosition &&
+          Math.hypot(a.snapPosition.x - focus.x, a.snapPosition.z - focus.z) > cullDist) {
+          continue;
+        }
         const col = a.coverType === 'HIGH' ? 0x38bdf8 : 0xf59e0b;
         const dot = new THREE.Mesh(
           new THREE.BoxGeometry(0.22, 0.22, 0.22),

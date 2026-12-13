@@ -106,7 +106,7 @@ export class GridManager {
 
     if (!this.surfaceRegistry) this.surfaceRegistry = new SurfaceRegistry(this.tileSize);
     this.surfaceRegistry.clear();
-    this.surfaceRegistry.registerSurface({
+    const baseSurf = this.surfaceRegistry.registerSurface({
       id: 'surface_0',
       roomId: -1,
       elevation: 0,
@@ -116,26 +116,59 @@ export class GridManager {
     });
 
     this.activeBounds = { minX: 0, maxX: width - 1, minY: 0, maxY: height - 1 };
+    this._visibleBaseCells = [];
+    this._roomCells = new Map();
+    this._fogCells = [];
+    this._fogIndex = null;
+    this._lastFogVis = null;
     this.cells = Array.from({ length: width }, (_, x) =>
-      Array.from({ length: height }, (_, y) => {
-        const cell = {
-          x, y, cover: CoverType.NONE, occupant: null, visual: null,
-          elevation: 0, worldY: 0, surfaceId: 'surface_0',
-          isStair: false, stairDir: null, ladderTo: null,
-          isBridge: false, isFragileBridge: false, bridgeIntact: true,
-          isVoid: false, visibility: VisibilityState.UNSEEN, roomId: -1,
-          role: null, portalId: null, terrain: null
-        };
-        this.surfaceRegistry.setSurfaceCell('surface_0', x, y, cell);
-        return cell;
-      })
+      Array.from({ length: height }, (_, y) => ({
+        x, y, cover: CoverType.NONE, occupant: null, visual: null,
+        elevation: 0, worldY: 0, surfaceId: 'surface_0',
+        isStair: false, stairDir: null, ladderTo: null,
+        isBridge: false, isFragileBridge: false, bridgeIntact: true,
+        isVoid: false, visibility: VisibilityState.UNSEEN, roomId: -1,
+        role: null, portalId: null, terrain: null
+      }))
     );
+    this.surfaceRegistry.attachBaseGrid(this.cells, width, height, baseSurf);
 
     this._buildFloorCollider();
   }
 
   inBounds(x, y) {
     return x >= 0 && x < this.width && y >= 0 && y < this.height;
+  }
+
+  _hasNonWallNeighbor8(x, y) {
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx >= 0 && nx < this.width && ny >= 0 && ny < this.height) {
+          const n = this.cells[nx][ny];
+          if (n && !n.isVoid && n.cover !== CoverType.WALL) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  clearAllOccupants() {
+    for (let x = 0; x < this.width; x++) {
+      const col = this.cells[x];
+      if (!col) continue;
+      for (let y = 0; y < this.height; y++) {
+        if (col[y]) col[y].occupant = null;
+      }
+    }
+    if (this.surfaceRegistry?.surfaces) {
+      for (const surf of this.surfaceRegistry.surfaces.values()) {
+        if (surf.id === 'surface_0') continue;
+        for (const cell of surf.cells.values()) cell.occupant = null;
+      }
+    }
   }
 
   getTile(x, y) {
@@ -771,7 +804,30 @@ export class GridManager {
 
   // --- Fog of War (3C) ---
   recomputeVisibility(playerUnits) {
+    const dirty = new Set();
+
+    if (this._visibleBaseCells && this._visibleBaseCells.length > 0) {
+      for (const cell of this._visibleBaseCells) {
+        if (cell.visibility === VisibilityState.VISIBLE) {
+          cell.visibility = VisibilityState.EXPLORED;
+          dirty.add(cell);
+        }
+      }
+      this._visibleBaseCells = [];
+    } else {
+      for (let x = 0; x < this.width; x++) {
+        for (let y = 0; y < this.height; y++) {
+          const cell = this.cells[x][y];
+          if (cell.visibility === VisibilityState.VISIBLE) {
+            cell.visibility = VisibilityState.EXPLORED;
+            dirty.add(cell);
+          }
+        }
+      }
+    }
+
     for (const surf of this.surfaceRegistry.surfaces.values()) {
+      if (surf.id === 'surface_0') continue;
       for (const cell of surf.cells.values()) {
         if (cell.visibility === VisibilityState.VISIBLE) {
           cell.visibility = VisibilityState.EXPLORED;
@@ -783,7 +839,32 @@ export class GridManager {
       if (u.isDead()) continue;
       const uCell = u.mesh ? this.worldToGrid(u.mesh.position) : u.gridPos;
       const radius = 9 + (this.getElevation(uCell.x, uCell.y, u.surfaceId) > 0 ? 1 : 0);
+      const minX = Math.max(0, uCell.x - radius);
+      const maxX = Math.min(this.width - 1, uCell.x + radius);
+      const minY = Math.max(0, uCell.y - radius);
+      const maxY = Math.min(this.height - 1, uCell.y + radius);
+
+      for (let x = minX; x <= maxX; x++) {
+        const col = this.cells[x];
+        if (!col) continue;
+        for (let y = minY; y <= maxY; y++) {
+          const cell = col[y];
+          if (!cell) continue;
+          if (cell.visibility === VisibilityState.VISIBLE) {
+            // Still ensure tracked in _visibleBaseCells if newly kept visible by another observer
+            continue;
+          }
+          const dist = Math.hypot(x - uCell.x, y - uCell.y);
+          if (dist <= radius && this.hasLineOfSight(uCell, cell)) {
+            cell.visibility = VisibilityState.VISIBLE;
+            this._visibleBaseCells.push(cell);
+            dirty.add(cell);
+          }
+        }
+      }
+
       for (const surf of this.surfaceRegistry.surfaces.values()) {
+        if (surf.id === 'surface_0') continue;
         for (const cell of surf.cells.values()) {
           if (cell.visibility === VisibilityState.VISIBLE) continue;
           const dist = Math.hypot(cell.x - uCell.x, cell.y - uCell.y);
@@ -803,17 +884,31 @@ export class GridManager {
       if (rid !== undefined && rid >= 0) enteredRooms.add(rid);
     }
     if (enteredRooms.size) {
-      for (let x = 0; x < this.width; x++) {
-        for (let y = 0; y < this.height; y++) {
-          const c = this.cells[x][y];
-          if (enteredRooms.has(c.roomId) && c.visibility === VisibilityState.UNSEEN) {
-            c.visibility = VisibilityState.EXPLORED;
+      if (this._roomCells && this._roomCells.size > 0) {
+        for (const rid of enteredRooms) {
+          const roomList = this._roomCells.get(rid);
+          if (!roomList) continue;
+          for (const c of roomList) {
+            if (c.visibility === VisibilityState.UNSEEN) {
+              c.visibility = VisibilityState.EXPLORED;
+              dirty.add(c);
+            }
+          }
+        }
+      } else {
+        for (let x = 0; x < this.width; x++) {
+          for (let y = 0; y < this.height; y++) {
+            const c = this.cells[x][y];
+            if (enteredRooms.has(c.roomId) && c.visibility === VisibilityState.UNSEEN) {
+              c.visibility = VisibilityState.EXPLORED;
+              dirty.add(c);
+            }
           }
         }
       }
     }
 
-    this._updateFogOverlay();
+    this._updateFogOverlay(dirty);
   }
 
   setFogEnabled(enabled) {
@@ -1019,10 +1114,10 @@ export class GridManager {
     if (this.abyssMistPlane) this.geometryGroup.remove(this.abyssMistPlane);
 
     const floorColors = {
-      default: 0x6f7c91,
-      cliffside: 0x7b8494,
-      orrery: 0x627c92,
-      sanctum: 0x766c8a
+      default: 0xc2ccd8,
+      cliffside: 0xc8d2de,
+      orrery: 0xadc2d6,
+      sanctum: 0xbcb3cf
     };
     const biomeTints = {
       ruins: 0xe2e8f0,

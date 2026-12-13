@@ -75,11 +75,21 @@ const THEME_WEIGHTS = {
 
 const BONUS_TYPES = ['aether_reliquary', 'chrono_spire', 'forge_cache'];
 
+export const DUNGEON_SIZE_SPECS = {
+  '3x3': { macroSize: 3, gridSize: 72, rooms: 7 },
+  '4x4': { macroSize: 4, gridSize: 96, rooms: 10 },
+  '5x5': { macroSize: 5, gridSize: 120, rooms: 14 },
+  '200x200': { macroSize: 8, gridSize: 200, rooms: 24 },
+  '300x300': { macroSize: 12, gridSize: 300, rooms: 36 },
+  '500x500': { macroSize: 20, gridSize: 500, rooms: 54 }
+};
+
 export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme = 'mixed', config = {}) {
-  const macroSize = config.dungeonSize === '5x5' ? 5 : config.dungeonSize === '4x4' ? 4 : 3;
-  const gridSize = SLOT_SIZE * macroSize;
-  const effectiveRooms =
-    config.dungeonSize === '5x5' ? Math.max(14, targetRooms) : config.dungeonSize === '4x4' ? Math.max(10, targetRooms) : targetRooms;
+  const sizeSpec = DUNGEON_SIZE_SPECS[config.dungeonSize] || DUNGEON_SIZE_SPECS['3x3'];
+  const macroSize = sizeSpec.macroSize;
+  const gridSize = sizeSpec.gridSize ?? SLOT_SIZE * macroSize;
+  const margin = Math.max(0, Math.floor((gridSize - SLOT_SIZE * macroSize) / 2));
+  const effectiveRooms = Math.max(sizeSpec.rooms, targetRooms);
   const flatMode = config.verticality === 'flat';
   const landmarkSelection = config.landmarkStructure ?? 'none';
   const shouldEmbedLandmark =
@@ -115,8 +125,8 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
     if (slot.spanX === 2 && slot.spanY === 2) {
       w = FIXED_SHELL_SIZE;
       h = FIXED_SHELL_SIZE;
-      ox = slot.gx * SLOT_SIZE + Math.floor((SLOT_SIZE * 2 - w) / 2);
-      oy = slot.gy * SLOT_SIZE + Math.floor((SLOT_SIZE * 2 - h) / 2);
+      ox = margin + slot.gx * SLOT_SIZE + Math.floor((SLOT_SIZE * 2 - w) / 2);
+      oy = margin + slot.gy * SLOT_SIZE + Math.floor((SLOT_SIZE * 2 - h) / 2);
       slot.sizeTier = 'LANDMARK';
       slot.paddedAxis = null;
       slot.padStyle = null;
@@ -128,8 +138,8 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
       slot.sizeTier = dim.tier;
       slot.paddedAxis = dim.paddedAxis;
       slot.padStyle = dim.padStyle;
-      ox = slot.gx * SLOT_SIZE + Math.floor((SLOT_SIZE - w) / 2);
-      oy = slot.gy * SLOT_SIZE + Math.floor((SLOT_SIZE - h) / 2);
+      ox = margin + slot.gx * SLOT_SIZE + Math.floor((SLOT_SIZE - w) / 2);
+      oy = margin + slot.gy * SLOT_SIZE + Math.floor((SLOT_SIZE - h) / 2);
     }
 
     slot.rect = { x: ox, y: oy, w, h };
@@ -270,8 +280,26 @@ export function generateDungeonFloor(rng = Math.random, targetRooms = 7, theme =
     applyCliffsideTransform(tiles, slots, rng);
   }
 
-  for (const slot of slots) {
-    if (slot.role === 'START' || slot.role === 'EXIT') continue;
+  const maxPods =
+    config.dungeonSize === '500x500' ? 40 : config.dungeonSize === '300x300' ? 32 : config.dungeonSize === '200x200' ? 24 : Infinity;
+  const podCandidates = slots.filter((s) => s.role !== 'START' && s.role !== 'EXIT');
+  let selectedPodSlots = podCandidates;
+  if (podCandidates.length > maxPods) {
+    const priorityRoles = new Set(['LANDMARK', 'ANTECHAMBER', 'KEY_A', 'KEY_B', 'BONUS']);
+    const high = podCandidates.filter((s) => priorityRoles.has(s.role));
+    const regular = podCandidates.filter((s) => !priorityRoles.has(s.role));
+    const budget = Math.max(0, maxPods - high.length);
+    const chosenRegular = [];
+    if (budget > 0 && regular.length > 0) {
+      const step = regular.length / budget;
+      for (let i = 0; i < budget && Math.floor(i * step) < regular.length; i++) {
+        chosenRegular.push(regular[Math.floor(i * step)]);
+      }
+    }
+    selectedPodSlots = [...high, ...chosenRegular];
+  }
+
+  for (const slot of selectedPodSlots) {
     const waypoints =
       slot.role === 'LANDMARK'
         ? [{ x: slot.rect.x + 4, y: slot.rect.y + 4 }, { x: slot.rect.x + slot.rect.w - 5, y: slot.rect.y + 4 }]
@@ -382,11 +410,12 @@ function applyCliffsideTransform(tiles, slots, rng = Math.random) {
   }
 }
 
-function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false) {
+function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false, allowFallback = true) {
   const maxSlots = macroSize * macroSize;
   const count = Math.max(6, Math.min(maxSlots - 2, targetRooms));
+  const maxAttempts = macroSize >= 8 ? 140 : 80;
 
-  for (let attempt = 0; attempt < 80; attempt++) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const slots = [];
     const slotMap = new Map();
     const edges = [];
@@ -429,21 +458,23 @@ function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false) 
       current = nextSlot;
     }
 
-    // Add 1 loop edge between two adjacent non-START rooms
-    let loopAdded = false;
-    for (const a of slots) {
-      if (a.id === 0) continue;
-      for (const d of DIRS) {
-        const b = slotMap.get(`${a.gx + d.dx},${a.gy + d.dy}`);
-        if (!b || b.id === 0 || b.id <= a.id) continue;
-        const exists = edges.some((e) => (e.a === a.id && e.b === b.id) || (e.a === b.id && e.b === a.id));
-        if (!exists) {
-          edges.push({ a: a.id, b: b.id, hasStair: false });
-          loopAdded = true;
-          break;
+    // Add 1 loop edge before Pass 1 only on compact grids; large grids add multi-wing loops after Pass 3
+    if (macroSize < 8) {
+      let loopAdded = false;
+      for (const a of slots) {
+        if (a.id === 0) continue;
+        for (const d of DIRS) {
+          const b = slotMap.get(`${a.gx + d.dx},${a.gy + d.dy}`);
+          if (!b || b.id === 0 || b.id <= a.id) continue;
+          const exists = edges.some((e) => (e.a === a.id && e.b === b.id) || (e.a === b.id && e.b === a.id));
+          if (!exists) {
+            edges.push({ a: a.id, b: b.id, hasStair: false });
+            loopAdded = true;
+            break;
+          }
         }
+        if (loopAdded) break;
       }
-      if (loopAdded) break;
     }
 
     // Build adjacency list
@@ -508,6 +539,27 @@ function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false) 
       continue;
     }
 
+    // Large floor multi-wing loops between non-START/EXIT/ANTECHAMBER rooms (preserves anti-softlock)
+    if (macroSize >= 8) {
+      const protectedRoles = new Set(['START', 'EXIT', 'ANTECHAMBER']);
+      const maxExtraLoops = Math.min(6, Math.floor(macroSize / 2));
+      let addedLoops = 0;
+      for (const a of slots) {
+        if (addedLoops >= maxExtraLoops) break;
+        if (protectedRoles.has(a.role)) continue;
+        for (const d of DIRS) {
+          const b = slotMap.get(`${a.gx + d.dx},${a.gy + d.dy}`);
+          if (!b || b.id <= a.id || protectedRoles.has(b.role)) continue;
+          const exists = edges.some((e) => (e.a === a.id && e.b === b.id) || (e.a === b.id && e.b === a.id));
+          if (!exists) {
+            edges.push({ a: a.id, b: b.id, hasStair: false });
+            addedLoops++;
+            break;
+          }
+        }
+      }
+    }
+
     // Pass 4: Stepped Elevation Assignment (0 | 1)
     if (!flatMode) {
       exitSlot.elevation = 1;
@@ -520,8 +572,11 @@ function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false) 
     return { slots, edges };
   }
 
-  // Deterministic fallback (should rarely/never trigger)
-  return buildValidatedGraph(() => 0.5, 6, 3, flatMode);
+  // Deterministic fallback (preserves macroSize on large maps)
+  if (allowFallback && macroSize > 3) {
+    return buildValidatedGraph(() => 0.37, count, macroSize, flatMode, false);
+  }
+  return buildValidatedGraph(() => 0.5, 6, 3, flatMode, false);
 }
 
 function buildLandmarkValidatedGraph(rng, targetRooms, macroSize, flatMode, pickedStructure) {

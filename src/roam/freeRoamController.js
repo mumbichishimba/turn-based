@@ -65,7 +65,15 @@ export class FreeRoamController {
     this.targetReticle = new THREE.Mesh(reticleGeo, reticleMat);
     this.targetReticle.visible = false;
 
-    this.visualGroup.add(this.destMarker, this.strikeRangeRing, this.targetReticle);
+    const pathGeo = new THREE.BufferGeometry();
+    const pathMat = new THREE.LineDashedMaterial({
+      color: 0x38bdf8, dashSize: 0.45, gapSize: 0.25, transparent: true, opacity: 0.85
+    });
+    this.activePathLine = new THREE.Line(pathGeo, pathMat);
+    this.activePathLine.visible = false;
+    this.activePathLine.renderOrder = 3;
+
+    this.visualGroup.add(this.destMarker, this.strikeRangeRing, this.targetReticle, this.activePathLine);
   }
 
   _syncLeaderHighlight() {
@@ -471,7 +479,7 @@ export class FreeRoamController {
     this._syncLeaderHighlight();
   }
 
-  setClickDestination(targetCell) {
+  setClickDestination(targetCell, worldPoint = null) {
     if (!this.active || !this.leader) return;
     const startCell = {
       ...this.grid.worldToGrid(this.leader.mesh.position),
@@ -483,9 +491,26 @@ export class FreeRoamController {
         pos: this.grid.gridToWorld(c.x, c.y, 0.9, c.surfaceId),
         surfaceId: c.surfaceId
       }));
-      const dest = this.clickWaypoints[this.clickWaypoints.length - 1];
-      const elevY = this.grid.getElevationY(targetCell.x, targetCell.y, dest.surfaceId);
-      this.destMarker.position.set(dest.pos.x, elevY + 0.06, dest.pos.z);
+      const last = this.clickWaypoints[this.clickWaypoints.length - 1];
+      if (worldPoint && !this.grid.isSolid(targetCell.x, targetCell.y, last.surfaceId)) {
+        last.pos.x = worldPoint.x;
+        last.pos.z = worldPoint.z;
+      }
+      const elevY = this.grid.getElevationY(targetCell.x, targetCell.y, last.surfaceId);
+      this.destMarker.position.set(last.pos.x, elevY + 0.06, last.pos.z);
+      this.destMarker.visible = true;
+    } else if (
+      worldPoint &&
+      !this.grid.isSolid(targetCell.x, targetCell.y, startCell.surfaceId) &&
+      Math.hypot(worldPoint.x - this.leader.mesh.position.x, worldPoint.z - this.leader.mesh.position.z) >= 0.25
+    ) {
+      const surf = targetCell.surfaceId || startCell.surfaceId;
+      const elevY = this.grid.getElevationY(targetCell.x, targetCell.y, surf);
+      this.clickWaypoints = [{
+        pos: new THREE.Vector3(worldPoint.x, elevY + 0.9, worldPoint.z),
+        surfaceId: surf
+      }];
+      this.destMarker.position.set(worldPoint.x, elevY + 0.06, worldPoint.z);
       this.destMarker.visible = true;
     }
   }
@@ -582,9 +607,27 @@ export class FreeRoamController {
     this.strikeRangeRing.position.set(this.leader.mesh.position.x, leaderY, this.leader.mesh.position.z);
     this.strikeRangeRing.scale.setScalar(rangeWorld);
 
-    if (this.destMarker.visible) {
+    if (this.destMarker.visible && this.clickWaypoints.length > 0 && this.leader?.mesh?.position) {
       const pulse = 1 + Math.sin(this._pulseTime * 6) * 0.14;
       this.destMarker.scale.setScalar(pulse);
+      if (this.activePathLine) {
+        const linePts = [
+          new THREE.Vector3(this.leader.mesh.position.x, leaderY + 0.04, this.leader.mesh.position.z)
+        ];
+        for (const wp of this.clickWaypoints) {
+          const p = wp.pos ?? wp;
+          const surf = wp.surfaceId || this.leader.surfaceId || 'surface_0';
+          const c = this.grid.worldToGrid(p);
+          const wy = this.grid.getElevationY(c.x, c.y, surf) + 0.09;
+          linePts.push(new THREE.Vector3(p.x, wy, p.z));
+        }
+        this.activePathLine.geometry.dispose();
+        this.activePathLine.geometry = new THREE.BufferGeometry().setFromPoints(linePts);
+        this.activePathLine.computeLineDistances();
+        this.activePathLine.visible = true;
+      }
+    } else if (this.activePathLine) {
+      this.activePathLine.visible = false;
     }
 
     const match = this.findBestFieldStrikeTarget(pods);

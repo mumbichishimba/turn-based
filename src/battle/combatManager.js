@@ -27,7 +27,7 @@ import {
 } from './lootDropSystem.js';
 import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
-import { generateDungeonFloor, generateSingleRoomPreview } from './dungeonGenerator.js';
+import { generateDungeonFloor, generateSingleRoomPreview, DUNGEON_SIZE_SPECS } from './dungeonGenerator.js';
 import { getDungeonFloorType } from '../data/floorTypes.js';
 import { generateDamageLabRoom } from './damageLabRoom.js';
 import { buildAncientFortress } from '../dungeon/ancientFortress.js';
@@ -466,8 +466,8 @@ export class CombatManager {
     } else if (!this.missionOptions.singleArena || roomType.startsWith('preview:')) {
       const isPreview = roomType.startsWith('preview:');
       const floorTheme = roomType === 'dungeon_floor' ? 'mixed' : roomType;
-      const targetRooms =
-        this.missionOptions.dungeonSize === '5x5' ? 14 : this.missionOptions.dungeonSize === '4x4' ? 10 : 7;
+      const sizeSpec = DUNGEON_SIZE_SPECS[this.missionOptions.dungeonSize];
+      const targetRooms = sizeSpec ? sizeSpec.rooms : 7;
       const floor = isPreview
         ? generateSingleRoomPreview(roomType.slice(8), this.rng, { cliffside: Boolean(this.missionOptions.cliffside) })
         : generateDungeonFloor(this.rng, targetRooms, floorTheme, this.missionOptions);
@@ -1333,9 +1333,13 @@ export class CombatManager {
   }
 
   async _snapUnitsToNearestFreeCells(unitList) {
-    for (const surf of this.grid.surfaceRegistry.surfaces.values()) {
-      for (const cell of surf.cells.values()) {
-        cell.occupant = null;
+    if (typeof this.grid.clearAllOccupants === 'function') {
+      this.grid.clearAllOccupants();
+    } else {
+      for (const surf of this.grid.surfaceRegistry.surfaces.values()) {
+        for (const cell of surf.cells.values()) {
+          cell.occupant = null;
+        }
       }
     }
 

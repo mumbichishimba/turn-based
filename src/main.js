@@ -1331,7 +1331,7 @@ function handleTileClick(cell, worldPoint = null) {
       interactWithTownStation(station);
       return;
     }
-    freeRoam.setClickDestination(cell);
+    freeRoam.setClickDestination(cell, worldPoint);
     return;
   }
 
@@ -1406,7 +1406,7 @@ function handleTileClick(cell, worldPoint = null) {
         }
       }
     }
-    freeRoam.setClickDestination(cell);
+    freeRoam.setClickDestination(cell, worldPoint);
     return;
   }
 
@@ -1511,12 +1511,17 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       candidate.y === cell.y &&
       (candidate.surfaceId || 'surface_0') === (cell.surfaceId || unit.surfaceId || 'surface_0')
     )) return;
+    const wp = worldPoint || sceneCtrl.grid.gridToWorld(cell.x, cell.y, 0.9, cell.surfaceId || unit.surfaceId || 'surface_0');
     const start = {
       ...sceneCtrl.grid.worldToGrid(unit.mesh.position),
       surfaceId: unit.surfaceId || 'surface_0'
     };
     const path = sceneCtrl.grid.getMovePath(start, cell, unit.getEffectiveMoveRange());
-    if (path.length > 1) sceneCtrl.showHoverMoveAndTarget(path, cell);
+    if (path.length > 1) {
+      sceneCtrl.showHoverPath(path, false, { startPoint: unit.mesh.position, endPoint: wp });
+    } else if (Math.hypot(wp.x - unit.mesh.position.x, wp.z - unit.mesh.position.z) >= 0.3) {
+      sceneCtrl.showHoverWorldLinePath([unit.mesh.position, wp]);
+    }
     return;
   }
 
@@ -1530,25 +1535,63 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       summary: `FREE EXPLORE · (${wp.x.toFixed(1)}m, ${wp.z.toFixed(1)}m) · Suspicion ${patrolMgr.getMaxSuspicionPct()}%`
     });
     const leader = freeRoam.leader;
-    if (!leader || !sceneCtrl.grid.isCellExplored(cell.x, cell.y)) return;
+    if (!leader || !sceneCtrl.grid.isCellExplored(cell.x, cell.y)) {
+      sceneCtrl.clearHover();
+      return;
+    }
+    const surf = leader.surfaceId || 'surface_0';
+    let nearestSnap = null;
+    let bestSnapDist = 2.5;
+    for (const a of combatManager.coverAnchors || []) {
+      if (!a || a.destroyed || (a.gridPos?.surfaceId || 'surface_0') !== surf) continue;
+      const d = Math.hypot(a.snapPosition.x - wp.x, a.snapPosition.z - wp.z);
+      if (d <= (a.snapRadiusMeters ?? 2.5) && d < bestSnapDist) {
+        bestSnapDist = d;
+        nearestSnap = a;
+      }
+    }
+    const endWp = nearestSnap?.snapPosition || wp;
     const startCell = {
       ...sceneCtrl.grid.worldToGrid(leader.mesh.position),
-      surfaceId: leader.surfaceId || 'surface_0'
+      surfaceId: surf
     };
     const path = sceneCtrl.grid.getMovePath(startCell, cell);
-    if (path.length > 1) sceneCtrl.showHoverMoveAndTarget(path, cell);
+    if (path.length > 1) {
+      sceneCtrl.showHoverPath(path, false, {
+        startPoint: leader.mesh.position,
+        endPoint: endWp,
+        snapAnchor: nearestSnap
+      });
+    } else if (
+      !sceneCtrl.grid.isSolid(cell.x, cell.y, cell.surfaceId || surf) &&
+      Math.hypot(endWp.x - leader.mesh.position.x, endWp.z - leader.mesh.position.z) >= 0.35
+    ) {
+      sceneCtrl.showHoverWorldLinePath([leader.mesh.position, endWp], { snapAnchor: nearestSnap });
+    } else {
+      sceneCtrl.clearHover();
+    }
     return;
   }
 
   if (gameMode === 'TOWN_HUB') {
     const leader = freeRoam.leader;
     if (!leader) return;
+    const wp = worldPoint || sceneCtrl.grid.gridToWorld(cell.x, cell.y, 0.9, cell.surfaceId || leader.surfaceId || 'surface_0');
     const start = {
       ...sceneCtrl.grid.worldToGrid(leader.mesh.position),
       surfaceId: leader.surfaceId || 'surface_0'
     };
     const path = sceneCtrl.grid.getMovePath(start, cell);
-    if (path.length > 1) sceneCtrl.showHoverMoveAndTarget(path, cell);
+    if (path.length > 1) {
+      sceneCtrl.showHoverPath(path, false, { startPoint: leader.mesh.position, endPoint: wp });
+    } else if (
+      !sceneCtrl.grid.isSolid(cell.x, cell.y, cell.surfaceId || start.surfaceId) &&
+      Math.hypot(wp.x - leader.mesh.position.x, wp.z - leader.mesh.position.z) >= 0.35
+    ) {
+      sceneCtrl.showHoverWorldLinePath([leader.mesh.position, wp]);
+    } else {
+      sceneCtrl.clearHover();
+    }
     return;
   }
 
@@ -1767,9 +1810,27 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       });
     }
 
-    if (sceneCtrl.cachedReachable.has(key)) {
+    const targetSnapWp = nearestAnchor?.snapPosition || wp;
+    if (
+      sceneCtrl.cachedReachable.has(key) ||
+      (cell.x === unit.gridPos.x && cell.y === unit.gridPos.y && walkable && distMeters <= maxMeters)
+    ) {
       const path = sceneCtrl.grid.getMovePath(unit.gridPos, cell, unit.getEffectiveMoveRange());
-      sceneCtrl.showHoverPath(path, false);
+      if (path.length > 1) {
+        sceneCtrl.showHoverPath(path, false, {
+          startPoint: unit.mesh?.position || originW,
+          endPoint: targetSnapWp,
+          snapAnchor: nearestAnchor
+        });
+      } else if (Math.hypot(targetSnapWp.x - originW.x, targetSnapWp.z - originW.z) >= 0.3) {
+        sceneCtrl.showHoverWorldLinePath([originW, targetSnapWp], { snapAnchor: nearestAnchor });
+      } else {
+        sceneCtrl.clearHover();
+      }
+    } else if (unit.canMove && !unit.hasMovedThisTurn && (!walkable || distMeters > maxMeters)) {
+      sceneCtrl.showHoverWorldLinePath([originW, wp], { blocked: true });
+    } else {
+      sceneCtrl.clearHover();
     }
     if (nearestAnchor || elevTag || fragileTag || zoneTag || volTag) {
       hud.showHoverTip(`Move ${distMeters.toFixed(1)}m (0 AP)${coverSummary ? ` · ${coverSummary}` : ''}${elevTag}${fragileTag}${zoneTag}${volTag}`, pointerPos);
@@ -1821,7 +1882,7 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
         summary: `${skill?.name || 'Strike'} → ${target.unit.data.name} · 100% HIT · ${dmgStr}`
       });
       hud.showHoverTip(`${skill?.name || 'Strike'} → ${target.unit.data.name} · 100% HIT · ${dmgStr}${volTag}`, pointerPos);
-      if (target.movePath) sceneCtrl.showHoverMoveAndTarget(target.movePath, cell);
+      if (target.movePath) sceneCtrl.showHoverMoveAndTarget(target.movePath, cell, { startPoint: originW, targetMode: 'enemy' });
       else {
         const hoverRad = inputMode.startsWith('skill:')
           ? (skill?.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0)
