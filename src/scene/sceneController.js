@@ -170,7 +170,7 @@ export class SceneController {
       if (this.navWorld.geometryGroup) this.navWorld.geometryGroup.visible = navVis;
       if (this.navWorld.vfxGroup) this.navWorld.vfxGroup.visible = navVis;
       if (this.navWorld.routeGroup) this.navWorld.routeGroup.visible = navVis;
-      if (this.navWorld.navDebugGroup) this.navWorld.navDebugGroup.visible = navVis;
+      if (this.navWorld.navDebugGroup) this.navWorld.navDebugGroup.visible = navVis && Boolean(this.navWorld.navDebugEnabled);
       if (this.navWorld.lightPoolGroup) this.navWorld.lightPoolGroup.visible = navVis;
     }
     if (this.labGrid) {

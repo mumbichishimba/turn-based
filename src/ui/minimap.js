@@ -269,19 +269,19 @@ export class Minimap {
       // Draw chasm bridges / corridors
       const bridges = floor.bridges?.length ? floor.bridges : (floor.edges || []);
       for (const b of bridges) {
-        const idA = b.roomA ?? b.a ?? b[0];
-        const idB = b.roomB ?? b.b ?? b[1];
+        const idA = typeof b.from === 'number' ? b.from : (b.roomA ?? b.a ?? b[0]);
+        const idB = typeof b.to === 'number' ? b.to : (b.roomB ?? b.b ?? b[1]);
         const stA = this.roomStates.get(idA);
         const stB = this.roomStates.get(idB);
         if (!this.revealAll && stA === 'UNSEEN' && stB === 'UNSEEN') continue;
 
         const rA = floor.rooms[idA];
         const rB = floor.rooms[idB];
-        const pA = b.from || b.worldA || rA?.worldCenter || rA?.center;
-        const pB = b.to || b.worldB || rB?.worldCenter || rB?.center;
+        const pA = b.fromPos || b.worldA || (rA ? { x: rA.ox ?? rA.worldCenter?.x ?? rA.center?.x ?? 0, z: rA.oz ?? rA.worldCenter?.z ?? rA.center?.z ?? 0 } : null);
+        const pB = b.toPos || b.worldB || (rB ? { x: rB.ox ?? rB.worldCenter?.x ?? rB.center?.x ?? 0, z: rB.oz ?? rB.worldCenter?.z ?? rB.center?.z ?? 0 } : null);
         if (!pA || !pB) continue;
 
-        const isSealed = Boolean(b.sealed || b.isSealed || b.locked);
+        const isSealed = Boolean(grid?.edgeById?.get(b.id)?.sealed || b.sealed || b.isSealed || b.locked);
         ctx.save();
         ctx.strokeStyle = isSealed ? '#ef4444' : ((stA !== 'UNSEEN' && stB !== 'UNSEEN') ? '#64748b' : '#334155');
         ctx.lineWidth = Math.max(2, (b.widthMeters || 3.4) * s * 0.72);
@@ -301,10 +301,11 @@ export class Minimap {
         const state = this.roomStates.get(room.id);
         if (!this.revealAll && state === 'UNSEEN') continue;
 
-        const c = room.worldCenter || room.center || { x: 0, z: 0 };
-        const rad = Math.max(4, (room.footprintRadius || 15) * s * 0.78);
-        const cx = toX(c.x);
-        const cz = toZ(c.z ?? c.y ?? 0);
+        const rx = room.ox ?? room.worldCenter?.x ?? room.center?.x ?? 0;
+        const rz = room.oz ?? room.worldCenter?.z ?? room.center?.z ?? room.center?.y ?? 0;
+        const rad = Math.max(4.5, (room.footprintRadius || 20) * s * 0.65);
+        const cx = toX(rx);
+        const cz = toZ(rz);
         const role = room.role || 'COMBAT';
 
         ctx.fillStyle = state === 'CLEARED' ? COLORS.CLEARED : (COLORS[role] || COLORS.COMBAT);
@@ -314,7 +315,7 @@ export class Minimap {
         ctx.fill();
         ctx.globalAlpha = 1.0;
 
-        const elevY = room.elevationY ?? room.yOffset ?? 0;
+        const elevY = room.oy ?? room.elevationY ?? room.yOffset ?? 0;
         ctx.strokeStyle = elevY >= 3.5 ? '#f8fafc' : (elevY >= 1.5 ? '#cbd5e1' : '#64748b');
         ctx.lineWidth = elevY >= 3.5 ? 1.8 : 1.1;
         ctx.stroke();

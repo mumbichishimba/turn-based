@@ -527,7 +527,7 @@ function createMaterialLibrary() {
     iron:      new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.46, metalness: 0.78 }),
     glassDome: new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x0369a1, emissiveIntensity: 0.25, transparent: true, opacity: 0.42, roughness: 0.14, metalness: 0.15, side: THREE.DoubleSide }),
     waterChannel: new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.65, transparent: true, opacity: 0.88, roughness: 0.16, metalness: 0.1 }),
-    riftViolet:new THREE.MeshStandardMaterial({ color: 0xd8b4fe, emissive: 0xa855f7, emissiveIntensity: 1.5, roughness: 0.25, metalness: 0.1 }),
+    riftViolet:new THREE.MeshStandardMaterial({ color: 0x7c3aed, emissive: 0x6d28d9, emissiveIntensity: 0.72, roughness: 0.28, metalness: 0.1 }),
     crystalCyan: new THREE.MeshStandardMaterial({ color: 0xbae6fd, emissive: 0x0ea5e9, emissiveIntensity: 1.35, roughness: 0.18, metalness: 0.2 }),
     crystalViolet: new THREE.MeshStandardMaterial({ color: 0xe9d5ff, emissive: 0x9333ea, emissiveIntensity: 1.35, roughness: 0.2, metalness: 0.2 }),
     flame:     new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xf97316, emissiveIntensity: 2.0, roughness: 0.2 }),

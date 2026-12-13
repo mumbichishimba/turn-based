@@ -604,7 +604,7 @@ export class BattleHUD {
       .join('');
     this.actionBarEl.innerHTML = `
       <div class="roam-summary town-hub-summary">
-        <span class="action-key">AETHERHOLD HUB</span>
+        <span class="action-key">VERIDIAN HAVEN HUB</span>
         <span class="action-label">WASD / Click: Move · Shift: Sprint · E: Interact · 1–4: Select</span>
         ${travelBtns ? `<div class="town-fast-travel">${travelBtns}</div>` : '<span class="action-meta">Explore the districts or visit any station.</span>'}
       </div>

@@ -2390,7 +2390,8 @@ document.getElementById('pbr-rock-crag')?.addEventListener('input', (e) => {
 document.getElementById('pbr-show-nav')?.addEventListener('change', (e) => {
   const world = sceneCtrl.navWorld;
   if (world?.navDebugGroup) {
-    world.navDebugGroup.visible = Boolean(e.target.checked);
+    world.navDebugEnabled = Boolean(e.target.checked);
+    world.navDebugGroup.visible = world.navDebugEnabled;
   }
 });
 

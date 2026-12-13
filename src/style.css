@@ -4083,3 +4083,8 @@ body {
   gap: 6px;
   align-items: center;
 }
+
+.action-btn[hidden],
+.top-btn[hidden] {
+  display: none !important;
+}

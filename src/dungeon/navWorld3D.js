@@ -87,6 +87,7 @@ export class NavWorld3D {
     this.routeGroup = new THREE.Group();
     this.navDebugGroup = new THREE.Group();
     this.lightPoolGroup = new THREE.Group();
+    this.navDebugEnabled = false;
     this.navDebugGroup.visible = false;
 
     if (this.scene?.add) {

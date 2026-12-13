@@ -710,10 +710,10 @@ export function buildShowcaseDungeonFloor(world, options = {}) {
     const rB = stampedRooms[eMeta.b];
     const mx = (rA.ox + rB.ox) * 0.5;
     const mz = (rA.oz + rB.oz) * 0.5;
-    const ang = -Math.atan2(rB.oz - rA.oz, rB.ox - rA.ox) + Math.PI / 2;
+    const ang = -Math.atan2(rB.oz - rA.oz, rB.ox - rA.ox);
 
     const vein = new THREE.Mesh(world.sharedGeos.box, MATS.riftViolet);
-    vein.scale.set(2.0, 0.35, 32);
+    vein.scale.set(1.2, 0.25, 22);
     vein.position.set(mx, -5.4, mz);
     vein.rotation.y = ang;
     world.geometryGroup.add(vein);
