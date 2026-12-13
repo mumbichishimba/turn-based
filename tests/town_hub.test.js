@@ -1,52 +1,46 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { GridManager } from '../src/battle/gridManager.js';
+import { NavWorld3D } from '../src/dungeon/navWorld3D.js';
 import { buildTownHub } from '../src/scene/townHubBuilder.js';
 
-describe('Walkable town hub', () => {
-  it('builds a large multi-district 72x72 city with elevated terraces, bridges, and reachable station cells', () => {
+describe('Veridian Haven Pure Gridless Town Hub', () => {
+  it('builds Showcase Room 08 Veridian Haven with 8 districts, grass & plaza walkability, solid structures, and 8 A*-reachable stations', () => {
     const scene = new THREE.Scene();
-    const grid = new GridManager(scene, 24, 24);
-    const hub = buildTownHub(grid);
-    const start = hub.spawnCells[1];
+    const world = new NavWorld3D(scene);
+    const hub = buildTownHub(world);
 
-    assert.equal(grid.width, 72);
-    assert.equal(grid.height, 72);
-    assert.equal(grid.getCell(0, 0).isVoid, true);
-    assert.equal(grid.fogEnabled, false);
-    assert.ok(hub.districts.length >= 7, 'Town hub exposes 7+ named districts');
-    assert.ok(hub.stations.length >= 8, 'Town hub includes 8+ interactive stations');
+    assert.equal(hub.isVeridianHaven, true);
+    assert.equal(hub.isShowcaseFloor, true);
+    assert.equal(world.fogEnabled, false, 'Town Hub disables Fog of War');
+    assert.equal(hub.districts.length, 8);
+    assert.equal(hub.stations.length, 8);
+    assert.equal(hub.spawnPoints.length, 4);
+    assert.ok(hub.navCoveragePct >= 85, `Expected high NavGraph coverage, got ${hub.navCoveragePct}%`);
 
-    // Verify multi-tier elevation, warm staircases, and Aether Canal bridges
-    let elevatedCount = 0;
-    let stairCount = 0;
-    let canalVoidCount = 0;
-    for (let x = 0; x < grid.width; x++) {
-      for (let y = 0; y < grid.height; y++) {
-        const cell = grid.getCell(x, y);
-        if (!cell.isVoid && cell.elevation >= 1) elevatedCount++;
-        if (cell.isStair) stairCount++;
-        if (y >= 46 && y <= 49 && x >= 4 && x <= 67 && cell.isVoid) canalVoidCount++;
-      }
+    const stationIds = new Set(hub.stations.map((s) => s.id));
+    for (const reqId of ['guild', 'contracts', 'workshop', 'training', 'infirmary', 'market', 'observatory', 'gate']) {
+      assert.ok(stationIds.has(reqId), `Missing station ${reqId}`);
     }
-    assert.ok(elevatedCount > 200, 'Town hub contains elevated Upper Citadel, Rampart, and Observatory terraces');
-    assert.ok(stairCount >= 8, 'Town hub contains staircase connections between tiers');
-    assert.ok(canalVoidCount > 150, 'Town hub contains Aether Canal water void tiles');
-    assert.equal(grid.isSolid(35, 47), false, 'Central Grand Bridge across canal is walkable');
 
-    for (const spawn of hub.spawnCells) {
-      assert.equal(grid.isSolid(spawn.x, spawn.y), false);
-    }
-    for (const id of ['guild', 'contracts', 'workshop', 'training', 'infirmary', 'market', 'observatory', 'gate']) {
-      assert.ok(hub.stations.some((s) => s.id === id), `Station ${id} exists`);
-    }
+    // Open grass courtyards and plaza are walkable
+    const grassSample = world.sampleWalkableSurface(28, 12, 0.2, 1.5);
+    assert.ok(grassSample, 'Expected open Botanical Sanctuary grass courtyard to be walkable');
+    const spawn = hub.spawnPoints[0];
+
+    // Central Fountain (0, 0.2, 0) and Guild Hall (18, 0.2, -32) must block movement via solid collision
+    assert.equal(world.isBlockedByObstacle(0, 0.2, 0, 0.45), true, 'Central fountain must block movement');
+    assert.equal(world.isBlockedByObstacle(18, 0.2, -32, 0.45), true, 'Guild Hall must block movement');
+
+    // Every interactive station is reachable from South Plaza spawn via 3D NavGraph A*
     for (const station of hub.stations) {
-      assert.equal(grid.isSolid(station.cell.x, station.cell.y), false, `${station.id} is walkable`);
-      assert.ok(
-        grid.getMovePath(start, station.cell).length > 0,
-        `${station.id} is reachable from the Upper Citadel Guild Hall`
+      const nav = world.findNavPath(spawn, station.pos);
+      assert.equal(
+        nav.reachable,
+        true,
+        `Station ${station.id} (${station.pos.x.toFixed(1)}, ${station.pos.z.toFixed(1)}) must be reachable from plaza spawn`
       );
+      assert.ok(nav.points.length >= 2);
     }
   });
 });

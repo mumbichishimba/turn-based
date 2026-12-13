@@ -12,6 +12,7 @@ import { CombatManager } from '../src/battle/combatManager.js';
 import { createSeededRng } from '../src/utils/rng.js';
 import { DUNGEON_FLOOR_TYPES } from '../src/data/floorTypes.js';
 import { buildTownHub } from '../src/scene/townHubBuilder.js';
+import { NavWorld3D } from '../src/dungeon/navWorld3D.js';
 import { Faction } from '../src/data/units.js';
 
 function buildGridFromFloor(floor) {
@@ -329,11 +330,13 @@ describe('Dungeon Generator, Multi-Portal Edges & Room Archetypes', () => {
     assert.ok(preview.tiles.flat().some((t) => t.roomId === -1 && t.isVoid), 'Single room preview supports cliffside outer void');
 
     const scene = new THREE.Scene();
-    const grid = new GridManager(scene, 2);
-    // Simulate launching Town Hub first (which disables fogEnabled), then deploying into a Cliffside dungeon
-    buildTownHub(grid);
-    assert.equal(grid.fogEnabled, false);
+    const townWorld = new NavWorld3D(scene);
+    // Simulate launching Veridian Haven Town Hub first (which disables fogEnabled), then deploying into a Cliffside dungeon
+    buildTownHub(townWorld);
+    assert.equal(townWorld.fogEnabled, false);
 
+    const grid = new GridManager(scene, 2);
+    grid.setFogEnabled(false);
     const cm = new CombatManager(grid, null, scene, () => {}, { reset: () => {}, spawnImpact: () => {}, spawnBolt: () => {} });
     const res = cm.setupRoamArena('dungeon_floor', { dungeonSize: '3x3', cliffside: true, seed: 'cliff-3d-01' }, 1);
     assert.equal(grid.fogEnabled, true, 'Deploying dungeon restores Fog of War after Town Hub');
