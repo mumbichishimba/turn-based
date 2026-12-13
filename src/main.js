@@ -986,6 +986,9 @@ function restartBattle(room, opts, wave = 1) {
   if (isFixedLandmark && hud.selectRoomType) {
     hud.selectRoomType.value = 'fixed_structure';
     hud.selectedRoom = 'fixed_structure';
+  } else if (room === 'ruined_courtyard' && hud.selectRoomType) {
+    hud.selectRoomType.value = 'ruined_courtyard';
+    hud.selectedRoom = 'ruined_courtyard';
   }
   hud.updatePouchPill(combatManager.expeditionPouch);
   minimap.revealAll = Boolean(combatManager.fowDisabled);
@@ -1028,6 +1031,13 @@ function selectMode(mode) {
   inputMode = mode;
   if (mode !== 'melee') meleeApproachDirection = null;
   hud.setInputMode(mode);
+  hud.updatePointerTooltip(null);
+  hud.hideHoverTip();
+  if (!debugOverlay?.enabled) {
+    for (const u of combatManager.units) {
+      if (u && u.data.faction !== Faction.RADIANT) u.setBlockArcVisible?.(false);
+    }
+  }
   sceneCtrl.refreshSpatialOverlays(unit, inputMode, combatManager.units, true, meleeApproachDirection, {
     adjacentCaches: combatManager.getAdjacentLootCaches(unit),
     gridless: true

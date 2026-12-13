@@ -3714,7 +3714,8 @@ body {
 
 .live-pointer-pill {
   position: fixed;
-  bottom: calc(var(--dock-height) + 10px);
+  top: calc(var(--top-bar-h) + 54px);
+  bottom: auto;
   left: 50%;
   transform: translateX(-50%);
   z-index: 26;

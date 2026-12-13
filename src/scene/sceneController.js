@@ -161,11 +161,12 @@ export class SceneController {
       this.renderer.toneMappingExposure = 1.15;
     } else {
       this.scene.background.setHex(0x0b101d);
-      this.scene.fog = new THREE.FogExp2(0x0b101d, 0.0085);
-      if (this.hemiLight) this.hemiLight.intensity = 0.95;
-      if (this.dirLight) this.dirLight.intensity = 1.65;
-      if (this.rimLight) this.rimLight.intensity = 0.72;
-      this.renderer.toneMappingExposure = 1.22;
+      this.scene.fog = new THREE.FogExp2(0x0b101d, 0.0082);
+      if (this.ambientLight) this.ambientLight.intensity = 0.46;
+      if (this.hemiLight) this.hemiLight.intensity = 1.15;
+      if (this.dirLight) this.dirLight.intensity = 1.85;
+      if (this.rimLight) this.rimLight.intensity = 0.78;
+      this.renderer.toneMappingExposure = 1.24;
     }
   }
 

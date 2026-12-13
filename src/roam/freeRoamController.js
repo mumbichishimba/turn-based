@@ -214,6 +214,9 @@ export class FreeRoamController {
 
   exitFreeRoam() {
     this.active = false;
+    if (this.mode !== GameMode.TOWN_HUB) {
+      this.mode = GameMode.TACTICAL_COMBAT;
+    }
     this.ambushSetup = null;
     this.overwatchAmbush = null;
     this.isSprinting = false;

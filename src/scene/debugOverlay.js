@@ -182,6 +182,8 @@ export class DebugOverlay {
    */
   renderMoveBounds(unit) {
     disposeChildren(this.moveBoundsGroup);
+    disposeChildren(this.aimPreviewGroup);
+    this._pulseRingMeshes = [];
     if (!unit || unit.isDead?.() || unit.hasMovedThisTurn || !unit.mesh?.position) return;
 
     const maxM = Math.max(1.5, unit.getMaxMoveMeters?.(this.combat?.hazardZones) ?? 8.0);
@@ -484,7 +486,9 @@ export class DebugOverlay {
       }
       const tel = this.drawerEl?.querySelector('#f1-telemetry');
       if (tel) {
-        const mode = this.freeRoam?.mode || this.combat?.state || 'IDLE';
+        const mode = (this.combat?.state && this.combat.state !== 'IDLE' && !this.freeRoam?.active)
+          ? 'TACTICAL_COMBAT'
+          : (this.freeRoam?.mode || this.combat?.state || 'IDLE');
         const scout = this.freeRoam?.activeScout?.data?.name || this.combat?.activeUnit?.data?.name || 'None';
         const maxSus = Math.max(0, ...((this.combat?.units || []).map((u) => u.suspicionPct || 0)));
         const anchorsCount = (this.combat?.coverAnchors || []).filter((a) => !a.destroyed).length;
