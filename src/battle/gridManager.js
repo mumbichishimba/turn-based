@@ -2,17 +2,9 @@ import * as THREE from 'three';
 import { disposeGroup, sharedAssets } from '../scene/assetCache.js';
 import { ENV_TEXTURES, ENV_MATS, createRisingMistField } from '../scene/proceduralMaterials.js';
 import { SurfaceRegistry, surfaceCellKey, STOREY_HEIGHT } from '../dungeon/navigation/surfaceRegistry.js';
+import { CoverType, VisibilityState, CARDINAL_DIRS } from '../dungeon/navConstants.js';
 
-export const CoverType = Object.freeze({
-  NONE: 0,
-  HALF: 1, // +20% def, blocks flanking, allows LoS
-  FULL: 2, // +40% def, blocks flanking, blocks LoS unless adjacent
-  WALL: 3  // Indestructible full cover + blocks LoS
-});
-
-export const CARDINAL_DIRS = [
-  { x: 0, y: -1 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 1, y: 0 }
-];
+export { CoverType, VisibilityState, CARDINAL_DIRS };
 
 const ALL_DIRS = [
   ...CARDINAL_DIRS,
@@ -20,12 +12,6 @@ const ALL_DIRS = [
 ];
 
 export const ELEVATION_HEIGHT = STOREY_HEIGHT;
-
-export const VisibilityState = Object.freeze({
-  UNSEEN: 0,
-  EXPLORED: 1,
-  VISIBLE: 2
-});
 
 export function isVisibleBorderWall(tiles, x, y, width, height) {
   if (tiles[y][x].cover !== CoverType.WALL) return false;
