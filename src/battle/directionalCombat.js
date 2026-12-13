@@ -89,6 +89,11 @@ export const CLASS_ULTIMATES = Object.freeze({
   })
 });
 
+export function shouldShowDirectionalAimIndicator({ shape = 'BEAM', stopAtFirstUnit = true, piercesUnits = false } = {}) {
+  if (shape === 'ARC' || shape === 'CIRCLE') return true;
+  return Boolean(piercesUnits) || stopAtFirstUnit === false;
+}
+
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 const radians = (degrees) => (degrees * Math.PI) / 180;
 const degrees = (radiansValue) => (radiansValue * 180) / Math.PI;

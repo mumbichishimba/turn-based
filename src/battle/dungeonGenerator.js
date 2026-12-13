@@ -579,7 +579,7 @@ function buildValidatedGraph(rng, targetRooms, macroSize = 3, flatMode = false, 
   return buildValidatedGraph(() => 0.5, 6, 3, flatMode, false);
 }
 
-function buildLandmarkValidatedGraph(rng, targetRooms, macroSize, flatMode, pickedStructure) {
+function buildLandmarkValidatedGraph(rng, targetRooms, macroSize, flatMode, pickedStructure, allowFallback = true) {
   // Dedicated 3x3 Mega-Landmark ring builder: 1x 2x2 Landmark + 5 perimeter 1x1 rooms (zero softlocks)
   if (macroSize === 3) {
     const cornerPresets = [
@@ -670,13 +670,20 @@ function buildLandmarkValidatedGraph(rng, targetRooms, macroSize, flatMode, pick
     return { slots, edges };
   }
 
-  // 4x4 & 5x5 floors: embed 2x2 Landmark + grow remaining 1x1 rooms safely around it
+  // 4x4, 5x5 & Large 8x8..20x20 floors: embed 2x2 Landmark + grow remaining 1x1 rooms safely around it
   const maxFreeSlots = macroSize * macroSize - 4;
   const targetFree = Math.max(6, Math.min(maxFreeSlots, targetRooms - 2));
+  const maxAttempts = macroSize >= 8 ? 160 : 90;
 
-  for (let attempt = 0; attempt < 90; attempt++) {
-    const lx = rng() < 0.5 ? 1 : Math.max(0, Math.min(macroSize - 2, Math.floor(rng() * (macroSize - 1))));
-    const ly = rng() < 0.5 ? 1 : Math.max(0, Math.min(macroSize - 2, Math.floor(rng() * (macroSize - 1))));
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const minL = macroSize >= 8 ? Math.floor(macroSize * 0.25) : 0;
+    const maxL = macroSize >= 8 ? Math.max(minL, Math.floor(macroSize * 0.75) - 2) : Math.max(0, macroSize - 2);
+    const lx = macroSize >= 8
+      ? minL + Math.floor(rng() * (maxL - minL + 1))
+      : (rng() < 0.5 ? 1 : Math.max(0, Math.min(macroSize - 2, Math.floor(rng() * (macroSize - 1)))));
+    const ly = macroSize >= 8
+      ? minL + Math.floor(rng() * (maxL - minL + 1))
+      : (rng() < 0.5 ? 1 : Math.max(0, Math.min(macroSize - 2, Math.floor(rng() * (macroSize - 1)))));
 
     const slots = [];
     const slotMap = new Map();
@@ -732,7 +739,8 @@ function buildLandmarkValidatedGraph(rng, targetRooms, macroSize, flatMode, pick
     const singleRooms = [startSlot];
     let current = startSlot;
     let safety = 0;
-    while (singleRooms.length < targetFree && safety++ < 200) {
+    const maxWalkSteps = Math.max(400, targetFree * 12);
+    while (singleRooms.length < targetFree && safety++ < maxWalkSteps) {
       const candidates = DIRS
         .map((d) => ({ gx: current.gx + d.dx, gy: current.gy + d.dy }))
         .filter((p) => p.gx >= 0 && p.gx < macroSize && p.gy >= 0 && p.gy < macroSize && !slotMap.has(`${p.gx},${p.gy}`));
@@ -825,6 +833,27 @@ function buildLandmarkValidatedGraph(rng, targetRooms, macroSize, flatMode, pick
       continue;
     }
 
+    // Large floor multi-wing loops between non-START/EXIT/ANTECHAMBER single rooms
+    if (macroSize >= 8) {
+      const protectedRoles = new Set(['START', 'EXIT', 'ANTECHAMBER', 'LANDMARK']);
+      const maxExtraLoops = Math.min(6, Math.floor(macroSize / 2));
+      let addedLoops = 0;
+      for (const a of singleRooms) {
+        if (addedLoops >= maxExtraLoops) break;
+        if (protectedRoles.has(a.role)) continue;
+        for (const d of DIRS) {
+          const b = slotMap.get(`${a.gx + d.dx},${a.gy + d.dy}`);
+          if (!b || b.id <= a.id || b.spanX > 1 || b.spanY > 1 || protectedRoles.has(b.role)) continue;
+          const exists = edges.some((e) => (e.a === a.id && e.b === b.id) || (e.a === b.id && e.b === a.id));
+          if (!exists) {
+            edges.push({ a: a.id, b: b.id, hasStair: false });
+            addedLoops++;
+            break;
+          }
+        }
+      }
+    }
+
     if (!flatMode) {
       exitSlot.elevation = 1;
       antechamberSlot.elevation = 1;
@@ -835,8 +864,11 @@ function buildLandmarkValidatedGraph(rng, targetRooms, macroSize, flatMode, pick
     return { slots, edges };
   }
 
-  // Reliable 4x4/5x5 deterministic fallback with embedded 2x2 Landmark
-  return buildLandmarkValidatedGraph(rng, 7, 3, flatMode, pickedStructure);
+  // Reliable deterministic fallback preserving macroSize on large maps
+  if (allowFallback && macroSize > 3) {
+    return buildLandmarkValidatedGraph(() => 0.37, targetRooms, macroSize, flatMode, pickedStructure, false);
+  }
+  return buildLandmarkValidatedGraph(rng, 7, 3, flatMode, pickedStructure, false);
 }
 
 function stampPaddedStrip(tiles, slot, flatMode = false) {

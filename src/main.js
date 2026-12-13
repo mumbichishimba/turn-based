@@ -32,6 +32,7 @@ import {
 import {
   CLASS_ULTIMATES,
   DIRECTIONAL_ART_TIERS,
+  shouldShowDirectionalAimIndicator,
   getAimAngleDeg,
   classifyAttackArc,
   getDirectionalBlockPct,
@@ -1642,38 +1643,29 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
   }
 
   if (
-    inputMode === 'projectile' ||
     inputMode.startsWith('directional:') ||
     inputMode.startsWith('ultimate:') ||
     inputMode === 'ultimate'
   ) {
     const isUltimate = inputMode.startsWith('ultimate:') || inputMode === 'ultimate';
-    const isProjectile = inputMode === 'projectile';
     const subMode = inputMode.startsWith('ultimate:')
       ? inputMode.slice('ultimate:'.length)
       : inputMode.startsWith('directional:')
       ? inputMode.slice('directional:'.length)
       : '';
     const ult = isUltimate ? CLASS_ULTIMATES[unit.data.archetype] : null;
-    const dirTier = !isUltimate && !isProjectile ? DIRECTIONAL_ART_TIERS[subMode] : null;
-    const projAtk = isProjectile ? BASIC_ATTACKS[unit.getBasicProjectileId()] : null;
+    const dirTier = !isUltimate ? DIRECTIONAL_ART_TIERS[subMode] : null;
 
     let previewSpec = { shape: 'BEAM', lengthMeters: 12.0, widthMeters: 1.2, colorHex: 0x38bdf8 };
+    let stopAtFirstUnit = false;
+    let piercesUnits = true;
     let struckList = [];
-    if (isProjectile && projAtk) {
-      const projRangeM = ((projAtk.range ?? 6) + (unit.getEffectiveRangeBonus ? unit.getEffectiveRangeBonus(projAtk) : 0)) * 2.0;
-      previewSpec = { shape: 'BEAM', lengthMeters: projRangeM, widthMeters: 1.0, colorHex: 0x38bdf8 };
-      const beam = queryContinuousBeamTargets(originW, aimAngleDeg, projRangeM, 1.0, combatManager.units, sceneCtrl.grid, {
-        stopAtHighCover: true,
-        stopAtFirstUnit: true,
-        excludeUnitId: unit.id,
-        hazardZones: combatManager.hazardZones
-      });
-      struckList = beam.hitUnits || [];
-    } else if (dirTier) {
+    if (dirTier) {
       const lenM = (dirTier.range ?? 5) * 2.0;
-      previewSpec = { shape: 'BEAM', lengthMeters: lenM, widthMeters: 1.4, colorHex: 0x38bdf8 };
-      const beam = queryContinuousBeamTargets(originW, aimAngleDeg, lenM, 1.4, combatManager.units, sceneCtrl.grid, {
+      previewSpec = { shape: 'BEAM', lengthMeters: lenM, widthMeters: dirTier.widthMeters ?? 1.4, colorHex: 0x38bdf8 };
+      stopAtFirstUnit = false;
+      piercesUnits = true;
+      const beam = queryContinuousBeamTargets(originW, aimAngleDeg, lenM, dirTier.widthMeters ?? 1.4, combatManager.units, sceneCtrl.grid, {
         stopAtHighCover: true,
         stopAtFirstUnit: false,
         excludeUnitId: unit.id,
@@ -1691,6 +1683,8 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
           struckList = queryContinuousArcTargets(originW, aimAngleDeg, 8.0, 120, combatManager.units, unit.id);
         } else {
           previewSpec = { shape: 'BEAM', lengthMeters: 10.0, widthMeters: 1.5, colorHex: 0xfacc15 };
+          stopAtFirstUnit = false;
+          piercesUnits = true;
           struckList = queryContinuousBeamTargets(originW, aimAngleDeg, 10.0, 1.5, combatManager.units, sceneCtrl.grid, {
             stopAtHighCover: true,
             stopAtFirstUnit: false,
@@ -1713,6 +1707,8 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
         struckList = queryContinuousCircleTargets(endPoint, 5.0, combatManager.units, unit.id);
       } else if (arch === 'ranger' || arch === 'trapper') {
         previewSpec = { shape: 'BEAM', lengthMeters: 16.0, widthMeters: 1.2, colorHex: 0x34d399 };
+        stopAtFirstUnit = true;
+        piercesUnits = false;
         struckList = queryContinuousBeamTargets(originW, aimAngleDeg, 16.0, 1.2, combatManager.units, sceneCtrl.grid, {
           stopAtHighCover: true,
           stopAtFirstUnit: true,
@@ -1721,6 +1717,8 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
         }).hitUnits || [];
       } else {
         previewSpec = { shape: 'BEAM', lengthMeters: 16.0, widthMeters: 2.0, colorHex: 0x60a5fa };
+        stopAtFirstUnit = false;
+        piercesUnits = true;
         struckList = queryContinuousBeamTargets(originW, aimAngleDeg, 16.0, 2.0, combatManager.units, sceneCtrl.grid, {
           stopAtHighCover: true,
           stopAtFirstUnit: false,
@@ -1730,7 +1728,11 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       }
     }
 
-    debugOverlay?.renderAimPreview({ origin: originW, aimAngleDeg, ...previewSpec });
+    if (shouldShowDirectionalAimIndicator({ shape: previewSpec.shape, stopAtFirstUnit, piercesUnits })) {
+      debugOverlay?.renderAimPreview({ origin: originW, aimAngleDeg, ...previewSpec });
+    } else {
+      debugOverlay?.clearMoveAndAim();
+    }
 
     const foeTargets = struckList.filter((u) => u.data.faction !== Faction.RADIANT);
     for (const foe of foeTargets) foe.setBlockArcVisible?.(true);
@@ -1740,10 +1742,10 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       const blockPct = getDirectionalBlockPct(unit, primaryTarget, { attackerPos: originW });
       const dirPreview = calculateDirectionalAttackPreview(unit, primaryTarget, sceneCtrl.grid, {
         attackerPos: originW,
-        baseDamage: ult?.basePower ?? dirTier?.baseDamage ?? projAtk?.basePower ?? unit.data.baseDamage
+        baseDamage: ult?.basePower ?? dirTier?.baseDamage ?? unit.data.baseDamage
       });
-      damageLabPanel.showPreview(primaryTarget, projAtk || ult, dirPreview);
-      const label = ult ? ult.name : dirTier ? `${subMode} Art` : (projAtk?.name || 'Ranged');
+      damageLabPanel.showPreview(primaryTarget, ult, dirPreview);
+      const label = ult ? ult.name : dirTier ? `${subMode} Art` : 'Directional';
       hud.updatePointerTooltip({
         arc: arcInfo.arc,
         blockPct,
@@ -1753,7 +1755,7 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       hud.showHoverTip(`${label} · ${Math.round(aimAngleDeg)}° · ${arcInfo.arc} (${Math.round(blockPct * 100)}% Block) · 100% HIT`, pointerPos);
     } else {
       damageLabPanel.clearPreview();
-      const label = ult ? ult.name : dirTier ? `${subMode} Directional` : (projAtk?.name || 'Ranged');
+      const label = ult ? ult.name : dirTier ? `${subMode} Directional` : 'Directional';
       hud.updatePointerTooltip({
         hazardSummary,
         summary: `${label} · 360° Aim ${Math.round(aimAngleDeg)}° · Guaranteed Hit (No Miss)`
@@ -1839,12 +1841,14 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
   }
 
   if (
-    (inputMode === 'melee' ||
+    (inputMode === 'projectile' ||
+      inputMode === 'melee' ||
       inputMode === 'loot_cache' ||
       inputMode.startsWith('skill:') ||
       inputMode.startsWith('consumable:')) &&
     sceneCtrl.cachedTargets.has(key)
   ) {
+    if (inputMode === 'projectile') debugOverlay?.clearMoveAndAim();
     const target = sceneCtrl.cachedTargets.get(key);
     if (inputMode === 'loot_cache') {
       damageLabPanel.clearPreview();
@@ -1862,9 +1866,11 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       }
     } else if (target.unit && target.unit.data.faction !== Faction.RADIANT) {
       target.unit.setBlockArcVisible?.(true);
-      const skill = inputMode === 'melee'
-        ? BASIC_ATTACKS[unit.getBasicMeleeId()]
-        : SKILLS[inputMode.slice(6)];
+      const skill = inputMode === 'projectile'
+        ? BASIC_ATTACKS[unit.getBasicProjectileId()]
+        : inputMode === 'melee'
+          ? BASIC_ATTACKS[unit.getBasicMeleeId()]
+          : SKILLS[inputMode.slice(6)];
       const attackerPos = target.movePath ? target.movePath[target.movePath.length - 1] : unit.gridPos;
       const dist = Math.abs(attackerPos.x - target.unit.gridPos.x) + Math.abs(attackerPos.y - target.unit.gridPos.y);
       const arcInfo = classifyAttackArc(originW, target.unit);
@@ -1883,7 +1889,9 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       });
       hud.showHoverTip(`${skill?.name || 'Strike'} → ${target.unit.data.name} · 100% HIT · ${dmgStr}${volTag}`, pointerPos);
       if (target.movePath) sceneCtrl.showHoverMoveAndTarget(target.movePath, cell, { startPoint: originW, targetMode: 'enemy' });
-      else {
+      else if (inputMode === 'projectile') {
+        sceneCtrl.clearHover();
+      } else {
         const hoverRad = inputMode.startsWith('skill:')
           ? (skill?.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0)
           : 0;
@@ -1897,6 +1905,7 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       hud.showHoverTip(`${skill.name} (${cell.x}, ${cell.y})${fragileTag}${zoneTag}${volTag}`, pointerPos);
     }
   } else {
+    if (inputMode === 'projectile') debugOverlay?.clearMoveAndAim();
     damageLabPanel.clearPreview();
     if (hazardSummary || volTag || zoneTag) {
       hud.updatePointerTooltip({ hazardSummary, coverSummary, summary: `(${wp.x.toFixed(1)}m, ${wp.z.toFixed(1)}m)` });

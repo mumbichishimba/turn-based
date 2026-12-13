@@ -35,9 +35,9 @@ function makeCanvas(w, h) {
 
 export function createFlagstoneTexture(repeatX = 2, repeatY = 2) {
   const c = makeCanvas(256, 256);
-  if (!c) return createFallbackNoiseTexture([122, 132, 146], 18, repeatX);
+  if (!c) return createFallbackNoiseTexture([178, 188, 200], 18, repeatX);
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#2d3748';
+  ctx.fillStyle = '#64748b';
   ctx.fillRect(0, 0, 256, 256);
   for (let r = 0; r < 4; r++) {
     const off = (r % 2) * 32;
@@ -45,12 +45,12 @@ export function createFlagstoneTexture(repeatX = 2, repeatY = 2) {
       const x = col * 64 + off;
       const y = r * 64;
       const hash = ((r * 31 + (col + 4) * 17) * 2654435761) >>> 0;
-      const s = 116 + (hash % 34);
-      ctx.fillStyle = `rgb(${s}, ${s + 8}, ${s + 17})`;
+      const s = 168 + (hash % 34);
+      ctx.fillStyle = `rgb(${s}, ${s + 6}, ${s + 12})`;
       ctx.fillRect(x + 3, y + 3, 58, 58);
       for (let i = 0; i < 12; i++) {
         const sh = (hash + i * 977) >>> 0;
-        ctx.fillStyle = (sh % 100) > 84 ? 'rgba(72, 128, 102, 0.35)' : 'rgba(18, 26, 40, 0.22)';
+        ctx.fillStyle = (sh % 100) > 84 ? 'rgba(86, 148, 118, 0.28)' : 'rgba(45, 58, 78, 0.16)';
         ctx.fillRect(x + 4 + (sh % 52), y + 4 + ((sh >> 4) % 52), 3, 2);
       }
     }
@@ -65,17 +65,17 @@ export function createFlagstoneTexture(repeatX = 2, repeatY = 2) {
 
 export function createWallTexture(repeatX = 2, repeatY = 1.5) {
   const c = makeCanvas(256, 256);
-  if (!c) return createFallbackNoiseTexture([128, 138, 152], 20, repeatX);
+  if (!c) return createFallbackNoiseTexture([182, 192, 204], 20, repeatX);
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#283344';
+  ctx.fillStyle = '#5a6a80';
   ctx.fillRect(0, 0, 256, 256);
   for (let r = 0; r < 6; r++) {
     const y = r * 42.6;
     const off = (r % 2) * 30;
     for (let col = -1; col < 5; col++) {
       const hash = ((r * 41 + (col + 2) * 23) * 2654435761) >>> 0;
-      const s = 122 + (hash % 34);
-      ctx.fillStyle = `rgb(${s}, ${s + 6}, ${s + 15})`;
+      const s = 172 + (hash % 34);
+      ctx.fillStyle = `rgb(${s}, ${s + 5}, ${s + 10})`;
       ctx.fillRect(col * 64 + off + 2, y + 2, 60, 38);
     }
   }
@@ -89,15 +89,15 @@ export function createWallTexture(repeatX = 2, repeatY = 1.5) {
 
 export function createWoodTexture(repeatX = 2, repeatY = 2) {
   const c = makeCanvas(256, 256);
-  if (!c) return createFallbackNoiseTexture([166, 118, 80], 20, repeatX);
+  if (!c) return createFallbackNoiseTexture([196, 146, 102], 20, repeatX);
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#8b5e3c';
+  ctx.fillStyle = '#b48054';
   ctx.fillRect(0, 0, 256, 256);
   for (let y = 0; y < 256; y += 32) {
-    const v = 148 + ((y * 5) % 34);
-    ctx.fillStyle = `rgb(${v}, ${Math.floor(v * 0.72)}, ${Math.floor(v * 0.46)})`;
+    const v = 184 + ((y * 5) % 34);
+    ctx.fillStyle = `rgb(${v}, ${Math.floor(v * 0.74)}, ${Math.floor(v * 0.5)})`;
     ctx.fillRect(0, y + 1, 256, 30);
-    ctx.fillStyle = 'rgba(48, 28, 14, 0.42)';
+    ctx.fillStyle = 'rgba(68, 42, 22, 0.34)';
     ctx.fillRect(0, y, 256, 2);
   }
   const tex = new THREE.CanvasTexture(c);
@@ -110,17 +110,17 @@ export function createWoodTexture(repeatX = 2, repeatY = 2) {
 
 export function createSandstoneTexture(repeatX = 3, repeatY = 3) {
   const c = makeCanvas(256, 256);
-  if (!c) return createFallbackNoiseTexture([172, 162, 146], 18, repeatX);
+  if (!c) return createFallbackNoiseTexture([208, 198, 182], 18, repeatX);
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#9aa3b2';
+  ctx.fillStyle = '#c8cfd8';
   ctx.fillRect(0, 0, 256, 256);
   const tile = 64;
   for (let y = 0; y < 256; y += tile) {
     for (let x = 0; x < 256; x += tile) {
-      const shade = 152 + ((x * 7 + y * 13) % 28);
+      const shade = 196 + ((x * 7 + y * 13) % 30);
       ctx.fillStyle = `rgb(${shade}, ${shade - 4}, ${shade - 10})`;
       ctx.fillRect(x + 2, y + 2, tile - 4, tile - 4);
-      ctx.strokeStyle = 'rgba(30, 41, 59, 0.35)';
+      ctx.strokeStyle = 'rgba(71, 85, 105, 0.28)';
       ctx.lineWidth = 2;
       ctx.strokeRect(x + 1, y + 1, tile - 2, tile - 2);
     }
@@ -158,7 +158,7 @@ export const ENV_MATS = {
     map: ENV_TEXTURES.flagstoneTiled,
     bumpMap: ENV_TEXTURES.flagstoneTiled,
     bumpScale: 0.14,
-    color: 0xdce3ee,
+    color: 0xf1f5f9,
     roughness: 0.82,
     metalness: 0.06
   })),
@@ -166,7 +166,7 @@ export const ENV_MATS = {
     map: ENV_TEXTURES.sandstone,
     bumpMap: ENV_TEXTURES.sandstone,
     bumpScale: 0.12,
-    color: 0xe2d0b6,
+    color: 0xf5e8d0,
     roughness: 0.84,
     metalness: 0.04
   })),
@@ -174,25 +174,25 @@ export const ENV_MATS = {
     map: ENV_TEXTURES.flagstoneTiled,
     bumpMap: ENV_TEXTURES.flagstoneTiled,
     bumpScale: 0.14,
-    color: 0xa2aec2,
-    roughness: 0.88,
+    color: 0xcbd5e1,
+    roughness: 0.86,
     metalness: 0.08
   })),
   cliff: registerShared(new THREE.MeshStandardMaterial({
-    color: 0x8692a6,
-    roughness: 0.94,
+    color: 0xadb8c8,
+    roughness: 0.92,
     metalness: 0.04
   })),
   wall: registerShared(new THREE.MeshStandardMaterial({
     map: ENV_TEXTURES.wallTiled,
     bumpMap: ENV_TEXTURES.wallTiled,
     bumpScale: 0.18,
-    color: 0xc5d0e0,
-    roughness: 0.86,
+    color: 0xe2e8f0,
+    roughness: 0.84,
     metalness: 0.08
   })),
   trim: registerShared(new THREE.MeshStandardMaterial({
-    color: 0xe6e2d8,
+    color: 0xf8f6f0,
     roughness: 0.72,
     metalness: 0.1
   })),
@@ -200,14 +200,14 @@ export const ENV_MATS = {
     map: ENV_TEXTURES.wood,
     bumpMap: ENV_TEXTURES.wood,
     bumpScale: 0.08,
-    color: 0xd8a272,
-    roughness: 0.84,
+    color: 0xefc396,
+    roughness: 0.82,
     metalness: 0.04
   })),
   woodDark: registerShared(new THREE.MeshStandardMaterial({
     map: ENV_TEXTURES.wood,
-    color: 0x9b6b46,
-    roughness: 0.88,
+    color: 0xc99668,
+    roughness: 0.86,
     metalness: 0.05
   })),
   canvasTent: registerShared(new THREE.MeshStandardMaterial({

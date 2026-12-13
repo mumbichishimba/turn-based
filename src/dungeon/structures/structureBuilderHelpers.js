@@ -27,8 +27,11 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     const key = `${colorHex}_${texKind || 'flat'}_${options.roughness ?? 0.8}_${options.metalness ?? 0.12}_${options.emissive ?? 0}_${options.emissiveIntensity ?? 0}_${options.transparent ? 1 : 0}_${options.opacity ?? 1}_${options.side ?? 0}`;
     if (!forceFresh && matCache.has(key)) return matCache.get(key);
     const tex = texKind ? getTextureForKind(texKind) : null;
+    const effectiveColor = tex
+      ? new THREE.Color(colorHex).lerp(new THREE.Color(0xffffff), 0.45)
+      : colorHex;
     const mat = new THREE.MeshStandardMaterial({
-      color: colorHex,
+      color: effectiveColor,
       map: options.map ?? tex ?? null,
       bumpMap: options.bumpMap ?? tex ?? null,
       bumpScale: tex ? (options.bumpScale ?? (texKind === 'wall' ? 0.16 : 0.12)) : 0,
@@ -117,8 +120,8 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     elevation,
     rect,
     {
-      color = 0x6b778d,
-      edgeColor = 0x94a3b8,
+      color = 0xcbd5e1,
+      edgeColor = 0xe2e8f0,
       surfaceType = 'floor',
       textureKind = 'flagstone',
       pillars = false,
@@ -189,7 +192,7 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
         [rect.w - 0.55, rect.h - 0.55]
       ];
       for (const [ox, oy] of offsets) {
-        addBox(grid.geometryGroup, rect.x + ox, rect.y + oy, 0.35, h, 0.35, pillarBaseY, 0x5c667a, { textureKind: 'wall', roughness: 0.85 });
+        addBox(grid.geometryGroup, rect.x + ox, rect.y + oy, 0.35, h, 0.35, pillarBaseY, 0xb8c4d4, { textureKind: 'wall', roughness: 0.85 });
       }
     }
 
@@ -206,7 +209,7 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     fromCells,
     toCells,
     midSlices = [],
-    { color = 0x7b8698, blockLowerUnder = true } = {}
+    { color = 0xd2dce8, blockLowerUnder = true } = {}
   ) => {
     const e1 = fromSurf === 'surface_0' ? 0 : (reg.getSurface(fromSurf)?.elevation ?? 0);
     const e2 = toSurf === 'surface_0' ? 0 : (reg.getSurface(toSurf)?.elevation ?? 1);
@@ -331,7 +334,7 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
       stairSurf.material = stairMat;
 
       const treadSteps = Math.max(5, Math.round(horizDelta * 1.2));
-      const treadMat = getMat(0xb8b2a6, { textureKind: 'flagstone', roughness: 0.8 });
+      const treadMat = getMat(0xe6dfd2, { textureKind: 'flagstone', roughness: 0.8 });
       const treadGeo = new THREE.BoxGeometry(widthTiles * ts * 0.88, 0.08, 0.24);
       for (let s = 1; s < treadSteps; s++) {
         const t = s / treadSteps;
@@ -384,8 +387,8 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     elevation,
     rects,
     {
-      color = 0x627085,
-      trimColor = 0x94a3b8,
+      color = 0xc2cedd,
+      trimColor = 0xe2e8f0,
       textureKind = 'wall',
       height = 2.85,
       cutaway = false,
@@ -466,7 +469,7 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     return group;
   };
 
-  const addPillar = (surfaceId, lx, ly, height = 2.8, color = 0x7a8599, radius = 0.44, markFullCover = true) => {
+  const addPillar = (surfaceId, lx, ly, height = 2.8, color = 0xc8d3e2, radius = 0.44, markFullCover = true) => {
     if (markFullCover) setCoverCell(surfaceId, lx, ly, CoverType.FULL, true);
     const wp = toWorld(lx, ly, 0, surfaceId);
     const col = new THREE.Mesh(

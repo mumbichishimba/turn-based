@@ -308,7 +308,7 @@ export class GridManager {
     }
   }
 
-  setStair(x, y, dir, spawnMesh = true, baseElevation = 0, stairColor = 0x3b4254) {
+  setStair(x, y, dir, spawnMesh = true, baseElevation = 0, stairColor = 0x94a3b8) {
     if (!this.inBounds(x, y)) return;
     const cell = this.cells[x][y];
     cell.elevation = baseElevation;
@@ -1114,28 +1114,28 @@ export class GridManager {
     if (this.abyssMistPlane) this.geometryGroup.remove(this.abyssMistPlane);
 
     const floorColors = {
-      default: 0xc2ccd8,
-      cliffside: 0xc8d2de,
-      orrery: 0xadc2d6,
-      sanctum: 0xbcb3cf
+      default: 0xe8eef6,
+      cliffside: 0xedf2f8,
+      orrery: 0xd2e4f5,
+      sanctum: 0xe2daf0
     };
     const biomeTints = {
-      ruins: 0xe2e8f0,
-      cliffside: 0xe6edf6,
-      orrery: 0xbfe7fe,
-      sanctum: 0xeed9ff
+      ruins: 0xeef3f9,
+      cliffside: 0xf1f5fa,
+      orrery: 0xd4edfe,
+      sanctum: 0xf5e8ff
     };
     const abyssColors = {
-      default: 0x160f29,
-      cliffside: 0x091622,
-      orrery: 0x083344,
-      sanctum: 0x221236
+      default: 0x18253a,
+      cliffside: 0x1b2b44,
+      orrery: 0x162d47,
+      sanctum: 0x221d3d
     };
 
     // Thematic abyss / water plane beneath chasms and sunken basins
     const abyssGeo = new THREE.PlaneGeometry(this.width * this.tileSize * 1.8, this.height * this.tileSize * 1.8);
     const abyssMat = new THREE.MeshBasicMaterial({
-      color: this.cliffsideMode ? 0x09131e : (abyssColors[theme] ?? abyssColors.default)
+      color: this.cliffsideMode ? 0x18253a : (abyssColors[theme] ?? abyssColors.default)
     });
     const abyss = new THREE.Mesh(abyssGeo, abyssMat);
     abyss.rotation.x = -Math.PI / 2;
@@ -1177,12 +1177,26 @@ export class GridManager {
       this.abyssMistPlane = null;
     }
 
-    // Instanced floor tiles only on non-void cells (skip elevated/open cliffside bridges to avoid bridge overlap)
+    // Build room lookup cache + instanced floor tiles (culling deep uncarved exterior rock on large maps)
+    this._roomCells = new Map();
     const nonVoid = [];
     for (let x = 0; x < this.width; x++) {
+      const col = this.cells[x];
+      if (!col) continue;
       for (let y = 0; y < this.height; y++) {
-        const c = this.cells[x][y];
-        if (!c.isVoid && !(this.cliffsideMode && c.isBridge)) nonVoid.push({ x, y });
+        const c = col[y];
+        if (!c) continue;
+        if (c.roomId !== undefined && c.roomId >= 0) {
+          let rList = this._roomCells.get(c.roomId);
+          if (!rList) {
+            rList = [];
+            this._roomCells.set(c.roomId, rList);
+          }
+          rList.push(c);
+        }
+        if (!c.isVoid && !(this.cliffsideMode && c.isBridge) && (c.cover !== CoverType.WALL || this._hasNonWallNeighbor8(x, y))) {
+          nonVoid.push({ x, y });
+        }
       }
     }
 
@@ -1192,10 +1206,10 @@ export class GridManager {
       map: ENV_TEXTURES.flagstone,
       bumpMap: ENV_TEXTURES.flagstone,
       bumpScale: 0.14,
-      roughness: 0.84,
-      metalness: 0.1
+      roughness: 0.82,
+      metalness: 0.08
     });
-    const inst = new THREE.InstancedMesh(tileGeo, tileMat, nonVoid.length);
+    const inst = new THREE.InstancedMesh(tileGeo, tileMat, Math.max(1, nonVoid.length));
     inst.receiveShadow = true;
 
     const tintColor = new THREE.Color();
@@ -1210,12 +1224,13 @@ export class GridManager {
       const rid = cell.roomId;
       const biome = roomBiomes && rid >= 0 ? roomBiomes.get(rid) : null;
       if (cell.elevation === -1) {
-        tintColor.setHex(0x6e7d94);
+        tintColor.setHex(0x8899b0);
       } else {
         tintColor.setHex(biomeTints[biome] ?? 0xffffff);
       }
       inst.setColorAt(idx, tintColor);
     });
+    inst.count = nonVoid.length;
     inst.instanceMatrix.needsUpdate = true;
     if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
     inst.frustumCulled = false;
@@ -1224,11 +1239,32 @@ export class GridManager {
 
     this._initFogMeshes();
 
-    // Instanced Platform & Cover Buckets (cuts 100+ draw calls down to 4!)
+    // Pre-counted Instanced Platform & Cover Buckets
     this._initInstancedBuckets();
   }
 
   _initFogMeshes() {
+    if (this.fogUnseenInstanced) this.geometryGroup.remove(this.fogUnseenInstanced);
+    if (this.fogExploredInstanced) this.geometryGroup.remove(this.fogExploredInstanced);
+
+    const total = this.width * this.height;
+    this._fogCells = [];
+    this._fogIndex = new Int32Array(total).fill(-1);
+    const keepAll = total <= 20000;
+    for (let x = 0; x < this.width; x++) {
+      const col = this.cells[x];
+      if (!col) continue;
+      for (let y = 0; y < this.height; y++) {
+        const c = col[y];
+        if (!c) continue;
+        if (keepAll || c.roomId >= 0 || (!c.isVoid && c.cover !== CoverType.WALL) || this._hasNonWallNeighbor8(x, y)) {
+          this._fogIndex[x * this.height + y] = this._fogCells.length;
+          this._fogCells.push(c);
+        }
+      }
+    }
+    const fogCount = Math.max(1, this._fogCells.length);
+
     // 3-Stage Fog of War:
     // Stage 0 (UNSEEN): Pitch-black opaque shroud concealing unexplored rooms, walls, and towers
     const unseenGeo = new THREE.BoxGeometry(this.tileSize * 1.01, 9.0, this.tileSize * 1.01);
@@ -1238,7 +1274,8 @@ export class GridManager {
       opacity: 1.0,
       depthWrite: true
     });
-    const fogUnseen = new THREE.InstancedMesh(unseenGeo, unseenMat, this.width * this.height);
+    const fogUnseen = new THREE.InstancedMesh(unseenGeo, unseenMat, fogCount);
+    fogUnseen.count = this._fogCells.length;
     fogUnseen.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     fogUnseen.visible = this.fogEnabled;
     fogUnseen.frustumCulled = false;
@@ -1249,12 +1286,13 @@ export class GridManager {
     // Stage 1 (EXPLORED, not visible): ~52% translucent cool dark-slate veil over explored floor & cover
     const exploredGeo = new THREE.BoxGeometry(this.tileSize * 1.005, 1.0, this.tileSize * 1.005);
     const exploredMat = new THREE.MeshBasicMaterial({
-      color: 0x0d1526,
+      color: 0x1e2c44,
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.42,
       depthWrite: false
     });
-    const fogExplored = new THREE.InstancedMesh(exploredGeo, exploredMat, this.width * this.height);
+    const fogExplored = new THREE.InstancedMesh(exploredGeo, exploredMat, fogCount);
+    fogExplored.count = this._fogCells.length;
     fogExplored.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     fogExplored.visible = this.fogEnabled;
     fogExplored.frustumCulled = false;
@@ -1262,22 +1300,102 @@ export class GridManager {
     this.fogExploredInstanced = fogExplored;
     this.geometryGroup.add(fogExplored);
 
-    this._updateFogOverlay();
+    this._lastFogVis = new Int8Array(this._fogCells.length).fill(-1);
+    this._updateFogOverlay(null);
+  }
+
+  _countBucketNeeds() {
+    let plat = 0;
+    let bridge = 0;
+    let cliffRock = 0;
+    let pier = 0;
+    let half = 0;
+    let full = 0;
+    let wall = 0;
+
+    for (let x = 0; x < this.width; x++) {
+      const col = this.cells[x];
+      if (!col) continue;
+      for (let y = 0; y < this.height; y++) {
+        const c = col[y];
+        if (!c) continue;
+        if (c.isBridge) {
+          bridge++;
+          if (this.cliffsideMode) pier++;
+        } else if (this.cliffsideMode && !c.isVoid) {
+          plat++;
+          for (const d of CARDINAL_DIRS) {
+            const nx = x + d.x;
+            const ny = y + d.y;
+            if (!this.inBounds(nx, ny) || this.cells[nx][ny].isVoid) {
+              cliffRock++;
+              break;
+            }
+          }
+        } else if (c.elevation > 0 || (c.elevation === 0 && !c.isVoid && !c.isStair)) {
+          if (c.elevation > 0) {
+            plat++;
+          } else {
+            for (const d of CARDINAL_DIRS) {
+              const nx = x + d.x;
+              const ny = y + d.y;
+              if (this.inBounds(nx, ny) && this.cells[nx][ny].elevation === -1) {
+                plat++;
+                break;
+              }
+            }
+          }
+        }
+        if (c.cover === CoverType.NONE || c.visual) continue;
+        if (c.cover === CoverType.HALF) half++;
+        else if (c.cover === CoverType.FULL) full++;
+        else if (c.cover === CoverType.WALL) {
+          let exposed = 0;
+          for (const d of CARDINAL_DIRS) {
+            const nx = x + d.x;
+            const ny = y + d.y;
+            if (this.inBounds(nx, ny) && this.cells[nx][ny].cover !== CoverType.WALL) exposed++;
+          }
+          wall += exposed > 0 ? exposed : (this._hasNonWallNeighbor8(x, y) ? 1 : 0);
+        }
+      }
+    }
+
+    if (this.surfaceRegistry?.surfaces) {
+      for (const surf of this.surfaceRegistry.surfaces.values()) {
+        if (surf.id === 'surface_0') continue;
+        for (const cell of surf.cells.values()) {
+          if (cell.cover === CoverType.NONE || cell.visual) continue;
+          if (cell.cover === CoverType.HALF) half++;
+          else if (cell.cover === CoverType.FULL) full++;
+        }
+      }
+    }
+
+    return {
+      plat: Math.max(64, plat + 64),
+      bridge: Math.max(16, bridge + 32),
+      cliffRock: this.cliffsideMode ? Math.max(32, cliffRock + 64) : 1,
+      pier: this.cliffsideMode ? Math.max(16, pier + 32) : 1,
+      half: Math.max(64, half + 64),
+      full: Math.max(64, full + 64),
+      wall: Math.max(64, wall + 128)
+    };
   }
 
   _initInstancedBuckets() {
-    const maxCells = this.width * this.height;
+    const cap = this._countBucketNeeds();
 
     const platGeo = new THREE.BoxGeometry(this.tileSize * 0.99, ELEVATION_HEIGHT, this.tileSize * 0.99);
     const platMat = new THREE.MeshStandardMaterial({
-      color: 0xdbe3ee,
+      color: 0xf4f7fb,
       map: ENV_TEXTURES.flagstone,
       bumpMap: ENV_TEXTURES.flagstone,
       bumpScale: 0.14,
-      roughness: 0.82,
-      metalness: 0.12
+      roughness: 0.8,
+      metalness: 0.1
     });
-    const platInst = new THREE.InstancedMesh(platGeo, platMat, maxCells);
+    const platInst = new THREE.InstancedMesh(platGeo, platMat, cap.plat);
     platInst.castShadow = true;
     platInst.receiveShadow = true;
     platInst.frustumCulled = false;
@@ -1288,14 +1406,14 @@ export class GridManager {
 
     const bridgeGeo = new THREE.BoxGeometry(this.tileSize * 0.98, 0.28, this.tileSize * 0.98);
     const bridgeMat = new THREE.MeshStandardMaterial({
-      color: 0xc2956a,
+      color: 0xf2cfa5,
       map: ENV_TEXTURES.wood,
       bumpMap: ENV_TEXTURES.wood,
       bumpScale: 0.08,
-      roughness: 0.78,
-      metalness: 0.08
+      roughness: 0.76,
+      metalness: 0.06
     });
-    const bridgeInst = new THREE.InstancedMesh(bridgeGeo, bridgeMat, maxCells);
+    const bridgeInst = new THREE.InstancedMesh(bridgeGeo, bridgeMat, cap.bridge);
     bridgeInst.castShadow = true;
     bridgeInst.receiveShadow = true;
     bridgeInst.frustumCulled = false;
@@ -1306,12 +1424,12 @@ export class GridManager {
 
     const cliffRockGeo = new THREE.DodecahedronGeometry(this.tileSize * 0.46, 0);
     const cliffRockMat = new THREE.MeshStandardMaterial({
-      color: 0x9aa4b4,
+      color: 0xd6dfe9,
       map: ENV_TEXTURES.wall,
-      roughness: 0.9,
+      roughness: 0.88,
       metalness: 0.06
     });
-    const cliffRockInst = new THREE.InstancedMesh(cliffRockGeo, cliffRockMat, maxCells * 2);
+    const cliffRockInst = new THREE.InstancedMesh(cliffRockGeo, cliffRockMat, cap.cliffRock);
     cliffRockInst.castShadow = true;
     cliffRockInst.receiveShadow = true;
     cliffRockInst.frustumCulled = false;
@@ -1321,14 +1439,14 @@ export class GridManager {
 
     const pierGeo = new THREE.BoxGeometry(this.tileSize * 0.38, 1, this.tileSize * 0.38);
     const pierMat = new THREE.MeshStandardMaterial({
-      color: 0x727d8e,
+      color: 0xcbd5e1,
       map: ENV_TEXTURES.wall,
       bumpMap: ENV_TEXTURES.wall,
       bumpScale: 0.14,
-      roughness: 0.8,
-      metalness: 0.12
+      roughness: 0.78,
+      metalness: 0.1
     });
-    const pierInst = new THREE.InstancedMesh(pierGeo, pierMat, maxCells);
+    const pierInst = new THREE.InstancedMesh(pierGeo, pierMat, cap.pier);
     pierInst.castShadow = true;
     pierInst.receiveShadow = true;
     pierInst.frustumCulled = false;
@@ -1338,42 +1456,42 @@ export class GridManager {
 
     const halfGeo = new THREE.BoxGeometry(this.tileSize * 0.86, 0.88, this.tileSize * 0.42);
     const halfMat = new THREE.MeshStandardMaterial({
-      color: 0x9b7a58,
+      color: 0xeac59c,
       map: ENV_TEXTURES.wood,
       bumpMap: ENV_TEXTURES.wood,
       bumpScale: 0.08,
-      roughness: 0.82,
-      metalness: 0.06
+      roughness: 0.8,
+      metalness: 0.05
     });
-    const halfInst = new THREE.InstancedMesh(halfGeo, halfMat, maxCells);
+    const halfInst = new THREE.InstancedMesh(halfGeo, halfMat, cap.half);
     halfInst.castShadow = true;
     halfInst.receiveShadow = true;
     halfInst.count = 0;
 
     const fullGeo = new THREE.BoxGeometry(this.tileSize * 0.62, 2.35, this.tileSize * 0.62);
     const fullMat = new THREE.MeshStandardMaterial({
-      color: 0x7c8697,
+      color: 0xd8e1ec,
       map: ENV_TEXTURES.wall,
       bumpMap: ENV_TEXTURES.wall,
       bumpScale: 0.16,
-      roughness: 0.82,
-      metalness: 0.1
+      roughness: 0.8,
+      metalness: 0.08
     });
-    const fullInst = new THREE.InstancedMesh(fullGeo, fullMat, maxCells);
+    const fullInst = new THREE.InstancedMesh(fullGeo, fullMat, cap.full);
     fullInst.castShadow = true;
     fullInst.receiveShadow = true;
     fullInst.count = 0;
 
     const wallGeo = new THREE.BoxGeometry(this.tileSize * 1.16, 2.75, this.tileSize * 0.24);
     const wallMat = new THREE.MeshStandardMaterial({
-      color: 0x677488,
+      color: 0xd6e0ec,
       map: ENV_TEXTURES.wall,
       bumpMap: ENV_TEXTURES.wall,
       bumpScale: 0.18,
-      roughness: 0.85,
-      metalness: 0.12
+      roughness: 0.82,
+      metalness: 0.1
     });
-    const wallInst = new THREE.InstancedMesh(wallGeo, wallMat, maxCells * 4);
+    const wallInst = new THREE.InstancedMesh(wallGeo, wallMat, cap.wall);
     wallInst.castShadow = true;
     wallInst.receiveShadow = true;
     wallInst.count = 0;

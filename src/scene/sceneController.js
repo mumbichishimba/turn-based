@@ -54,8 +54,8 @@ export class SceneController {
     this.onRightClick = callbacks.onRightClick || null;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x162033);
-    this.scene.fog = new THREE.FogExp2(0x162033, 0.0042);
+    this.scene.background = new THREE.Color(0x24344d);
+    this.scene.fog = new THREE.FogExp2(0x24344d, 0.0026);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -67,7 +67,7 @@ export class SceneController {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.38;
+    this.renderer.toneMappingExposure = 1.58;
 
     // Isometric Perspective Camera (45° Y / -35.264° X default)
     this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 900);
@@ -125,11 +125,11 @@ export class SceneController {
   }
 
   _setupLights() {
-    this.ambientLight = new THREE.AmbientLight(0xeef4ff, 0.78);
-    this.hemiLight = new THREE.HemisphereLight(0xf4f8ff, 0x4b5870, 1.48);
+    this.ambientLight = new THREE.AmbientLight(0xf8fbff, 1.15);
+    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0x6d7d96, 1.85);
     this.scene.add(this.ambientLight, this.hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xfff9ed, 2.25);
+    const dirLight = new THREE.DirectionalLight(0xfffbf0, 2.75);
     dirLight.position.set(42, 66, 38);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.set(2048, 2048);
@@ -146,41 +146,71 @@ export class SceneController {
     this.scene.add(dirLight.target);
     dirLight.target.position.set(24, 0, 24);
 
-    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 1.05);
+    this.rimLight = new THREE.DirectionalLight(0xbae6fd, 1.35);
     this.rimLight.position.set(-42, 34, -40);
     this.scene.add(this.rimLight);
 
     // Local warm-neutral fill light tracking cameraTarget so active units & stonework stay clear
-    this.cameraFillLight = new THREE.PointLight(0xeef6ff, 1.75, 110, 1.15);
+    this.cameraFillLight = new THREE.PointLight(0xf8fbff, 2.45, 140, 1.0);
     this.cameraFillLight.position.set(16, 18, 34);
     this.scene.add(this.cameraFillLight);
   }
 
   setLightingPreset(mode = 'dungeon') {
     if (mode === 'town_hub') {
-      this.scene.background.setHex(0x9eb7bc);
-      this.scene.fog = new THREE.FogExp2(0xb8ccd2, 0.0024);
-      if (this.ambientLight) this.ambientLight.intensity = 0.58;
-      if (this.hemiLight) {
-        this.hemiLight.intensity = 1.25;
-        this.hemiLight.groundColor.setHex(0x5c6870);
+      this.scene.background.setHex(0xb0c8ce);
+      this.scene.fog = new THREE.FogExp2(0xc4d8de, 0.0018);
+      if (this.ambientLight) {
+        this.ambientLight.color.setHex(0xf8fbff);
+        this.ambientLight.intensity = 0.78;
       }
-      if (this.dirLight) this.dirLight.intensity = 1.85;
-      if (this.rimLight) this.rimLight.intensity = 0.55;
-      if (this.cameraFillLight) this.cameraFillLight.intensity = 0.45;
-      this.renderer.toneMappingExposure = 1.18;
+      if (this.hemiLight) {
+        this.hemiLight.color.setHex(0xffffff);
+        this.hemiLight.groundColor.setHex(0x7a8890);
+        this.hemiLight.intensity = 1.45;
+      }
+      if (this.dirLight) {
+        this.dirLight.color.setHex(0xfffbf0);
+        this.dirLight.intensity = 2.15;
+      }
+      if (this.rimLight) {
+        this.rimLight.color.setHex(0xbae6fd);
+        this.rimLight.intensity = 0.72;
+      }
+      if (this.cameraFillLight) {
+        this.cameraFillLight.color.setHex(0xf8fbff);
+        this.cameraFillLight.intensity = 0.65;
+        this.cameraFillLight.distance = 140;
+        this.cameraFillLight.decay = 1.0;
+      }
+      this.renderer.toneMappingExposure = 1.28;
     } else {
-      this.scene.background.setHex(0x162033);
-      this.scene.fog = new THREE.FogExp2(0x162033, 0.0042);
-      if (this.ambientLight) this.ambientLight.intensity = 0.78;
-      if (this.hemiLight) {
-        this.hemiLight.intensity = 1.48;
-        this.hemiLight.groundColor.setHex(0x4b5870);
+      this.scene.background.setHex(0x24344d);
+      this.scene.fog = new THREE.FogExp2(0x24344d, 0.0026);
+      if (this.ambientLight) {
+        this.ambientLight.color.setHex(0xf8fbff);
+        this.ambientLight.intensity = 1.15;
       }
-      if (this.dirLight) this.dirLight.intensity = 2.25;
-      if (this.rimLight) this.rimLight.intensity = 1.05;
-      if (this.cameraFillLight) this.cameraFillLight.intensity = 1.75;
-      this.renderer.toneMappingExposure = 1.38;
+      if (this.hemiLight) {
+        this.hemiLight.color.setHex(0xffffff);
+        this.hemiLight.groundColor.setHex(0x6d7d96);
+        this.hemiLight.intensity = 1.85;
+      }
+      if (this.dirLight) {
+        this.dirLight.color.setHex(0xfffbf0);
+        this.dirLight.intensity = 2.75;
+      }
+      if (this.rimLight) {
+        this.rimLight.color.setHex(0xbae6fd);
+        this.rimLight.intensity = 1.35;
+      }
+      if (this.cameraFillLight) {
+        this.cameraFillLight.color.setHex(0xf8fbff);
+        this.cameraFillLight.intensity = 2.45;
+        this.cameraFillLight.distance = 140;
+        this.cameraFillLight.decay = 1.0;
+      }
+      this.renderer.toneMappingExposure = 1.58;
     }
   }
 
