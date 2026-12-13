@@ -66,6 +66,7 @@ function getWorldXZ(obj) {
  * and HIGH (FULL = 2, WALL = 3) obstacles on every surface in the grid.
  */
 export function buildCoverAnchorNodesFromGrid(grid) {
+  if (grid?.isNavWorld3D) return grid.coverAnchors?.length ? grid.coverAnchors : grid.buildCoverAnchors();
   const anchors = [];
   if (!grid || !grid.cells) return anchors;
 
@@ -254,6 +255,7 @@ export function doHazardZonesOverlap(a, b) {
  * HIGH cover (FULL / WALL) or atmospheric L2 smoke/steam zones.
  */
 export function isSegmentBlockedByCoverOrSmoke(fromPos, toPos, grid, hazardZones = [], opts = {}) {
+  if (grid?.isNavWorld3D) return !grid.hasLineOfSight3D(fromPos, toPos, hazardZones);
   const { blockByHighCover = true, blockBySmoke = true } = opts;
   const f = getWorldXZ(fromPos);
   const t = getWorldXZ(toPos);
@@ -305,6 +307,7 @@ export function isSegmentBlockedByCoverOrSmoke(fromPos, toPos, grid, hazardZones
  * Resolves circle-circle separation between solid units and keeps points out of solid walls/voids.
  */
 export function resolveContinuousUnitCollision(pos, unitRadius = 0.45, otherUnits = [], grid = null, surfaceId = 'surface_0') {
+  if (grid?.isNavWorld3D) return grid.resolveContinuousUnitCollision(pos, unitRadius, otherUnits);
   const out = { x: Number(pos.x ?? 0), y: Number(pos.y ?? 0), z: Number(pos.z ?? 0) };
   const ts = grid?.tileSize || 2;
 

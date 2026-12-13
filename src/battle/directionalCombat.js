@@ -186,7 +186,21 @@ export function queryContinuousBeamTargets(originWorld, angleDeg, lengthMeters, 
 
   let effectiveLen = lengthMeters;
   let blockedByHighCover = false;
-  if (stopAtHighCover && grid?.getCell) {
+  if (stopAtHighCover && grid?.isNavWorld3D) {
+    const oyFoot = Math.max(0, oy - 0.9);
+    const steps = Math.max(6, Math.ceil(lengthMeters / 0.45));
+    for (let i = 1; i <= steps; i++) {
+      const dist = (i / steps) * lengthMeters;
+      if (dist < 0.75) continue;
+      const sx = ox + dx * dist;
+      const sz = oz + dz * dist;
+      if (!grid.hasLineOfSight3D({ x: ox, y: oyFoot, z: oz }, { x: sx, y: oyFoot, z: sz }, null)) {
+        effectiveLen = dist;
+        blockedByHighCover = true;
+        break;
+      }
+    }
+  } else if (stopAtHighCover && grid?.getCell) {
     const ts = grid.tileSize || 2;
     const steps = Math.max(6, Math.ceil(lengthMeters / 0.45));
     for (let i = 1; i <= steps; i++) {
@@ -206,6 +220,7 @@ export function queryContinuousBeamTargets(originWorld, angleDeg, lengthMeters, 
     }
   }
 
+  const maxDy = opts.maxHeightDelta ?? 3.5;
   const endPoint = { x: ox + dx * effectiveLen, y: oy, z: oz + dz * effectiveLen };
   const halfW = (widthMeters || 1.6) * 0.5;
   const hitUnits = [];
@@ -213,7 +228,7 @@ export function queryContinuousBeamTargets(originWorld, angleDeg, lengthMeters, 
     if (!u || u.isDead?.() || u.isHiddenInReserve || u.id === excludeUnitId) continue;
     const up = extractPosXZ(u);
     const uy = u.mesh?.position?.y ?? oy;
-    if (Math.abs(uy - oy) > 2.6) continue;
+    if (Math.abs(uy - oy) > maxDy) continue;
     const seg = closestPointOnSegment(up.x, up.z, ox, oz, endPoint.x, endPoint.z);
     if (seg.dist <= halfW + (u.bodyRadius ?? 0.45)) {
       const along = (up.x - ox) * dx + (up.z - oz) * dz;
@@ -230,10 +245,13 @@ export function queryContinuousBeamTargets(originWorld, angleDeg, lengthMeters, 
   };
 }
 
-export function queryContinuousArcTargets(originWorld, angleDeg, radiusMeters, arcDeg, units = [], excludeUnitId = null) {
+export function queryContinuousArcTargets(originWorld, angleDeg, radiusMeters, arcDeg, units = [], excludeUnitId = null, grid = null, opts = {}) {
   const ox = originWorld?.x ?? 0;
   const oy = originWorld?.y ?? 0;
   const oz = originWorld?.z ?? 0;
+  const oyFoot = Math.max(0, oy - 0.9);
+  const maxDy = opts.maxHeightDelta ?? 3.5;
+  const checkWalls = Boolean(grid?.isNavWorld3D && opts.stopAtHighCover !== false);
   const halfArc = (arcDeg || 120) * 0.5;
   const normAim = normalizeDeg(angleDeg);
   const hits = [];
@@ -241,9 +259,12 @@ export function queryContinuousArcTargets(originWorld, angleDeg, radiusMeters, a
     if (!u || u.isDead?.() || u.isHiddenInReserve || u.id === excludeUnitId) continue;
     const up = extractPosXZ(u);
     const uy = u.mesh?.position?.y ?? oy;
-    if (Math.abs(uy - oy) > 2.6) continue;
+    if (Math.abs(uy - oy) > maxDy) continue;
     const dist = Math.hypot(up.x - ox, up.z - oz);
     if (dist > radiusMeters + (u.bodyRadius ?? 0.45)) continue;
+    if (checkWalls && !grid.hasLineOfSight3D({ x: ox, y: oyFoot, z: oz }, { x: up.x, y: Math.max(0, uy - 0.9), z: up.z }, null)) {
+      continue;
+    }
     if (dist <= 0.35) {
       hits.push({ unit: u, dist });
       continue;
@@ -257,18 +278,24 @@ export function queryContinuousArcTargets(originWorld, angleDeg, radiusMeters, a
   return hits.map((h) => h.unit);
 }
 
-export function queryContinuousCircleTargets(centerWorld, radiusMeters, units = [], excludeUnitId = null) {
+export function queryContinuousCircleTargets(centerWorld, radiusMeters, units = [], excludeUnitId = null, grid = null, opts = {}) {
   const cx = centerWorld?.x ?? 0;
   const cy = centerWorld?.y ?? 0;
   const cz = centerWorld?.z ?? 0;
+  const cyFoot = Math.max(0, cy - 0.9);
+  const maxDy = opts.maxHeightDelta ?? 3.5;
+  const checkWalls = Boolean(grid?.isNavWorld3D && opts.stopAtHighCover === true);
   const hits = [];
   for (const u of units) {
     if (!u || u.isDead?.() || u.isHiddenInReserve || u.id === excludeUnitId) continue;
     const up = extractPosXZ(u);
     const uy = u.mesh?.position?.y ?? cy;
-    if (Math.abs(uy - cy) > 2.8) continue;
+    if (Math.abs(uy - cy) > maxDy) continue;
     const dist = Math.hypot(up.x - cx, up.z - cz);
     if (dist <= radiusMeters + (u.bodyRadius ?? 0.45)) {
+      if (checkWalls && !grid.hasLineOfSight3D({ x: cx, y: cyFoot, z: cz }, { x: up.x, y: Math.max(0, uy - 0.9), z: up.z }, null)) {
+        continue;
+      }
       hits.push({ unit: u, dist });
     }
   }

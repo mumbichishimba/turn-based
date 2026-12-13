@@ -1712,22 +1712,188 @@ export class NavWorld3D {
     return wx >= this.worldBounds.minX && wx <= this.worldBounds.maxX && wz >= this.worldBounds.minZ && wz <= this.worldBounds.maxZ;
   }
 
+  getOccupant() {
+    return null;
+  }
+
+  canMoveWorldPos(fromPosOrX, toPosOrZ, unitOrRadius = 0.45, maybeRadius = 0.35) {
+    if (fromPosOrX && typeof fromPosOrX === 'object' && toPosOrZ && typeof toPosOrZ === 'object') {
+      const f = extractWorldFootPos(fromPosOrX);
+      const t = extractWorldFootPos(toPosOrZ);
+      const r = Number(maybeRadius || (typeof unitOrRadius === 'number' ? unitOrRadius : (unitOrRadius?.bodyRadius ?? 0.38)));
+      const samp = this.sampleWalkableSurface(t.x, t.z, f.y, 1.8);
+      if (!samp) return false;
+      return !this.isBlockedByObstacle(t.x, samp.y, t.z, r);
+    }
+    const x = Number(fromPosOrX ?? 0);
+    const z = Number(toPosOrZ ?? 0);
+    const radius = typeof unitOrRadius === 'number' ? unitOrRadius : 0.45;
+    const refY = typeof maybeRadius === 'number' ? maybeRadius : null;
+    const s = this.sampleWalkableSurface(x, z, refY, 1.5);
+    if (!s) return false;
+    return !this.isBlockedByObstacle(x, s.y, z, radius);
+  }
+
+  canStep(a, b) {
+    const ax = typeof a.z === 'number' ? a.x : (a.x + 0.5) * this.tileSize;
+    const az = typeof a.z === 'number' ? a.z : (a.y + 0.5) * this.tileSize;
+    const bx = typeof b.z === 'number' ? b.x : (b.x + 0.5) * this.tileSize;
+    const bz = typeof b.z === 'number' ? b.z : (b.y + 0.5) * this.tileSize;
+    const ay = typeof a.z === 'number' && a.y !== undefined ? a.y : this.getGroundHeightAt(ax, az, null);
+    const by = typeof b.z === 'number' && b.y !== undefined ? b.y : this.getGroundHeightAt(bx, bz, null);
+    return this.isStraightPathWalkable({ x: ax, y: ay, z: az }, { x: bx, y: by, z: bz }, 0.36);
+  }
+
   getCoverAgainst(aPos, dPos) {
     return this.getCoverAgainst3D(aPos, dPos);
   }
 
-  getBestAdjacentCover(x, y) {
-    return this.getBestAdjacentCover3D({ x: (x + 0.5) * this.tileSize, z: (y + 0.5) * this.tileSize });
+  getCoverFacingThreat(defenderPosOrCell, attackerPosOrCell) {
+    return this.getCoverAgainst3D(attackerPosOrCell, defenderPosOrCell);
   }
 
-  hasLineOfSight(a, b) {
+  getBestAdjacentCover(posOrX, maybeY) {
+    if (typeof posOrX === 'object' && posOrX) {
+      return this.getBestAdjacentCover3D(posOrX);
+    }
+    return this.getBestAdjacentCover3D({ x: (posOrX + 0.5) * this.tileSize, z: (maybeY + 0.5) * this.tileSize });
+  }
+
+  isFlanked(attackerOrPos, defenderOrPos) {
+    return this.getCoverAgainst3D(attackerOrPos, defenderOrPos) === CoverType.NONE;
+  }
+
+  hasLineOfSight(a, b, hazardZones = this.combatHazardZones) {
     const ax = typeof a.z === 'number' ? a.x : (a.x + 0.5) * this.tileSize;
     const az = typeof a.z === 'number' ? a.z : (a.y + 0.5) * this.tileSize;
     const bx = typeof b.z === 'number' ? b.x : (b.x + 0.5) * this.tileSize;
     const bz = typeof b.z === 'number' ? b.z : (b.y + 0.5) * this.tileSize;
     const ay = a.y !== undefined && typeof a.z === 'number' ? a.y : this.getGroundHeightAt(ax, az, null);
     const by = b.y !== undefined && typeof b.z === 'number' ? b.y : this.getGroundHeightAt(bx, bz, null);
-    return this.hasLineOfSight3D({ x: ax, y: ay, z: az }, { x: bx, y: by, z: bz }, this.combatHazardZones);
+    return this.hasLineOfSight3D({ x: ax, y: ay, z: az }, { x: bx, y: by, z: bz }, hazardZones);
+  }
+
+  resolveKnockback(originOrCell, pushDirOrX, dirZOrY, distMetersMaybe, unit = null, units = []) {
+    const start = extractWorldFootPos(originOrCell);
+    const startCell = originOrCell?.x !== undefined && originOrCell?.z === undefined
+      ? originOrCell
+      : this.worldToGrid(start);
+
+    let dx = 0;
+    let dz = 0;
+    let totalM = Number(distMetersMaybe ?? 2.0);
+    if (pushDirOrX && typeof pushDirOrX === 'object') {
+      dx = Number(pushDirOrX.x ?? 0);
+      dz = Number(pushDirOrX.z ?? pushDirOrX.y ?? 0);
+      totalM = Number(dirZOrY ?? 2.0);
+    } else {
+      dx = Number(pushDirOrX ?? 0);
+      dz = Number(dirZOrY ?? 0);
+    }
+
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-4) {
+      return { moved: false, newCell: startCell, newWorldPos: start, hitObstacle: false, cliffEdge: false, ledgeDrop: false, dropLevels: 0 };
+    }
+    const nx = dx / len;
+    const nz = dz / len;
+    const radius = unit?.bodyRadius ?? 0.45;
+    const targetX = start.x + nx * totalM;
+    const targetZ = start.z + nz * totalM;
+
+    if (this.isBlockedByObstacle(targetX, start.y, targetZ, radius)) {
+      return { moved: false, newCell: startCell, newWorldPos: start, hitObstacle: true, cliffEdge: false, ledgeDrop: false, dropLevels: 0 };
+    }
+
+    const cur = { x: start.x, y: start.y, z: start.z };
+    const steps = Math.max(1, Math.ceil(totalM / 0.5));
+    const stepM = totalM / steps;
+    for (let i = 0; i < steps; i++) {
+      const moved = this.moveWorldWithCollision(cur, nx * stepM, nz * stepM, unit, radius, units);
+      if (!moved) break;
+    }
+
+    const distMoved = Math.hypot(cur.x - start.x, cur.z - start.z);
+    if (distMoved < 0.35) {
+      // Check whether blocked by a lower drop ledge vs solid obstacle
+      const lower = this.sampleWalkableSurface(targetX, targetZ, start.y - 6.0, 20.0);
+      if (lower && lower.y < start.y - 1.8 && !this.isBlockedByObstacle(targetX, lower.y, targetZ, radius)) {
+        const dropLevels = Math.max(1, Math.round((start.y - lower.y) / 3.0));
+        const newWorldPos = { x: targetX, y: lower.y, z: targetZ };
+        const newCell = { ...this.worldToGrid(newWorldPos), worldPos: newWorldPos, surfaceId: 'nav3d' };
+        return { moved: true, newCell, newWorldPos, hitObstacle: false, cliffEdge: true, ledgeDrop: true, dropLevels };
+      }
+      const noGround = !this.sampleWalkableSurface(targetX, targetZ, start.y, 1.5);
+      return {
+        moved: false,
+        newCell: startCell,
+        newWorldPos: start,
+        hitObstacle: !noGround,
+        cliffEdge: noGround,
+        ledgeDrop: false,
+        dropLevels: 0
+      };
+    }
+
+    const dropDelta = start.y - cur.y;
+    const ledgeDrop = dropDelta >= 2.0;
+    const dropLevels = ledgeDrop ? Math.max(1, Math.round(dropDelta / 3.0)) : 0;
+    const newWorldPos = { x: cur.x, y: cur.y, z: cur.z };
+    const newCell = { ...this.worldToGrid(newWorldPos), worldPos: newWorldPos, surfaceId: 'nav3d' };
+    return {
+      moved: true,
+      newCell,
+      newWorldPos,
+      hitObstacle: false,
+      cliffEdge: false,
+      ledgeDrop,
+      dropLevels
+    };
+  }
+
+  destroyCoverAt(x, y) {
+    const wx = (x + 0.5) * this.tileSize;
+    const wz = (y + 0.5) * this.tileSize;
+    const wy = this.getGroundHeightAt(wx, wz, null);
+    return this.shatterObstaclesInRadius({ x: wx, y: wy, z: wz }, 2.4);
+  }
+
+  shatterCoverAt(x, y) {
+    return this.destroyCoverAt(x, y);
+  }
+
+  collapseBridgeAt(x, y, units = []) {
+    const wx = (x + 0.5) * this.tileSize;
+    const wz = (y + 0.5) * this.tileSize;
+    const wy = this.getGroundHeightAt(wx, wz, null);
+    return this.collapseFragileBridgesInRadius({ x: wx, y: wy, z: wz }, 3.2, units);
+  }
+
+  getMovePath(a, b, maxMeters = Infinity) {
+    const ax = typeof a.z === 'number' ? a.x : (a.x + 0.5) * this.tileSize;
+    const az = typeof a.z === 'number' ? a.z : (a.y + 0.5) * this.tileSize;
+    const bx = typeof b.z === 'number' ? b.x : (b.x + 0.5) * this.tileSize;
+    const bz = typeof b.z === 'number' ? b.z : (b.y + 0.5) * this.tileSize;
+    const ay = typeof a.z === 'number' && a.y !== undefined ? a.y : this.getGroundHeightAt(ax, az, null);
+    const by = typeof b.z === 'number' && b.y !== undefined ? b.y : this.getGroundHeightAt(bx, bz, null);
+    const nav = this.findNavPath({ x: ax, y: ay, z: az }, { x: bx, y: by, z: bz }, { maxMeters });
+    if (!nav.reachable) return [];
+    return nav.points.map((p) => ({
+      ...this.worldToGrid(p),
+      xWorld: p.x,
+      yWorld: p.y,
+      zWorld: p.z,
+      worldPos: { x: p.x, y: p.y, z: p.z },
+      surfaceId: 'nav3d'
+    }));
+  }
+
+  getReachableCells(origin, rangeTiles = 4) {
+    const ox = typeof origin.z === 'number' ? origin.x : (origin.x + 0.5) * this.tileSize;
+    const oz = typeof origin.z === 'number' ? origin.z : (origin.y + 0.5) * this.tileSize;
+    const oy = typeof origin.z === 'number' && origin.y !== undefined ? origin.y : this.getGroundHeightAt(ox, oz, null);
+    const reach = this.getReachableNodes({ x: ox, y: oy, z: oz }, rangeTiles * this.tileSize);
+    return reach.map((r) => ({ ...this.worldToGrid(r.node), worldPos: { x: r.node.x, y: r.node.y, z: r.node.z }, surfaceId: 'nav3d', distMeters: r.distMeters }));
   }
 
   createTelegraphedRift(riftId, centerOrWorld, radiusUnits = 1, damage = 6, source = null) {

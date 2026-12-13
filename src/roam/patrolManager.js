@@ -76,7 +76,10 @@ export function canEnemySeePlayer(enemy, player, grid, patrolFacing) {
   const angle = Math.acos(THREE.MathUtils.clamp(facing.dot(toPlayer), -1, 1));
   if (angle > halfAngleRad) return { visible: false, fillSeconds };
 
-  if (!grid.hasLineOfSight(eCell, pCell)) return { visible: false, fillSeconds };
+  const losOk = grid?.isNavWorld3D
+    ? grid.hasLineOfSight3D(enemy.mesh.position, player.mesh.position, grid.combatHazardZones)
+    : grid.hasLineOfSight(eCell, pCell);
+  if (!losOk) return { visible: false, fillSeconds };
   if (isSegmentBlockedByCoverOrSmoke(enemy, player, grid, grid?.combatHazardZones || [], {
     blockByHighCover: enemy?.visionCone?.blockedByHighCover !== false,
     blockBySmoke: true
@@ -122,11 +125,13 @@ export class PatrolManager {
 
       const initDir =
         waypoints.length >= 2
-          ? new THREE.Vector3(waypoints[1].x - waypoints[0].x, 0, waypoints[1].y - waypoints[0].y).normalize()
+          ? new THREE.Vector3(waypoints[1].x - waypoints[0].x, 0, (waypoints[1].z ?? waypoints[1].y) - (waypoints[0].z ?? waypoints[0].y)).normalize()
           : new THREE.Vector3(0, 0, 1);
 
       const homeWp = waypoints[0] || lead.gridPos;
-      const homeCenter = this.grid.gridToWorld(homeWp.x, homeWp.y, 0.9, lead.surfaceId || 'surface_0');
+      const homeCenter = (this.grid?.isNavWorld3D && typeof homeWp?.z === 'number')
+        ? new THREE.Vector3(homeWp.x, (homeWp.y ?? 0) + 0.9, homeWp.z)
+        : this.grid.gridToWorld(homeWp.x, homeWp.y, 0.9, lead.surfaceId || 'surface_0');
 
       const podObj = {
         id: pod.id,
@@ -351,8 +356,12 @@ export class PatrolManager {
 
       for (const u of pod.units) {
         if (u.isDead()) continue;
-        const uc = this.grid.worldToGrid(u.mesh.position);
-        u.setVisibleInFoW(this.grid.isCellVisible(uc.x, uc.y));
+        if (this.grid?.isNavWorld3D) {
+          u.setVisibleInFoW(this.grid.isWorldPosVisible(u.mesh.position));
+        } else {
+          const uc = this.grid.worldToGrid(u.mesh.position);
+          u.setVisibleInFoW(this.grid.isCellVisible(uc.x, uc.y));
+        }
       }
 
       const distFromHome = Math.hypot(
@@ -504,6 +513,17 @@ export class PatrolManager {
   }
 
   _syncLeadElevation(lead) {
+    if (this.grid?.isNavWorld3D) {
+      const fY = Math.max(0, lead.mesh.position.y - 0.9);
+      const samp = this.grid.sampleWalkableSurface(lead.mesh.position.x, lead.mesh.position.z, fY, 1.8);
+      if (samp) {
+        lead.mesh.position.y += (samp.y + 0.9 - lead.mesh.position.y) * 0.35;
+      }
+      const gp = this.grid.worldToGrid(lead.mesh.position);
+      lead.gridPos = { x: gp.x, y: gp.y };
+      lead.surfaceId = 'nav3d';
+      return;
+    }
     const c = this.grid.worldToGrid(lead.mesh.position);
     const surfId = lead.surfaceId || 'surface_0';
     const targetY = this.grid.getElevationY(c.x, c.y, surfId) + 0.9;
@@ -514,6 +534,58 @@ export class PatrolManager {
     if (pod.waypoints.length < 2) return;
     if (pod.pauseTimer > 0) {
       pod.pauseTimer -= dt;
+      return;
+    }
+
+    if (this.grid?.isNavWorld3D) {
+      const wp = pod.waypoints[pod.wpIndex];
+      const wpWorld = typeof wp?.z === 'number'
+        ? wp
+        : this.grid.gridToWorld(wp.x, wp.y, 0);
+      const leadFoot = {
+        x: lead.mesh.position.x,
+        y: Math.max(0, lead.mesh.position.y - 0.9),
+        z: lead.mesh.position.z
+      };
+
+      if (!pod.path || pod.path.length === 0) {
+        if (Math.hypot(leadFoot.x - wpWorld.x, leadFoot.z - wpWorld.z) < 0.85) {
+          this._advanceWaypoint(pod);
+          return;
+        }
+        const nav = this.grid.findNavPath(leadFoot, wpWorld, { unitRadius: 0.45 });
+        if (!nav.reachable || nav.points.length <= 1) {
+          this._advanceWaypoint(pod);
+          return;
+        }
+        pod.path = nav.points.slice(1);
+      }
+
+      const nextPt = pod.path[0];
+      const dx = nextPt.x - lead.mesh.position.x;
+      const dz = nextPt.z - lead.mesh.position.z;
+      const dist = Math.hypot(dx, dz);
+      const step = 2.4 * dt;
+
+      if (dist <= step) {
+        lead.mesh.position.x = nextPt.x;
+        lead.mesh.position.z = nextPt.z;
+        pod.path.shift();
+        if (pod.path.length === 0) this._advanceWaypoint(pod);
+      } else {
+        const dirX = dx / dist;
+        const dirZ = dz / dist;
+        pod.patrolFacing.set(dirX, 0, dirZ);
+        const moved = this.grid.moveWorldWithCollision(
+          lead.mesh.position,
+          dirX * step,
+          dirZ * step,
+          lead,
+          lead.bodyRadius ?? 0.44
+        );
+        if (!moved) pod.path = [];
+      }
+      this._syncLeadElevation(lead);
       return;
     }
 
@@ -578,13 +650,64 @@ export class PatrolManager {
     const dx = target.x - lead.mesh.position.x;
     const dz = target.z - lead.mesh.position.z;
     const dist = Math.hypot(dx, dz);
-    const speed = 3.2 * this.grid.tileSize;
+    const speed = 3.2 * (this.grid?.tileSize || 2.0);
     if (dist < 0.25) return;
 
     const step = speed * dt;
     const dirX = dx / dist;
     const dirZ = dz / dist;
     pod.patrolFacing.set(dirX, 0, dirZ);
+
+    if (this.grid?.isNavWorld3D) {
+      let moved = false;
+      if (!pod.chasePath || pod.chasePath.length === 0) {
+        moved = this.grid.moveWorldWithCollision(
+          lead.mesh.position,
+          dirX * step,
+          dirZ * step,
+          lead,
+          lead.bodyRadius ?? 0.44
+        );
+      }
+      if (!moved) {
+        pod.chasePathTimer -= dt;
+        if (!pod.chasePath || pod.chasePath.length === 0 || pod.chasePathTimer <= 0) {
+          pod.chasePathTimer = 0.35;
+          const nav = this.grid.findNavPath(
+            { x: lead.mesh.position.x, y: Math.max(0, lead.mesh.position.y - 0.9), z: lead.mesh.position.z },
+            { x: target.x, y: Math.max(0, target.y - 0.9), z: target.z },
+            { unitRadius: 0.45 }
+          );
+          pod.chasePath = nav.reachable && nav.points.length > 1 ? nav.points.slice(1) : [];
+        }
+        if (pod.chasePath.length > 0) {
+          const nextPt = pod.chasePath[0];
+          const ndx = nextPt.x - lead.mesh.position.x;
+          const ndz = nextPt.z - lead.mesh.position.z;
+          const ndist = Math.hypot(ndx, ndz);
+          if (ndist <= step) {
+            lead.mesh.position.x = nextPt.x;
+            lead.mesh.position.z = nextPt.z;
+            pod.chasePath.shift();
+          } else {
+            const ndirX = ndx / ndist;
+            const ndirZ = ndz / ndist;
+            pod.patrolFacing.set(ndirX, 0, ndirZ);
+            this.grid.moveWorldWithCollision(
+              lead.mesh.position,
+              ndirX * step,
+              ndirZ * step,
+              lead,
+              lead.bodyRadius ?? 0.44
+            );
+          }
+        }
+      } else {
+        pod.chasePath = [];
+      }
+      this._syncLeadElevation(lead);
+      return;
+    }
 
     const leadCell = this.grid.worldToGrid(lead.mesh.position);
     const targetCell = this.grid.worldToGrid(target);
@@ -646,6 +769,18 @@ export class PatrolManager {
   }
 
   _buildPatrolWaypoints(origin) {
+    if (this.grid?.isNavWorld3D) {
+      const originW = typeof origin?.z === 'number' ? origin : this.grid.gridToWorld(origin.x, origin.y, 0);
+      const pts = [{ x: originW.x, y: originW.y ?? 0, z: originW.z }];
+      const near = this.grid.getReachableNodes(originW, 8.0);
+      for (let i = 0; i < near.length && pts.length < 4; i += Math.max(1, Math.floor(near.length / 4))) {
+        const n = near[i].node;
+        if (Math.hypot(n.x - originW.x, n.z - originW.z) >= 2.5) {
+          pts.push({ x: n.x, y: n.y, z: n.z });
+        }
+      }
+      return pts;
+    }
     const elev = this.grid.getElevation(origin.x, origin.y);
     const pts = [{ ...origin }];
     const dirs = [...CARDINAL_DIRS].sort(() => Math.random() - 0.5);
@@ -653,10 +788,10 @@ export class PatrolManager {
       const dist = 2 + Math.floor(Math.random() * 2);
       const nx = origin.x + d.x * dist;
       const ny = origin.y + d.y * dist;
+      const c = this.grid.getCell(nx, ny);
       if (
         this.grid.inBounds(nx, ny) &&
-        !this.grid.cells[nx][ny].isVoid &&
-        this.grid.cells[nx][ny].cover === 0 &&
+        c && !c.isVoid && c.cover === 0 &&
         this.grid.getElevation(nx, ny) === elev
       ) {
         pts.push({ x: nx, y: ny });
@@ -697,7 +832,7 @@ export class PatrolManager {
 
   _updateClippedConeGeometry(mesh, originWorld, facing, sourceElev, surfaceId = 'surface_0') {
     const { rangeTiles, angleRad } = mesh.userData;
-    const tileSize = this.grid.tileSize;
+    const tileSize = this.grid?.tileSize || 2.0;
     const stepTiles = 0.35;
     const baseAngle = Math.atan2(facing.z, facing.x);
     const halfAngle = angleRad * 0.5;
@@ -707,6 +842,32 @@ export class PatrolManager {
     arr[0] = 0;
     arr[1] = 0;
     arr[2] = 0;
+
+    if (this.grid?.isNavWorld3D) {
+      const oyFoot = Math.max(0, originWorld.y - 0.9);
+      const maxDistM = rangeTiles * tileSize;
+      for (let i = 0; i <= CONE_SLICES; i++) {
+        const a = baseAngle - halfAngle + (i / CONE_SLICES) * angleRad;
+        const dx = Math.cos(a);
+        const dz = Math.sin(a);
+        const rayAngle = Math.atan2(dx, dz);
+        const hitDistM = this.grid.castVisionRay3D(
+          originWorld.x,
+          oyFoot,
+          originWorld.z,
+          rayAngle,
+          maxDistM,
+          this.grid.combatHazardZones
+        );
+        const idx = (i + 1) * 3;
+        arr[idx] = dx * hitDistM;
+        arr[idx + 1] = 0;
+        arr[idx + 2] = dz * hitDistM;
+      }
+      posAttr.needsUpdate = true;
+      mesh.geometry.computeBoundingSphere();
+      return;
+    }
 
     for (let i = 0; i <= CONE_SLICES; i++) {
       const a = baseAngle - halfAngle + (i / CONE_SLICES) * angleRad;
@@ -748,6 +909,7 @@ export class PatrolManager {
   }
 
   _updateConeVisual(pod, lead, rebuildGeometry = true) {
+    const isNav3D = Boolean(this.grid?.isNavWorld3D);
     if (this.setupMode) {
       pod.coneMesh.visible = false;
       pod.subConeMesh.visible = false;
@@ -758,13 +920,26 @@ export class PatrolManager {
           continue;
         }
         const surfId = unit.surfaceId || 'surface_0';
-        const cell = this.grid.worldToGrid(unit.mesh.position);
-        if (!this.grid.isCellVisible(cell.x, cell.y, surfId)) {
+        const visible = isNav3D
+          ? this.grid.isWorldPosVisible(unit.mesh.position)
+          : (() => {
+              const cell = this.grid.worldToGrid(unit.mesh.position);
+              return this.grid.isCellVisible(cell.x, cell.y, surfId);
+            })();
+        if (!visible) {
           cone.visible = false;
           continue;
         }
-        const elev = this.grid.getElevation(cell.x, cell.y, surfId);
-        const y = this.grid.getElevationY(cell.x, cell.y, surfId) + 0.06;
+        let elev = 0;
+        let y = 0.08;
+        if (isNav3D) {
+          y = Math.max(0, unit.mesh.position.y - 0.9) + 0.08;
+          elev = Math.round(y / 3.0);
+        } else {
+          const cell = this.grid.worldToGrid(unit.mesh.position);
+          elev = this.grid.getElevation(cell.x, cell.y, surfId);
+          y = this.grid.getElevationY(cell.x, cell.y, surfId) + 0.06;
+        }
         cone.material.color.setHex(pod.state === 'ALERT' ? 0xef4444 : pod.state === 'SUSPICIOUS' ? 0xf59e0b : 0x38bdf8);
         cone.visible = true;
         cone.position.set(unit.mesh.position.x, y, unit.mesh.position.z);
@@ -783,14 +958,27 @@ export class PatrolManager {
 
     for (const cone of pod.unitCones.values()) cone.visible = false;
     const surfId = lead.surfaceId || 'surface_0';
-    const cell = this.grid.worldToGrid(lead.mesh.position);
-    if (!this.grid.isCellVisible(cell.x, cell.y, surfId)) {
+    const visible = isNav3D
+      ? this.grid.isWorldPosVisible(lead.mesh.position)
+      : (() => {
+          const cell = this.grid.worldToGrid(lead.mesh.position);
+          return this.grid.isCellVisible(cell.x, cell.y, surfId);
+        })();
+    if (!visible) {
       pod.coneMesh.visible = false;
       pod.subConeMesh.visible = false;
       return;
     }
-    const elev = this.grid.getElevation(cell.x, cell.y, surfId);
-    const y = this.grid.getElevationY(cell.x, cell.y, surfId) + 0.06;
+    let elev = 0;
+    let y = 0.08;
+    if (isNav3D) {
+      y = Math.max(0, lead.mesh.position.y - 0.9) + 0.08;
+      elev = Math.round(y / 3.0);
+    } else {
+      const cell = this.grid.worldToGrid(lead.mesh.position);
+      elev = this.grid.getElevation(cell.x, cell.y, surfId);
+      y = this.grid.getElevationY(cell.x, cell.y, surfId) + 0.06;
+    }
 
     const color = pod.state === 'ALERT' ? 0xef4444 : pod.state === 'SUSPICIOUS' ? 0xf59e0b : 0x38bdf8;
     pod.coneMesh.material.color.setHex(color);
@@ -801,7 +989,7 @@ export class PatrolManager {
       this._updateClippedConeGeometry(pod.coneMesh, lead.mesh.position, pod.patrolFacing, elev, surfId);
     }
 
-    if (elev > 0 && surfId === 'surface_0') {
+    if (!isNav3D && elev > 0 && surfId === 'surface_0') {
       pod.subConeMesh.visible = true;
       pod.subConeMesh.material.color.setHex(color);
       pod.subConeMesh.position.set(lead.mesh.position.x, 0.06, lead.mesh.position.z);

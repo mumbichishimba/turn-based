@@ -8,6 +8,9 @@ export class EnemyAI {
     const players = allUnits.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead());
     const allies = allUnits.filter((u) => u.data.faction === Faction.MAGITECH_AI && !u.isDead());
     if (players.length === 0) return { type: 'wait' };
+    if (grid?.isNavWorld3D) {
+      return this._chooseActionNav3D(unit, players, allies, grid, allUnits);
+    }
 
     switch (unit.data.archetype) {
       case 'striker_shell':
@@ -367,5 +370,263 @@ export class EnemyAI {
 
   _manhattan(a, b) {
     return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+  }
+
+  _footOf(u) {
+    const p = u?.mesh?.position;
+    if (p) return { x: p.x, y: Math.max(0, p.y - 0.9), z: p.z };
+    return { x: 0, y: 0, z: 0 };
+  }
+
+  _scoreTargetNav3D(attacker, target, grid, isMelee) {
+    let score = (target.maxHp - target.hp) * 2;
+    const isLethal = (attacker.data?.baseDamage ?? 3) >= target.hp + (target.shield || 0);
+    if (isLethal) score += 50;
+    if (target.hasStatus(StatusType.MARKED)) score += 20;
+    const aFoot = this._footOf(attacker);
+    const tFoot = this._footOf(target);
+    if (grid.isFlanked(aFoot, tFoot)) score += 15;
+    if (aFoot.y - tFoot.y >= 1.8) score += 12;
+    if (tFoot.y < -0.5) score += 8;
+    if (isMelee && target.hasStatus(StatusType.AEGIS_STANCE) && !isLethal) score -= 30;
+    return score;
+  }
+
+  _chooseActionNav3D(unit, players, allies, grid, allUnits = []) {
+    const canMoveFree = !unit.hasMovedThisTurn && unit.canMove !== false && !unit.hasStatus(StatusType.IMMOBILIZED);
+    const uFoot = this._footOf(unit);
+    const baseRangeM = (unit.data?.attackRange ?? 5) * (grid.tileSize || 2.0);
+    const maxMoveM = unit.getMaxMoveMeters?.(grid.combatHazardZones) ?? Math.max(4.0, (unit.getEffectiveMoveRange?.() ?? 4) * 2.0);
+    const arch = unit.data?.archetype;
+
+    if (arch === 'striker_shell') {
+      const adjacent = players.filter((p) => {
+        const pf = this._footOf(p);
+        return Math.hypot(pf.x - uFoot.x, pf.z - uFoot.z) <= 2.65 && Math.abs(pf.y - uFoot.y) <= 2.0;
+      });
+      if (adjacent.length > 0) {
+        adjacent.sort((a, b) => this._scoreTargetNav3D(unit, b, grid, true) - this._scoreTargetNav3D(unit, a, grid, true));
+        const target = adjacent[0];
+        if (unit.canUseSkill('rending_slash') && (target.getEffectiveArmor() > 0 || target.hp > 4)) {
+          return { type: 'skill', skillId: 'rending_slash', targetCell: { ...target.gridPos, worldPos: this._footOf(target) }, targetUnit: target };
+        }
+        return { type: 'basic_attack', targetUnit: target };
+      }
+
+      if (unit.ap === 2 && unit.canUseSkill('phase_lunge')) {
+        const candidates = [];
+        for (const p of players) {
+          const pf = this._footOf(p);
+          const stop = this._findBestAdjacentWorldPos(uFoot, pf, grid, players, allUnits, unit);
+          if (!stop) continue;
+          const nav = grid.findNavPath(uFoot, stop, { maxMeters: 12.0 });
+          if (nav.reachable) {
+            let score = this._scoreTargetNav3D(unit, p, grid, true);
+            if (p.isOverwatching) score += 45;
+            if (p.data.archetype === 'ranger' || p.data.archetype === 'stormcaller') score += 20;
+            candidates.push({ stop, target: p, score });
+          }
+        }
+        if (candidates.length > 0) {
+          candidates.sort((a, b) => b.score - a.score);
+          const best = candidates[0];
+          const g = grid.worldToGrid(best.stop);
+          return {
+            type: 'skill',
+            skillId: 'phase_lunge',
+            targetCell: { x: g.x, y: g.y, worldPos: best.stop },
+            targetUnit: best.target
+          };
+        }
+      }
+
+      if (canMoveFree) {
+        const moveDest = this._findBestCoverWorldMove(unit, players, grid, 1.5, 2.5, maxMoveM, allUnits);
+        if (moveDest) {
+          return { type: 'move', worldDestination: moveDest, surfaceId: 'nav3d' };
+        }
+      }
+      return { type: 'wait' };
+    }
+
+    if (arch === 'aether_fusilier') {
+      const visible = players.filter((p) => {
+        const pf = this._footOf(p);
+        const effM = grid.getElevationScaledRangeMeters(baseRangeM, uFoot, pf);
+        return Math.hypot(pf.x - uFoot.x, pf.z - uFoot.z) <= effM && grid.hasLineOfSight3D(uFoot, pf, grid.combatHazardZones);
+      });
+
+      if (visible.length > 0) {
+        visible.sort((a, b) => this._scoreTargetNav3D(unit, b, grid, false) - this._scoreTargetNav3D(unit, a, grid, false));
+        const priority = visible[0];
+        const pf = this._footOf(priority);
+        if (unit.ap === 2 && unit.canUseSkill('suppressive_beam')) {
+          if (grid.getCoverAgainst3D(uFoot, pf) !== CoverType.NONE || priority.hasStatus(StatusType.HUNKERED)) {
+            return { type: 'skill', skillId: 'suppressive_beam', targetCell: { ...priority.gridPos, worldPos: pf }, targetUnit: priority };
+          }
+        }
+        if (unit.canUseSkill('arcane_mark')) {
+          const unmarked = visible.filter((p) => !p.hasStatus(StatusType.MARKED));
+          const target = unmarked[0] || priority;
+          const tf = this._footOf(target);
+          return { type: 'skill', skillId: 'arcane_mark', targetCell: { ...target.gridPos, worldPos: tf }, targetUnit: target };
+        }
+        return { type: 'basic_attack', targetUnit: priority };
+      }
+
+      if (canMoveFree) {
+        const bestSpot = this._findBestCoverWorldMove(unit, players, grid, 6.0, Math.max(8.0, baseRangeM), maxMoveM, allUnits);
+        if (bestSpot) {
+          return { type: 'move', worldDestination: bestSpot, surfaceId: 'nav3d' };
+        }
+      }
+      return { type: 'wait' };
+    }
+
+    if (arch === 'archon_vessel') {
+      if (unit.canUseSkill('siphon_ward')) {
+        if (unit.hp < unit.maxHp * 0.7 && (unit.shield || 0) < 3) {
+          return { type: 'skill', skillId: 'siphon_ward', targetCell: { ...unit.gridPos, worldPos: uFoot }, targetUnit: unit };
+        }
+        const wounded = allies.filter((a) => a !== unit && a.hp < a.maxHp * 0.7);
+        if (wounded.length > 0) {
+          wounded.sort((a, b) => a.hp - b.hp);
+          return { type: 'skill', skillId: 'siphon_ward', targetCell: { ...wounded[0].gridPos, worldPos: this._footOf(wounded[0]) }, targetUnit: wounded[0] };
+        }
+      }
+
+      if (unit.canUseSkill('telegraphed_rift')) {
+        const clustered = players
+          .map((p) => ({ p, pf: this._footOf(p) }))
+          .filter(({ pf }) => Math.hypot(pf.x - uFoot.x, pf.z - uFoot.z) <= baseRangeM + 2.0);
+        if (clustered.length > 0) {
+          clustered.sort((a, b) => this._scoreTargetNav3D(unit, b.p, grid, false) - this._scoreTargetNav3D(unit, a.p, grid, false));
+          const best = clustered[0];
+          const g = grid.worldToGrid(best.pf);
+          return { type: 'skill', skillId: 'telegraphed_rift', targetCell: { x: g.x, y: g.y, worldPos: best.pf }, targetUnit: null };
+        }
+      }
+
+      const direct = players.filter((p) => {
+        const pf = this._footOf(p);
+        const effM = grid.getElevationScaledRangeMeters(baseRangeM, uFoot, pf);
+        return Math.hypot(pf.x - uFoot.x, pf.z - uFoot.z) <= effM && grid.hasLineOfSight3D(uFoot, pf, grid.combatHazardZones);
+      });
+      if (direct.length > 0) {
+        direct.sort((a, b) => this._scoreTargetNav3D(unit, b, grid, false) - this._scoreTargetNav3D(unit, a, grid, false));
+        return { type: 'basic_attack', targetUnit: direct[0] };
+      }
+
+      if (canMoveFree) {
+        const bestSpot = this._findBestCoverWorldMove(unit, players, grid, 8.0, Math.max(10.0, baseRangeM), maxMoveM, allUnits);
+        if (bestSpot) {
+          return { type: 'move', worldDestination: bestSpot, surfaceId: 'nav3d' };
+        }
+      }
+      return { type: 'wait' };
+    }
+
+    return { type: 'wait' };
+  }
+
+  _findBestAdjacentWorldPos(originFoot, targetFoot, grid, players, allUnits = [], self = null) {
+    let best = null;
+    let bestScore = -Infinity;
+    for (let k = 0; k < 8; k++) {
+      const ang = (k / 8) * Math.PI * 2;
+      const cx = targetFoot.x + Math.cos(ang) * 1.8;
+      const cz = targetFoot.z + Math.sin(ang) * 1.8;
+      const samp = grid.sampleWalkableSurface(cx, cz, targetFoot.y, 1.5);
+      if (!samp || grid.isBlockedByObstacle(cx, samp.y, cz, 0.45)) continue;
+      const cand = { x: cx, y: samp.y, z: cz };
+      if (grid.isInRiftWorld?.(cand)) continue;
+      const occupied = allUnits.some((u) => {
+        if (!u || u === self || u.isDead?.() || u.isHiddenInReserve) return false;
+        const uf = this._footOf(u);
+        return Math.abs(uf.y - cand.y) <= 1.5 && Math.hypot(uf.x - cand.x, uf.z - cand.z) < 0.95;
+      });
+      if (occupied) continue;
+      let score = -Math.hypot(cand.x - originFoot.x, cand.z - originFoot.z);
+      for (const p of players) {
+        const cov = grid.getCoverAgainst3D(this._footOf(p), cand);
+        if (cov === CoverType.FULL) score += 8;
+        else if (cov === CoverType.HALF) score += 4;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = cand;
+      }
+    }
+    return best;
+  }
+
+  _findBestCoverWorldMove(unit, players, grid, minDistM, maxDistM, maxMoveM, allUnits = []) {
+    const uFoot = this._footOf(unit);
+    const reach = grid.getReachableNodes(uFoot, maxMoveM);
+    if (!reach.length) return null;
+
+    const isRanged = minDistM >= 4.0;
+    const stride = Math.max(1, Math.floor(reach.length / 48));
+    let bestPt = null;
+    let bestScore = -Infinity;
+
+    for (let i = 0; i < reach.length; i += stride) {
+      const node = reach[i].node;
+      if (Math.hypot(node.x - uFoot.x, node.z - uFoot.z) < 0.9) continue;
+      const occupied = allUnits.some((u) => {
+        if (!u || u === unit || u.isDead?.() || u.isHiddenInReserve) return false;
+        const uf = this._footOf(u);
+        return Math.abs(uf.y - node.y) <= 1.5 && Math.hypot(uf.x - node.x, uf.z - node.z) < 0.95;
+      });
+      if (occupied) continue;
+
+      let score = 0;
+      const nearestDist = Math.min(...players.map((p) => {
+        const pf = this._footOf(p);
+        return Math.hypot(node.x - pf.x, node.z - pf.z);
+      }));
+      if (nearestDist >= minDistM && nearestDist <= maxDistM) score += 20;
+      else score -= Math.abs(nearestDist - maxDistM) * 1.6;
+
+      if (isRanged) {
+        if (node.y >= 3.0) score += node.y * 3.5;
+        else if (node.y < -0.5) score -= 12;
+      }
+      if (node.bridgeId) {
+        const br = grid.bridgeById?.get(node.bridgeId);
+        if (br?.isFragile && br.intact) score -= 12;
+      }
+      if (grid.isInRiftWorld?.(node)) score -= 100;
+
+      if (!unit.hasStatus(StatusType.PINNED)) {
+        const watched = players.some((p) => {
+          if (!p.isOverwatching) return false;
+          const pf = this._footOf(p);
+          return Math.hypot(pf.x - node.x, pf.z - node.z) <= (p.data.attackRange || 5) * 2.0 &&
+            grid.hasLineOfSight3D(pf, node, grid.combatHazardZones);
+        });
+        if (watched) score -= 25;
+      }
+
+      let flanksAny = false;
+      for (const p of players) {
+        const pf = this._footOf(p);
+        const cov = grid.getCoverAgainst3D(pf, node);
+        if (cov === CoverType.FULL) score += 15;
+        else if (cov === CoverType.HALF) score += 8;
+        const effRange = grid.getElevationScaledRangeMeters((unit.data?.attackRange ?? 5) * 2.0, node, pf);
+        if (grid.hasLineOfSight3D(node, pf, grid.combatHazardZones) && Math.hypot(pf.x - node.x, pf.z - node.z) <= effRange) {
+          score += 10;
+        }
+        if (grid.isFlanked(node, pf)) flanksAny = true;
+      }
+      if (flanksAny) score += 18;
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestPt = { x: node.x, y: node.y, z: node.z };
+      }
+    }
+    return bestPt;
   }
 }

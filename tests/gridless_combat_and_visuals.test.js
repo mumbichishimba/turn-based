@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { GridManager, CoverType } from '../src/battle/gridManager.js';
+import { NavWorld3D } from '../src/dungeon/navWorld3D.js';
 import { CombatManager, CombatState } from '../src/battle/combatManager.js';
 import { EnemyAI } from '../src/battle/enemyAI.js';
 import { UnitController } from '../src/battle/unitController.js';
@@ -12,7 +13,8 @@ import { calculateDirectionalAttackPreview } from '../src/battle/damageCalculato
 import {
   CLASS_ULTIMATES,
   classifyAttackArc,
-  getDirectionalBlockPct
+  getDirectionalBlockPct,
+  shouldShowDirectionalAimIndicator
 } from '../src/battle/directionalCombat.js';
 import {
   GameMode,
@@ -420,3 +422,111 @@ describe('Gridless Stealth-to-Tactical Combat Contract', () => {
     assert.equal(contract.activeScoutId, playerUnits[0].id);
   });
 });
+
+describe('Pure Gridless NavWorld3D Stitched Floor Combat, AI & Bridge Collapse', () => {
+  it('runs stitched 3D dungeon arena, Key->Aether Seal->Exit progression, Room Discovery, and EnemyAI on NavWorld3D', async () => {
+    const scene = new THREE.Scene();
+    const world = new NavWorld3D(scene);
+    const ai = new EnemyAI();
+    const cm = new CombatManager(world, ai, scene, () => {}, { reset: () => {}, spawnImpact: () => {}, spawnBolt: () => {} });
+
+    const res = cm.setupRoamArena('dungeon_floor', { dungeonSize: '4x4', elevVariance: 4, seed: 777 }, 1);
+    assert.equal(res.isShowcaseFloor, true);
+    assert.equal(res.playerUnits.length, 4);
+    assert.ok(cm.pods.length >= 2);
+    assert.ok(cm.coverAnchors.length > 0);
+    assert.equal(world.fogEnabled, true);
+
+    const startRoom = res.floor.rooms.find((r) => r.role === 'START');
+    assert.equal(startRoom.discovered, true);
+    const enemiesInStart = cm.units.filter((u) => {
+      if (u.data.faction !== Faction.MAGITECH_AI) return false;
+      const rm = world.getRoomAtWorldPos(u.mesh.position);
+      return rm?.id === startRoom.id;
+    });
+    assert.equal(enemiesInStart.length, 0, 'No enemy unit may spawn inside START sanctuary room');
+
+    // Aether Seal blocks path to EXIT before claiming Keys
+    assert.equal(cm.dungeonState.sealBroken, false);
+    assert.equal(world.findNavPath(res.floor.playerSpawn, res.floor.exitPos).reachable, false);
+
+    // Move scout to each KEY terminal & claim via checkFreeRoamWorldInteractions
+    const scout = res.playerUnits[0];
+    const keyTerms = res.floor.terminals.filter((t) => t.kind === 'KEY');
+    assert.equal(keyTerms.length, 2);
+    for (const kt of keyTerms) {
+      scout.mesh.position.set(kt.pos.x, kt.pos.y + 0.9, kt.pos.z);
+      const tickRes = cm.checkFreeRoamWorldInteractions(scout);
+      assert.equal(tickRes.claimedAny, true);
+    }
+
+    assert.equal(cm.dungeonState.keys, 2);
+    assert.equal(cm.dungeonState.sealBroken, true);
+    assert.equal(
+      world.findNavPath(res.floor.playerSpawn, res.floor.exitPos).reachable,
+      true,
+      'Unsealing opens 3D A* path to EXIT'
+    );
+
+    // Reaching EXIT returns reachedExit: true
+    scout.mesh.position.set(res.floor.exitPos.x, res.floor.exitPos.y + 0.9, res.floor.exitPos.z);
+    assert.equal(cm.checkFreeRoamWorldInteractions(scout).reachedExit, true);
+
+    // Verify EnemyAI chooses valid actions on NavWorld3D without touching grid tiles
+    const enemy = cm.pods[0].enemies[0];
+    const act = ai.chooseAction(enemy, cm.units, world);
+    assert.ok(['move', 'basic_attack', 'skill', 'wait'].includes(act.type), `Invalid AI action: ${act?.type}`);
+  });
+
+  it('resolves high-ground bonus, Volatility Rupture obstacle shatter & fragile bridge collapse with cut-edge safety, piercing indicator gating, and Damage Lab isolation', async () => {
+    const scene = new THREE.Scene();
+    const world = new NavWorld3D(scene);
+    const cm = new CombatManager(world, new EnemyAI(), scene, () => {}, {
+      reset: () => {},
+      spawnImpact: () => {},
+      spawnBolt: () => {},
+      spawnShockwave: () => {}
+    });
+
+    const roomRes = cm.setupRoamArena('preview:room25', { seed: 303 }, 1);
+    assert.ok(cm.hazardZones.length >= 2, 'room25 auto-seeds reactive acid hazards');
+
+    // High ground bonus check (+4m tier over +0m tier)
+    const knight = roomRes.playerUnits[0];
+    knight.mesh.position.set(0, 4.9, 0);
+    const lowPos = { x: 0, y: 0, z: -6 };
+    assert.ok(world.getElevationAimBonus3D(knight.mesh.position, lowPos) >= 15);
+
+    // Build controlled fragile bridge + cut-edge bridge + LOW obstacle for rupture test
+    const brFragile = { id: 'test_frag', x1: -6, z1: 0, x2: 6, z2: 0, y: 0, width: 3.0, isFragile: true, isCutEdge: false, intact: true };
+    const brCut = { id: 'test_cut', x1: 16, z1: 0, x2: 26, z2: 0, y: 0, width: 3.0, isFragile: true, isCutEdge: true, intact: true };
+    world.bridges.push(brFragile, brCut);
+    world.bridgeById.set(brFragile.id, brFragile);
+    world.bridgeById.set(brCut.id, brCut);
+    const lowOb = world.registerObstacle(0, 2.2, 0.8, 0.8, 0, 1.3, { tier: 'LOW', destructible: true });
+    world.decks.push({ x: -9, y: 0, z: 0, w: 8, d: 8, roomId: 0 });
+    const victim = roomRes.pods[0].enemies[0];
+    const hpBefore = victim.hp;
+    victim.mesh.position.set(0, 0.9, 0); // standing right on fragile non-cut bridge
+
+    await cm.triggerVolatilityRupture({ x: 0, y: 0, z: 0 }, knight, 'FIRE');
+    assert.equal(lowOb.destroyed, true, 'LOW cover shattered by Volatility Rupture');
+    assert.equal(brFragile.intact, false, 'Fragile secondary bridge collapses under Volatility Rupture');
+    assert.equal(brCut.intact, true, 'Cut-edge fragile bridge refuses total collapse to prevent soft-locks');
+    assert.ok(victim.hp < hpBefore, `Unit on collapsed fragile bridge should take fall damage (hpBefore=${hpBefore}, hpAfter=${victim.hp})`);
+
+    // Piercing-only directional indicator gating check
+    assert.equal(shouldShowDirectionalAimIndicator({ shape: 'BEAM', stopAtFirstUnit: false, piercesUnits: true }), true);
+    assert.equal(shouldShowDirectionalAimIndicator({ shape: 'SINGLE', stopAtFirstUnit: true, piercesUnits: false }), false);
+    assert.equal(shouldShowDirectionalAimIndicator({ shape: 'PROJECTILE', stopAtFirstUnit: true, piercesUnits: false }), false);
+
+    // Damage Lab remains isolated & functional on GridManager
+    const labGrid = new GridManager(scene, 24, 24, 2.0);
+    cm.setWorld(labGrid);
+    const labRes = cm.startDamageLab('knight');
+    assert.equal(cm.damageLabMode, true);
+    assert.ok(labRes?.dummies?.length >= 1);
+    cm.exitDamageLab();
+  });
+});
+

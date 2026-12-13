@@ -102,8 +102,17 @@ export class UnitController {
     this.hasZeroApAvailable = false;
 
     // Tactical state
-    this.gridPos = { x: startCell.x, y: startCell.y };
-    this.surfaceId = startCell.surfaceId || 'surface_0';
+    const spawnWorld = startCell?.worldPos || (typeof startCell?.z === 'number' ? startCell : null);
+    if (grid?.isNavWorld3D && spawnWorld) {
+      const gp = grid.worldToGrid(spawnWorld);
+      this.gridPos = { x: gp.x, y: gp.y };
+      this.surfaceId = 'nav3d';
+      this._spawnWorldPos = { x: spawnWorld.x, y: spawnWorld.y ?? 0, z: spawnWorld.z };
+    } else {
+      this.gridPos = { x: startCell.x, y: startCell.y };
+      this.surfaceId = startCell.surfaceId || 'surface_0';
+      this._spawnWorldPos = null;
+    }
     this.isOverwatching = false;
     this.suppressingTarget = null;
     this.cooldowns = new Map(); // skillId -> turnsRemaining
@@ -111,7 +120,13 @@ export class UnitController {
 
     // Three.js Articulated Humanoid Rig + Faction/Arc/Collision Rings
     this.mesh = this._createCapsuleMesh(blueprint.color, blueprint.faction);
-    this.mesh.position.copy(grid.gridToWorld(startCell.x, startCell.y, 0.9, this.surfaceId));
+    if (this._spawnWorldPos && grid?.isNavWorld3D) {
+      const samp = grid.sampleWalkableSurface(this._spawnWorldPos.x, this._spawnWorldPos.z, this._spawnWorldPos.y, 2.5);
+      const wy = samp ? samp.y : (this._spawnWorldPos.y ?? 0);
+      this.mesh.position.set(this._spawnWorldPos.x, wy + 0.9, this._spawnWorldPos.z);
+    } else {
+      this.mesh.position.copy(grid.gridToWorld(startCell.x, startCell.y, 0.9, this.surfaceId));
+    }
     this.scene.add(this.mesh);
     this.grid.setOccupant(startCell.x, startCell.y, this, this.surfaceId);
     this.setFacingAngle(blueprint.faction === Faction.RADIANT ? 270 : 90, false);
@@ -234,7 +249,11 @@ export class UnitController {
   }
 
   isAdjacentToHalfCover() {
-    if (!this.grid || typeof this.grid.getCell !== 'function') return false;
+    if (!this.grid) return false;
+    if (this.grid.isNavWorld3D) {
+      return this.grid.getBestAdjacentCover3D(this.mesh?.position || this.gridPos) === CoverType.HALF;
+    }
+    if (typeof this.grid.getCell !== 'function') return false;
     const dirs = [
       [1, 0], [-1, 0], [0, 1], [0, -1],
       [1, 1], [1, -1], [-1, 1], [-1, -1]
@@ -983,7 +1002,14 @@ export class UnitController {
   tweenToCell(cell, durationMs = 150) {
     const surfId = cell.surfaceId || this.surfaceId;
     this.surfaceId = surfId;
-    const end = this.grid.gridToWorld(cell.x, cell.y, 0.9, surfId);
+    const end = cell.worldPos && this.grid?.isNavWorld3D
+      ? new THREE.Vector3(cell.worldPos.x, cell.worldPos.y + 0.9, cell.worldPos.z)
+      : this.grid.gridToWorld(cell.x, cell.y, 0.9, surfId);
+    if (typeof requestAnimationFrame === 'undefined') {
+      this.mesh.position.copy(end);
+      this._isMovingAnim = false;
+      return Promise.resolve();
+    }
     this._isMovingAnim = true;
     return gsapPromise(this.mesh.position, {
       x: end.x,
@@ -995,15 +1021,87 @@ export class UnitController {
     });
   }
 
+  async moveAlongWorldPath(worldPoints, opts = {}) {
+    const pts = (worldPoints || []).filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.z));
+    if (!pts.length || !this.mesh) return;
+    const speedMps = opts.speedMps ?? 8.5;
+    const last = pts[pts.length - 1];
+
+    if (typeof requestAnimationFrame === 'undefined' || opts.instant) {
+      if (pts.length >= 2) {
+        const prev = pts[pts.length - 2];
+        const dx = last.x - prev.x;
+        const dz = last.z - prev.z;
+        if (dx * dx + dz * dz > 1e-4) this.faceWorldDirection(dx, dz, false);
+      }
+      const samp = this.grid?.isNavWorld3D
+        ? this.grid.sampleWalkableSurface(last.x, last.z, last.y ?? 0, 2.5)
+        : null;
+      const wy = samp ? samp.y : (last.y ?? 0);
+      this.mesh.position.set(last.x, wy + 0.9, last.z);
+      if (this.grid?.worldToGrid) {
+        const gp = this.grid.worldToGrid(last);
+        this.gridPos = { x: gp.x, y: gp.y };
+      }
+      this._isMovingAnim = false;
+      return;
+    }
+
+    this._isMovingAnim = true;
+    try {
+      const startIdx = Math.hypot(pts[0].x - this.mesh.position.x, pts[0].z - this.mesh.position.z) < 0.35 ? 1 : 0;
+      for (let i = startIdx; i < pts.length; i++) {
+        const pt = pts[i];
+        const dx = pt.x - this.mesh.position.x;
+        const dz = pt.z - this.mesh.position.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 0.04) continue;
+        this.faceWorldDirection(dx, dz, false);
+        const samp = this.grid?.isNavWorld3D
+          ? this.grid.sampleWalkableSurface(pt.x, pt.z, pt.y ?? (this.mesh.position.y - 0.9), 2.5)
+          : null;
+        const wy = samp ? samp.y : (pt.y ?? 0);
+        const segMs = Math.max(45, Math.min(340, Math.round((dist / speedMps) * 1000)));
+        await gsapPromise(this.mesh.position, {
+          x: pt.x,
+          y: wy + 0.9,
+          z: pt.z,
+          ease: 'none'
+        }, segMs);
+      }
+    } finally {
+      this._isMovingAnim = false;
+      if (this.grid?.worldToGrid) {
+        const gp = this.grid.worldToGrid(this.mesh.position);
+        this.gridPos = { x: gp.x, y: gp.y };
+      }
+    }
+  }
+
   moveToWorldPosition(worldPos, surfaceId = null, grid = this.grid) {
     if (!worldPos) return Promise.resolve();
-    const targetSurface = surfaceId || this.surfaceId || 'surface_0';
+    const targetSurface = grid?.isNavWorld3D ? 'nav3d' : (surfaceId || this.surfaceId || 'surface_0');
     const ts = grid?.tileSize || 2;
-    const gx = Math.max(0, Math.min((grid?.width || 16) - 1, Math.floor((worldPos.x ?? 0) / ts)));
-    const gy = Math.max(0, Math.min((grid?.height || 16) - 1, Math.floor((worldPos.z ?? 0) / ts)));
-    const targetCell = grid?.getCell?.(gx, gy, targetSurface);
-    const cellElev = targetCell ? (targetCell.elevation ?? 0) * 3.0 : (worldPos.y ?? 0);
-    const destY = (typeof worldPos.y === 'number' && worldPos.y > 0.5) ? worldPos.y : cellElev + 0.9;
+    const gp = grid?.worldToGrid
+      ? grid.worldToGrid(worldPos)
+      : {
+          x: Math.floor((worldPos.x ?? 0) / ts),
+          y: Math.floor((worldPos.z ?? 0) / ts)
+        };
+    const gx = gp.x;
+    const gy = gp.y;
+
+    let destY;
+    if (grid?.isNavWorld3D) {
+      const refY = worldPos.y ?? (this.mesh ? this.mesh.position.y - 0.9 : 0);
+      const samp = grid.sampleWalkableSurface(worldPos.x, worldPos.z, refY, 2.8);
+      const groundY = samp ? samp.y : refY;
+      destY = groundY + 0.9;
+    } else {
+      const targetCell = grid?.getCell?.(gx, gy, targetSurface);
+      const cellElev = targetCell ? (targetCell.elevation ?? 0) * 3.0 : (worldPos.y ?? 0);
+      destY = (typeof worldPos.y === 'number' && worldPos.y > 0.5) ? worldPos.y : cellElev + 0.9;
+    }
 
     const curPos = this.mesh?.position;
     if (curPos) {

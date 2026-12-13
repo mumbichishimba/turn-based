@@ -28,6 +28,8 @@ import {
 import { CoverType } from './gridManager.js';
 import { BSPGenerator } from './bspGenerator.js';
 import { generateDungeonFloor, generateSingleRoomPreview, DUNGEON_SIZE_SPECS } from './dungeonGenerator.js';
+import { buildShowcaseDungeonFloor, buildSingleShowcaseRoomPlayable } from '../dungeon/showcaseFloorBuilder.js';
+import { SHOWCASE_ROOMS } from '../dungeon/showcaseRooms.js';
 import { getDungeonFloorType } from '../data/floorTypes.js';
 import { generateDamageLabRoom } from './damageLabRoom.js';
 import { buildAncientFortress } from '../dungeon/ancientFortress.js';
@@ -162,6 +164,34 @@ export class CombatManager {
     this.lastAttackReport = null;
     this.onAttackResolved = null;
     this._preLabFowDisabled = false;
+  }
+
+  setWorld(world) {
+    this.grid = world;
+    if (world) {
+      world.combatHazardZones = this.hazardZones;
+    }
+    return world;
+  }
+
+  _handleNav3DBridgeCollapse(centerWorld, radiusMeters = 4.2) {
+    if (!this.grid?.isNavWorld3D || !centerWorld) return { collapsed: [], splintered: [], fallenUnits: [] };
+    const colRes = this.grid.collapseFragileBridgesInRadius(centerWorld, radiusMeters, this.units);
+    for (const item of colRes.fallenUnits || []) {
+      const u = item.unit;
+      if (!u || u.isDead?.()) continue;
+      const rescued = item.rescuePos || { x: u.mesh.position.x, y: 0, z: u.mesh.position.z };
+      u.mesh.position.set(rescued.x, rescued.y + 0.9, rescued.z);
+      const gp = this.grid.worldToGrid(rescued);
+      u.gridPos = { x: gp.x, y: gp.y };
+      const dealt = u.takeDamage(item.damage ?? 6, true);
+      if (u.mesh) this._emitFloat(u.mesh.position.clone(), `BRIDGE COLLAPSED -${dealt}`, 'crit');
+      this._log(`${u.data.name} falls as fragile bridge collapses (-${dealt} HP) and scrambles to edge!`, 'system');
+    }
+    if ((colRes.collapsed?.length || 0) > 0 && this.vfx) {
+      this.vfx.spawnShockwave(centerWorld, 0xd97706, radiusMeters * 0.9, 0.45);
+    }
+    return colRes;
   }
 
   _applyWaveScalingToEnemy(unit) {
@@ -344,6 +374,234 @@ export class CombatManager {
       ? this.progression.getActiveSquadKeys()
       : (this.missionOptions.playerRoster || ['knight', 'ranger', 'stormcaller', 'lithomancer']);
     const playerUnits = [];
+
+    if (this.grid?.isNavWorld3D) {
+      const rawType = String(roomType || 'dungeon_floor');
+      let floor;
+      const LANDMARK_TO_SHOWCASE = {
+        ziggurat: 'room01',
+        sky: 'room05',
+        sanctuary: 'room10',
+        courtyard: 'room04',
+        monolith: 'room28',
+        observatory: 'room32',
+        cathedral: 'room07',
+        settlement: 'room02',
+        ancient_fortress: 'room03'
+      };
+      if (rawType.startsWith('preview:') || /^room\d{2}$/.test(rawType) || rawType === 'ruined_courtyard') {
+        const previewId = rawType === 'ruined_courtyard'
+          ? 'room04'
+          : rawType.startsWith('preview:')
+          ? rawType.slice(8)
+          : rawType;
+        const targetRoomId = SHOWCASE_ROOMS[previewId] ? previewId : 'room04';
+        floor = buildSingleShowcaseRoomPlayable(this.grid, targetRoomId, {
+          ...this.missionOptions,
+          seed: this.missionOptions.seed ?? Math.floor(this.rng() * 100000)
+        });
+      } else if (rawType.startsWith('landmark:') || rawType === 'fixed_structure' || rawType === 'ancient_fortress') {
+        const lmKey = rawType.startsWith('landmark:') ? rawType.slice(9) : rawType;
+        const hitKey = Object.keys(LANDMARK_TO_SHOWCASE).find((k) => lmKey.includes(k));
+        const pickedRoomId = hitKey ? LANDMARK_TO_SHOWCASE[hitKey] : 'room01';
+        floor = buildSingleShowcaseRoomPlayable(this.grid, pickedRoomId, {
+          ...this.missionOptions,
+          seed: this.missionOptions.seed ?? Math.floor(this.rng() * 100000)
+        });
+      } else {
+        floor = buildShowcaseDungeonFloor(this.grid, {
+          ...this.missionOptions,
+          floorType: this.missionOptions.floorType || (rawType !== 'dungeon_floor' && rawType !== 'mixed' ? rawType : undefined),
+          seed: this.missionOptions.seed ?? Math.floor(this.rng() * 100000)
+        });
+      }
+
+      if (typeof window !== 'undefined' && this.missionOptions?.seed) {
+        try {
+          window.history.replaceState(null, '', `#seed=${encodeURIComponent(this.missionOptions.seed)}`);
+        } catch {
+          // Ignore hash update errors in restricted frames
+        }
+      }
+
+      this.dungeonFloor = floor;
+      for (const term of floor.terminals || []) {
+        term.unlocked = true;
+        term.claimed = false;
+        const rm = floor.rooms.find((r) => r.id === term.roomId);
+        if (rm) rm.terminal = term;
+      }
+
+      this.dungeonState = {
+        keys: 0,
+        requiredKeys: floor.requiredKeys ?? 0,
+        hasteNextCombat: false,
+        armorBonus: 0,
+        terminals: floor.terminals || [],
+        sealEdges: floor.sealEdges || [],
+        sealBroken: (floor.requiredKeys ?? 0) === 0,
+        exitPos: floor.exitPos,
+        terminalMeshes: new Map(),
+        mechanismMeshes: new Map(),
+        sealMat: floor.sealEdges?.[0]?.gateMesh?.material || null
+      };
+
+      const pickWalkableSlots = (centerPos, needed, minSep = 1.25) => {
+        const refY = centerPos?.y ?? 0;
+        const cx = centerPos?.x ?? 0;
+        const cz = centerPos?.z ?? 0;
+        const chosen = [];
+        const radii = [0, 1.4, 2.3, 3.2, 4.1];
+        for (const rad of radii) {
+          const steps = rad === 0 ? 1 : 12;
+          for (let k = 0; k < steps && chosen.length < needed; k++) {
+            const ang = (k / steps) * Math.PI * 2 + 0.2;
+            const tx = cx + Math.cos(ang) * rad;
+            const tz = cz + Math.sin(ang) * rad;
+            const samp = this.grid.sampleWalkableSurface(tx, tz, refY, 2.2);
+            if (!samp || this.grid.isBlockedByObstacle(tx, samp.y, tz, 0.48)) continue;
+            if (chosen.some((p) => Math.hypot(p.x - tx, p.z - tz) < minSep)) continue;
+            chosen.push({ x: tx, y: samp.y, z: tz });
+          }
+          if (chosen.length >= needed) break;
+        }
+        while (chosen.length < needed) {
+          const ang = (chosen.length / needed) * Math.PI * 2;
+          chosen.push({ x: cx + Math.cos(ang) * 1.4, y: refY, z: cz + Math.sin(ang) * 1.4 });
+        }
+        return chosen;
+      };
+
+      const pSlots = pickWalkableSlots(floor.playerSpawn, playerRoster.length, 1.35);
+      playerRoster.forEach((key, idx) => {
+        const sp = pSlots[idx] || pSlots[0];
+        const u = this._spawnRadiantUnit(`p_${idx}`, key, { ...sp, surfaceId: 'nav3d' });
+        u.surfaceId = 'nav3d';
+        playerUnits.push(u);
+        this.units.push(u);
+      });
+
+      const startRoomId = floor.rooms.find((r) => r.role === 'START')?.id;
+      let enemyIdx = 0;
+      (floor.pods || []).forEach((podSpec, podIdx) => {
+        if (!floor.isSingleRoom && startRoomId !== undefined && podSpec.roomId === startRoomId) return;
+        let groupKeys;
+        if (podSpec.role === 'ANTECHAMBER') {
+          groupKeys = this.rng() < 0.5
+            ? ['striker_shell', 'aether_fusilier', 'archon_vessel', 'striker_shell', 'aether_fusilier']
+            : ['striker_shell', 'aether_fusilier', 'archon_vessel', 'striker_shell'];
+        } else if (podSpec.role === 'BONUS') {
+          groupKeys = ['striker_shell', 'aether_fusilier', 'archon_vessel'];
+        } else {
+          const count = 3 + Math.floor(this.rng() * 2);
+          const pool = ['striker_shell', 'aether_fusilier', 'archon_vessel'];
+          groupKeys = [
+            'striker_shell',
+            podIdx % 2 === 0 ? 'aether_fusilier' : 'archon_vessel',
+            podIdx % 2 === 0 ? 'archon_vessel' : 'aether_fusilier'
+          ];
+          while (groupKeys.length < count) {
+            groupKeys.push(pool[Math.floor(this.rng() * pool.length)]);
+          }
+        }
+
+        const anchorPt = podSpec.waypoints?.[0] || floor.exitPos;
+        const eSlots = pickWalkableSlots(anchorPt, groupKeys.length, 1.35);
+        const podUnits = [];
+        groupKeys.forEach((key, kIdx) => {
+          const sp = eSlots[kIdx] || eSlots[0];
+          const u = new UnitController(`e_${enemyIdx}`, UNIT_BLUEPRINTS[key], { ...sp, surfaceId: 'nav3d' }, this.grid, this.scene);
+          u.surfaceId = 'nav3d';
+          this._applyWaveScalingToEnemy(u);
+          if (this.missionOptions.fortifiedEnemies) u.addShield(2);
+          if (podSpec.role === 'ANTECHAMBER') {
+            u.armor += 1;
+            u.addShield(3);
+          }
+          if (this.missionOptions.acceleratedAT) {
+            u.spd = Math.round(u.spd * 1.2);
+            u.at = Math.round(1000 / u.spd);
+          }
+          this.units.push(u);
+          podUnits.push(u);
+          enemyIdx += 1;
+        });
+
+        assignPodThreatTiers(podUnits, podSpec.role || 'COMBAT', this.wave, this.maxWaves, this.activeFloorFaction);
+        this.pods.push({
+          id: this.pods.length,
+          roomId: podSpec.roomId ?? 0,
+          role: podSpec.role || 'COMBAT',
+          waypoints: podSpec.waypoints || [],
+          enemies: podUnits,
+          activated: false,
+          shattered: false
+        });
+      });
+
+      const salvageMarkers = this.progression?.salvageMarkers || this.progression?.state?.salvageMarkers || [];
+      for (const marker of salvageMarkers) {
+        if (!marker?.items?.length) continue;
+        if ((marker.wave ?? 1) !== this.wave) continue;
+        const anchorPt = floor.exitPos || floor.pods?.[0]?.waypoints?.[0] || floor.playerSpawn;
+        if (anchorPt) {
+          const gPt = this.grid.worldToGrid(anchorPt);
+          this.spawnLootCacheAt(gPt.x, gPt.y, marker.items, 'APEX_BOSS', {
+            isSalvageMarker: true,
+            markerId: marker.id,
+            surfaceId: 'nav3d',
+            worldPos: anchorPt
+          });
+          this._log(`Salvage Recovery Marker detected on Floor ${this.wave} (${marker.items.length} lost stacks)!`, 'crit');
+        }
+      }
+
+      if (this.wave > 1 && this.persistedSquadState) {
+        for (const u of playerUnits) {
+          const saved = this.persistedSquadState.get(u.data.archetype);
+          if (!saved) continue;
+          u.hp = Math.min(u.maxHp, saved.hp);
+          u.armor = saved.armor;
+          if (saved.shield !== undefined) u.shield = saved.shield;
+          if (saved.focus !== undefined) u.focus = saved.focus;
+          if (saved.overdrive !== undefined) u.overdrive = saved.overdrive;
+          if (saved.revivedWithPhoenix !== undefined) u.revivedWithPhoenix = Boolean(saved.revivedWithPhoenix);
+          if (Array.isArray(saved.satchelCharges)) {
+            u.satchelCharges = saved.satchelCharges
+              .map((c) => u._buildSatchelSlot(c, c.maxStack ?? 2))
+              .filter(Boolean);
+          }
+          if (u.hp <= 0) this.scene.remove(u.mesh);
+        }
+      }
+
+      this.syncCoverAnchors();
+      this._initialHazards = floor.initialHazards || [];
+      for (const h of this._initialHazards) {
+        const origin = h.origin
+          ? h.origin
+          : typeof h.z === 'number'
+          ? { x: h.x, y: h.y ?? 0, z: h.z }
+          : { x: (h.x + 0.5) * 2, y: 0, z: (h.y + 0.5) * 2 };
+        this.spawnHazardZone({
+          shape: h.shape || 'CIRCLE',
+          layer: (h.element === 'SMOKE' || h.element === 'STEAM') ? 'L2' : (h.layer || 'L0'),
+          element: h.element || 'OIL',
+          origin,
+          radiusMeters: h.radiusMeters ?? 3.0,
+          volatility: h.volatility ?? 25,
+          turnsRemaining: h.turnsRemaining ?? 99,
+          surfaceId: 'nav3d'
+        });
+      }
+      this._initialHazards = [];
+      this.grid.combatHazardZones = this.hazardZones;
+      this.grid.setFogEnabled(!this.fowDisabled);
+      this._refreshVisibility();
+
+      this._log(`Floor/Wave ${this.wave}/${this.maxWaves} — Free Roam active across ${floor.rooms.length} 3D room${floor.rooms.length === 1 ? '' : 's'}!`, 'system');
+      return { playerUnits, pods: this.pods, floor: this.dungeonFloor, isShowcaseFloor: true };
+    }
 
     if (roomType === 'ancient_fortress') {
       const fortress = buildAncientFortress(this.grid);
@@ -1970,6 +2228,14 @@ export class CombatManager {
 
   getAdjacentLootCaches(unit) {
     if (!unit || !this.droppedCaches?.length) return [];
+    if (this.grid?.isNavWorld3D && unit.mesh?.position) {
+      const uPos = unit.mesh.position;
+      const uFootY = Math.max(0, uPos.y - 0.9);
+      return this.droppedCaches.filter((c) => {
+        const w = c.worldPos || (c.mesh?.position) || this.grid.gridToWorld(c.x, c.y, 0);
+        return Math.hypot(w.x - uPos.x, w.z - uPos.z) <= 2.8 && Math.abs((w.y ?? uFootY) - uFootY) <= 2.2;
+      });
+    }
     const surf = unit.surfaceId || 'surface_0';
     return this.droppedCaches.filter(
       (c) =>
@@ -1984,14 +2250,17 @@ export class CombatManager {
       .map((it) => ({ itemId: it.itemId, count: Math.max(1, it.count || 1), meta: it.meta ? { ...it.meta } : {} }));
     if (cleanItems.length === 0) return null;
 
-    const surfaceId = opts.surfaceId || 'surface_0';
+    const surfaceId = opts.surfaceId || (this.grid?.isNavWorld3D ? 'nav3d' : 'surface_0');
     const isSalvage = Boolean(opts.isSalvageMarker);
     const id = `cache_${++this._cacheCounter}`;
+    const worldPos = opts.worldPos
+      ? { x: opts.worldPos.x, y: opts.worldPos.y ?? 0, z: opts.worldPos.z }
+      : (this.grid?.gridToWorld ? this.grid.gridToWorld(x, y, 0, surfaceId) : { x: (x + 0.5) * 2, y: 0, z: (y + 0.5) * 2 });
     let mesh = null;
     let geo = null;
     let mat = null;
 
-    if (this.scene?.add && this.grid?.gridToWorld) {
+    if (this.scene?.add) {
       const tierChance = THREAT_TIERS[tier]?.dropChance ?? 0.35;
       const colorHex = isSalvage ? 0xef4444 : tierChance >= 1 ? 0xf59e0b : 0x38bdf8;
       geo = new THREE.OctahedronGeometry(isSalvage ? 0.36 : 0.24, 0);
@@ -2003,8 +2272,7 @@ export class CombatManager {
         metalness: 0.45
       });
       mesh = new THREE.Mesh(geo, mat);
-      const wp = this.grid.gridToWorld(x, y, 0.38, surfaceId);
-      mesh.position.copy(wp);
+      mesh.position.set(worldPos.x, (worldPos.y ?? 0) + 0.38, worldPos.z);
       mesh.userData.cacheId = id;
       this.scene.add(mesh);
     }
@@ -2013,6 +2281,7 @@ export class CombatManager {
       id,
       x,
       y,
+      worldPos: { x: worldPos.x, y: worldPos.y ?? 0, z: worldPos.z },
       surfaceId,
       items: cleanItems,
       tier,
@@ -2155,7 +2424,9 @@ export class CombatManager {
     }
     unit.removeStatus(StatusType.BRACED);
 
-    const startElev = this.grid.getElevation(unit.gridPos.x, unit.gridPos.y, unit.surfaceId);
+    const startElev = this.grid?.isNavWorld3D
+      ? Math.max(0, (unit.mesh?.position?.y ?? 0.9) - 0.9)
+      : this.grid.getElevation(unit.gridPos.x, unit.gridPos.y, unit.surfaceId);
     unit._justDropped = false;
 
     if (!Array.isArray(pathOrWorldDest) && pathOrWorldDest?.worldDestination) {
@@ -2166,37 +2437,69 @@ export class CombatManager {
       const startW = unit.mesh?.position
         ? { x: unit.mesh.position.x, y: unit.mesh.position.y, z: unit.mesh.position.z }
         : this.grid.gridToWorld(unit.gridPos.x, unit.gridPos.y, 0.9, unit.surfaceId);
+      const startFoot = { x: startW.x, y: Math.max(0, startW.y - 0.9), z: startW.z };
       const rawDest = pathOrWorldDest.worldDestination;
-      const targetSurface = pathOrWorldDest.surfaceId || unit.surfaceId || 'surface_0';
-      let dx = rawDest.x - startW.x;
-      let dz = rawDest.z - startW.z;
-      const dist = Math.hypot(dx, dz);
-      let dest = { x: rawDest.x, y: rawDest.y ?? startW.y, z: rawDest.z };
-      if (dist > maxM && dist > 1e-4) {
-        dest.x = startW.x + (dx / dist) * maxM;
-        dest.z = startW.z + (dz / dist) * maxM;
-      }
-      dest = resolveContinuousUnitCollision(
-        dest,
-        unit.bodyRadius ?? 0.45,
-        this.units.filter((u) => u !== unit),
-        this.grid,
-        targetSurface
-      );
+      const targetSurface = this.grid?.isNavWorld3D ? 'nav3d' : (pathOrWorldDest.surfaceId || unit.surfaceId || 'surface_0');
 
-      await unit.moveToWorldPosition(dest, targetSurface, this.grid);
+      let dest = { x: rawDest.x, y: rawDest.y ?? startFoot.y, z: rawDest.z };
+      if (this.grid?.isNavWorld3D) {
+        const nav = this.grid.findNavPath(startFoot, dest, {
+          maxMeters: maxM,
+          unitRadius: unit.bodyRadius ?? 0.45
+        });
+        const waypoints = (nav.reachable && nav.points.length >= 2) ? [...nav.points] : [startFoot, dest];
+        const finalPt = waypoints[waypoints.length - 1];
+        const separated = resolveContinuousUnitCollision(
+          finalPt,
+          unit.bodyRadius ?? 0.45,
+          this.units.filter((u) => u !== unit),
+          this.grid,
+          targetSurface
+        );
+        waypoints[waypoints.length - 1] = separated;
+        if (typeof unit.moveAlongWorldPath === 'function') {
+          await unit.moveAlongWorldPath(waypoints);
+        } else {
+          await unit.moveToWorldPosition(separated, targetSurface, this.grid);
+        }
+      } else {
+        let dx = rawDest.x - startW.x;
+        let dz = rawDest.z - startW.z;
+        const dist = Math.hypot(dx, dz);
+        dest = { x: rawDest.x, y: rawDest.y ?? startW.y, z: rawDest.z };
+        if (dist > maxM && dist > 1e-4) {
+          dest.x = startW.x + (dx / dist) * maxM;
+          dest.z = startW.z + (dz / dist) * maxM;
+        }
+        dest = resolveContinuousUnitCollision(
+          dest,
+          unit.bodyRadius ?? 0.45,
+          this.units.filter((u) => u !== unit),
+          this.grid,
+          targetSurface
+        );
+        await unit.moveToWorldPosition(dest, targetSurface, this.grid);
+      }
 
       let spottedPods = [];
       if (unit.data.faction === Faction.RADIANT) {
         this._refreshVisibility();
         for (const pod of this.pods) {
-          if (!pod.activated && podSpotsPlayers(pod.enemies, this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead()), (e) => this.grid.isCellVisible(e.gridPos.x, e.gridPos.y))) {
+          const isVisFn = this.grid?.isNavWorld3D
+            ? (e) => this.grid.isWorldPosVisible(e.mesh.position)
+            : (e) => this.grid.isCellVisible(e.gridPos.x, e.gridPos.y);
+          if (!pod.activated && podSpotsPlayers(pod.enemies, this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead()), isVisFn)) {
             pod.activated = true;
             spottedPods.push(pod);
           }
         }
       } else {
-        unit.setVisibleInFoW(this.fowDisabled || this.grid.isCellVisible(unit.gridPos.x, unit.gridPos.y));
+        const canSeeEnemy = this.fowDisabled || (
+          this.grid?.isNavWorld3D
+            ? this.grid.isWorldPosVisible(unit.mesh.position)
+            : this.grid.isCellVisible(unit.gridPos.x, unit.gridPos.y)
+        );
+        unit.setVisibleInFoW(canSeeEnemy);
       }
 
       if (!ignoresOverwatch && !unit.isDead()) {
@@ -2212,8 +2515,12 @@ export class CombatManager {
         }
       }
 
-      const endElev = this.grid.getElevation(unit.gridPos.x, unit.gridPos.y, unit.surfaceId);
-      if (endElev < startElev) unit._justDropped = true;
+      const endElev = this.grid?.isNavWorld3D
+        ? Math.max(0, (unit.mesh?.position?.y ?? 0.9) - 0.9)
+        : this.grid.getElevation(unit.gridPos.x, unit.gridPos.y, unit.surfaceId);
+      if (this.grid?.isNavWorld3D ? (startElev - endElev >= 2.0) : (endElev < startElev)) {
+        unit._justDropped = true;
+      }
       if (spottedPods.length > 0) await this._triggerPodScampers(spottedPods);
       return;
     }
@@ -2240,13 +2547,17 @@ export class CombatManager {
       if (unit.data.faction === Faction.RADIANT) {
         this._refreshVisibility();
         for (const pod of this.pods) {
-          if (!pod.activated && podSpotsPlayers(pod.enemies, this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead()), (e) => this.grid.isCellVisible(e.gridPos.x, e.gridPos.y))) {
+          const isVisFn = this.grid?.isNavWorld3D
+            ? (e) => this.grid.isWorldPosVisible(e.mesh.position)
+            : (e) => this.grid.isCellVisible(e.gridPos.x, e.gridPos.y);
+          if (!pod.activated && podSpotsPlayers(pod.enemies, this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead()), isVisFn)) {
             pod.activated = true;
             spottedPods.push(pod);
           }
         }
       } else {
-        unit.setVisibleInFoW(this.fowDisabled || this.grid.isCellVisible(step.x, step.y));
+        const vis = this.fowDisabled || (this.grid?.isNavWorld3D ? this.grid.isWorldPosVisible(unit.mesh.position) : this.grid.isCellVisible(step.x, step.y));
+        unit.setVisibleInFoW(vis);
       }
 
       if (!ignoresOverwatch) {
@@ -2266,8 +2577,12 @@ export class CombatManager {
 
     if (!unit.isDead()) {
       this.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, unit, unit.surfaceId);
-      const endElev = this.grid.getElevation(unit.gridPos.x, unit.gridPos.y, unit.surfaceId);
-      if (endElev < startElev) unit._justDropped = true;
+      const endElev = this.grid?.isNavWorld3D
+        ? Math.max(0, (unit.mesh?.position?.y ?? 0.9) - 0.9)
+        : this.grid.getElevation(unit.gridPos.x, unit.gridPos.y, unit.surfaceId);
+      if (this.grid?.isNavWorld3D ? (startElev - endElev >= 2.0) : (endElev < startElev)) {
+        unit._justDropped = true;
+      }
     }
 
     // Run Pod Scamper & AT-Bar Injection after player finishes move
@@ -2287,16 +2602,35 @@ export class CombatManager {
 
       for (const enemy of pod.enemies) {
         if (enemy.isDead()) continue;
-        const canSee = this.fowDisabled || this.grid.isCellVisible(enemy.gridPos.x, enemy.gridPos.y);
+        const canSee = this.fowDisabled || (
+          this.grid?.isNavWorld3D
+            ? this.grid.isWorldPosVisible(enemy.mesh.position)
+            : this.grid.isCellVisible(enemy.gridPos.x, enemy.gridPos.y)
+        );
         enemy.setVisibleInFoW(canSee);
         if (canSee) this._emitFloat(enemy.mesh.position.clone(), 'SPOTTED!', 'crit');
 
         // Free 1-AP scamper toward best cover
-        const coverTile = this.enemyAI._findBestCoverTile(enemy, players, this.grid, 3, 7);
-        if (coverTile) {
-          const path = this.grid.getMovePath(enemy.gridPos, coverTile, enemy.getEffectiveMoveRange());
-          if (path.length > 1) {
-            await this._executeMove(enemy, path, true, true, 0);
+        if (this.grid?.isNavWorld3D && this.enemyAI?._findBestCoverWorldMove) {
+          const coverSpot = this.enemyAI._findBestCoverWorldMove(
+            enemy,
+            players,
+            this.grid,
+            6.0,
+            14.0,
+            enemy.getMaxMoveMeters?.(this.hazardZones) ?? 8.0,
+            this.units
+          );
+          if (coverSpot) {
+            await this._executeMove(enemy, { worldDestination: coverSpot, surfaceId: 'nav3d' }, true, true, 0);
+          }
+        } else {
+          const coverTile = this.enemyAI._findBestCoverTile(enemy, players, this.grid, 3, 7);
+          if (coverTile) {
+            const path = this.grid.getMovePath(enemy.gridPos, coverTile, enemy.getEffectiveMoveRange());
+            if (path.length > 1) {
+              await this._executeMove(enemy, path, true, true, 0);
+            }
           }
         }
         // Inject into AT-Bar at currentTick (0) + 25 + (podIndex * 5)
@@ -2341,7 +2675,8 @@ export class CombatManager {
   }
 
   async addTileVolatility(x, y, amount, sourceUnit = null, element = 'ARCANE') {
-    if (!this.grid.inBounds(x, y) || this.grid.cells[x][y].isVoid || amount <= 0) return { volatility: 0, ruptured: false };
+    const startCell = this.grid?.getCell?.(x, y);
+    if (!this.grid?.inBounds(x, y) || startCell?.isVoid || amount <= 0) return { volatility: 0, ruptured: false };
     const key = `${x},${y}`;
     if (sourceUnit && !this.tileVolatilityPrimers.has(key)) {
       this.tileVolatilityPrimers.set(key, sourceUnit.id);
@@ -2353,6 +2688,12 @@ export class CombatManager {
     }
 
     this.tileVolatility.set(key, 0);
+    if (this.grid?.isNavWorld3D) {
+      const centerW = this.grid.gridToWorld(x, y, 0.1);
+      await this.triggerVolatilityRupture(centerW, sourceUnit, element);
+      this.tileVolatilityPrimers.delete(key);
+      return { volatility: 0, ruptured: true };
+    }
     sourceUnit?.gainOverdrive?.(20);
     const primerId = this.tileVolatilityPrimers.get(key);
     if (primerId && primerId !== sourceUnit?.id) {
@@ -2373,7 +2714,8 @@ export class CombatManager {
         const tx = x + dx;
         const ty = y + dy;
         if (!this.grid.inBounds(tx, ty)) continue;
-        const cell = this.grid.cells[tx][ty];
+        const cell = this.grid.getCell(tx, ty);
+        if (!cell) continue;
         if (cell.cover === CoverType.HALF) this.grid.destroyCoverAt(tx, ty);
         else if (cell.cover === CoverType.FULL) this.grid.shatterCoverAt(tx, ty);
         const occ = this.grid.getOccupant(tx, ty);
@@ -2402,7 +2744,8 @@ export class CombatManager {
       for (let dy = -1; dy <= 1; dy++) {
         const sx = x + dx;
         const sy = y + dy;
-        if (this.grid.inBounds(sx, sy) && !this.grid.cells[sx][sy].isVoid) scorchedCells.push({ x: sx, y: sy });
+        const sc = this.grid.getCell(sx, sy);
+        if (this.grid.inBounds(sx, sy) && sc && !sc.isVoid) scorchedCells.push({ x: sx, y: sy });
       }
     }
     this.spawnLingeringZone({
@@ -2690,36 +3033,42 @@ export class CombatManager {
 
       const blastCells = [];
       const wildfireCells = new Map();
-      const ts = this.grid.tileSize || 2;
-      for (let dx = -2; dx <= 2; dx++) {
-        for (let dy = -2; dy <= 2; dy++) {
-          if (Math.hypot(dx * ts, dy * ts) > 4.2) continue;
-          const x = impactCell.x + dx;
-          const y = impactCell.y + dy;
-          const cell = this.grid.getCell(x, y, unit.surfaceId);
-          if (!cell || cell.isVoid) continue;
-          blastCells.push({ x, y });
-          if (cell.cover === CoverType.HALF) this.grid.destroyCoverAt(x, y);
-          if (['OIL', 'GREASE', 'GAS', 'OIL_SLICK', 'GAS_CLOUD'].includes(cell.terrain) ||
-            ['OIL', 'GREASE', 'GAS'].includes(cell.hazard)) {
-            cell.terrain = 'WILDFIRE';
-            wildfireCells.set(`${x},${y}`, { x, y });
-          }
-          for (const zone of this.lingeringZones) {
-            if (zone.cells.some((e) => e.x === x && e.y === y) && ['OIL', 'HAZARD', 'MOLTEN_SLAG', 'TOXIC_MIRE', 'WILDFIRE'].includes(zone.kind)) {
-              zone.kind = 'WILDFIRE';
-              zone.tickDamage = Math.max(3, zone.tickDamage ?? 0);
-              zone.turnsRemaining = Math.max(3, zone.turnsRemaining);
-              zone.applyStatus = StatusType.BURNING;
+      if (this.grid?.isNavWorld3D) {
+        this.grid.shatterObstaclesInRadius(impactWorld, 4.2);
+        this._handleNav3DBridgeCollapse(impactWorld, 4.2);
+        this.syncCoverAnchors();
+      } else {
+        const ts = this.grid.tileSize || 2;
+        for (let dx = -2; dx <= 2; dx++) {
+          for (let dy = -2; dy <= 2; dy++) {
+            if (Math.hypot(dx * ts, dy * ts) > 4.2) continue;
+            const x = impactCell.x + dx;
+            const y = impactCell.y + dy;
+            const cell = this.grid.getCell(x, y, unit.surfaceId);
+            if (!cell || cell.isVoid) continue;
+            blastCells.push({ x, y });
+            if (cell.cover === CoverType.HALF) this.grid.destroyCoverAt(x, y);
+            if (['OIL', 'GREASE', 'GAS', 'OIL_SLICK', 'GAS_CLOUD'].includes(cell.terrain) ||
+              ['OIL', 'GREASE', 'GAS'].includes(cell.hazard)) {
+              cell.terrain = 'WILDFIRE';
+              wildfireCells.set(`${x},${y}`, { x, y });
+            }
+            for (const zone of this.lingeringZones) {
+              if (zone.cells.some((e) => e.x === x && e.y === y) && ['OIL', 'HAZARD', 'MOLTEN_SLAG', 'TOXIC_MIRE', 'WILDFIRE'].includes(zone.kind)) {
+                zone.kind = 'WILDFIRE';
+                zone.tickDamage = Math.max(3, zone.tickDamage ?? 0);
+                zone.turnsRemaining = Math.max(3, zone.turnsRemaining);
+                zone.applyStatus = StatusType.BURNING;
+              }
             }
           }
         }
+        this.syncCoverAnchors();
       }
-      this.syncCoverAnchors();
 
       const victims = new Set([
-        ...queryContinuousCircleTargets(impactWorld, 4.0, enemies),
-        ...enemies.filter((v) => v.surfaceId === unit.surfaceId && Math.abs(v.gridPos.x - impactCell.x) <= 2 && Math.abs(v.gridPos.y - impactCell.y) <= 2)
+        ...queryContinuousCircleTargets(impactWorld, 4.0, enemies, unit.id, this.grid),
+        ...enemies.filter((v) => !this.grid?.isNavWorld3D && v.surfaceId === unit.surfaceId && Math.abs(v.gridPos.x - impactCell.x) <= 2 && Math.abs(v.gridPos.y - impactCell.y) <= 2)
       ]);
       for (const target of victims) {
         await this._resolveDirectionalHit(unit, target, makeDamage(9 + int * 2 + fai), {
@@ -2763,25 +3112,30 @@ export class CombatManager {
         });
       }
     } else if (unit.data.archetype === 'lithomancer') {
-      const ringTargets = queryContinuousCircleTargets(originWorld, 7.0, enemies, unit.id);
+      const ringTargets = queryContinuousCircleTargets(originWorld, 7.0, enemies, unit.id, this.grid);
       const fissureTargets = queryContinuousBeamTargets(originWorld, angle, 10.0, 2.0, enemies, this.grid, {
         stopAtHighCover: false,
         excludeUnitId: unit.id,
         surfaceId: unit.surfaceId
       }).hitUnits;
 
-      const fault = new Set(getDirectionalRayCells(origin, angle, 5, this.grid, 1).map((cell) => `${cell.x},${cell.y}`));
       const hitCells = [];
-      for (let x = Math.max(0, unit.gridPos.x - 4); x <= Math.min(this.grid.width - 1, unit.gridPos.x + 4); x++) {
-        for (let y = Math.max(0, unit.gridPos.y - 4); y <= Math.min(this.grid.height - 1, unit.gridPos.y + 4); y++) {
-          if (Math.hypot(x - unit.gridPos.x, y - unit.gridPos.y) <= 4 || fault.has(`${x},${y}`)) {
-            hitCells.push({ x, y });
-            const cell = this.grid.getCell(x, y, unit.surfaceId);
-            if (!cell) continue;
-            if (cell.terrain === 'WATER' || cell.terrain === 'WET_EARTH') cell.terrain = 'MUD';
-            else if (!cell.terrain || cell.terrain === 'STONE' || cell.terrain === 'EARTH') cell.terrain = 'ROUGH';
-            if (cell.cover === CoverType.HALF || cell.cover === CoverType.FULL) this.grid.destroyCoverAt(x, y);
-            if (cell.isFragileBridge && cell.bridgeIntact) this.grid.collapseBridgeAt(x, y);
+      if (this.grid?.isNavWorld3D) {
+        this.grid.shatterObstaclesInRadius(originWorld, 7.0);
+        this._handleNav3DBridgeCollapse(originWorld, 7.0);
+      } else {
+        const fault = new Set(getDirectionalRayCells(origin, angle, 5, this.grid, 1).map((cell) => `${cell.x},${cell.y}`));
+        for (let x = Math.max(0, unit.gridPos.x - 4); x <= Math.min(this.grid.width - 1, unit.gridPos.x + 4); x++) {
+          for (let y = Math.max(0, unit.gridPos.y - 4); y <= Math.min(this.grid.height - 1, unit.gridPos.y + 4); y++) {
+            if (Math.hypot(x - unit.gridPos.x, y - unit.gridPos.y) <= 4 || fault.has(`${x},${y}`)) {
+              hitCells.push({ x, y });
+              const cell = this.grid.getCell(x, y, unit.surfaceId);
+              if (!cell) continue;
+              if (cell.terrain === 'WATER' || cell.terrain === 'WET_EARTH') cell.terrain = 'MUD';
+              else if (!cell.terrain || cell.terrain === 'STONE' || cell.terrain === 'EARTH') cell.terrain = 'ROUGH';
+              if (cell.cover === CoverType.HALF || cell.cover === CoverType.FULL) this.grid.destroyCoverAt(x, y);
+              if (cell.isFragileBridge && cell.bridgeIntact) this.grid.collapseBridgeAt(x, y);
+            }
           }
         }
       }
@@ -2804,7 +3158,7 @@ export class CombatManager {
       const targets = new Set([
         ...ringTargets,
         ...fissureTargets,
-        ...enemies.filter((v) => v.surfaceId === unit.surfaceId && hitKeys.has(`${v.gridPos.x},${v.gridPos.y}`))
+        ...enemies.filter((v) => !this.grid?.isNavWorld3D && v.surfaceId === unit.surfaceId && hitKeys.has(`${v.gridPos.x},${v.gridPos.y}`))
       ]);
       for (const target of targets) {
         if (target.data.isFlying || target.data.seismicImmune) continue;
@@ -3062,14 +3416,17 @@ export class CombatManager {
     }
     const stats = unit.getResolvedStats();
     const build2x2Cells = (center) => {
-      const startX = Math.max(0, Math.min(this.grid.width - 2, center.x));
-      const startY = Math.max(0, Math.min(this.grid.height - 2, center.y));
+      const wMax = (this.grid.width ?? 64) - 2;
+      const hMax = (this.grid.height ?? 64) - 2;
+      const startX = Math.max(0, Math.min(wMax, center.x));
+      const startY = Math.max(0, Math.min(hMax, center.y));
       const cells = [];
       for (let dx = 0; dx <= 1; dx++) {
         for (let dy = 0; dy <= 1; dy++) {
           const cx = startX + dx;
           const cy = startY + dy;
-          if (this.grid.inBounds(cx, cy) && !this.grid.cells[cx][cy].isVoid) {
+          const c = this.grid.getCell(cx, cy);
+          if (this.grid.inBounds(cx, cy) && c && !c.isVoid) {
             cells.push({ x: cx, y: cy });
           }
         }
@@ -3166,7 +3523,8 @@ export class CombatManager {
         for (let dy = -rad; dy <= rad; dy++) {
           const sx = anchor.x + dx;
           const sy = anchor.y + dy;
-          if (this.grid.inBounds(sx, sy) && !this.grid.cells[sx][sy].isVoid) {
+          const sc = this.grid.getCell(sx, sy);
+          if (this.grid.inBounds(sx, sy) && sc && !sc.isVoid) {
             zoneCells.push({ x: sx, y: sy });
           }
         }
@@ -3401,7 +3759,8 @@ export class CombatManager {
               for (let dy = -effectiveAoe; dy <= effectiveAoe; dy++) {
                 const ax = targetCell.x + dx;
                 const ay = targetCell.y + dy;
-                if (this.grid.inBounds(ax, ay) && !this.grid.cells[ax][ay].isVoid) {
+                const ac = this.grid.getCell(ax, ay);
+                if (this.grid.inBounds(ax, ay) && ac && !ac.isVoid) {
                   aoeCells.push({ x: ax, y: ay });
                 }
               }
@@ -3658,7 +4017,8 @@ export class CombatManager {
           for (let dy = -rad; dy <= rad; dy++) {
             const ax = targetCell.x + dx;
             const ay = targetCell.y + dy;
-            if (this.grid.inBounds(ax, ay) && !this.grid.cells[ax][ay].isVoid) {
+            const ac = this.grid.getCell(ax, ay);
+            if (this.grid.inBounds(ax, ay) && ac && !ac.isVoid) {
               zoneCells.push({ x: ax, y: ay });
             }
           }
@@ -3821,27 +4181,48 @@ export class CombatManager {
   }
 
   async _resolveAttack(attacker, defender, mod = {}) {
-    const dist = Math.abs(attacker.gridPos.x - defender.gridPos.x) + Math.abs(attacker.gridPos.y - defender.gridPos.y);
+    const isNav3D = Boolean(this.grid?.isNavWorld3D);
+    const distMeters = isNav3D && attacker.mesh?.position && defender.mesh?.position
+      ? Math.hypot(attacker.mesh.position.x - defender.mesh.position.x, attacker.mesh.position.z - defender.mesh.position.z)
+      : null;
+    const dist = isNav3D
+      ? (attacker === defender ? 0 : Math.max(1, Math.round((distMeters ?? 2) / 2.0)))
+      : (Math.abs(attacker.gridPos.x - defender.gridPos.x) + Math.abs(attacker.gridPos.y - defender.gridPos.y));
     if (attacker !== defender) {
       attacker.faceTarget(defender);
       attacker.playAttackLunge(defender.mesh.position);
     }
     if (this.vfx && attacker !== defender && !mod.skipProjectile) {
       const boltColor = attacker.data.faction === Faction.RADIANT ? 0x38bdf8 : 0xe879f9;
-      if (dist > 1 || mod.isProjectile) {
+      if ((isNav3D ? distMeters > 2.65 : dist > 1) || mod.isProjectile) {
         soundManager.playBolt();
         await this.vfx.spawnProjectile(attacker.mesh.position.clone(), defender.mesh.position.clone(), boltColor, 46);
       } else {
         soundManager.playMelee();
-        this.vfx.spawnShockwave(this.grid.gridToWorld(defender.gridPos.x, defender.gridPos.y, 0), boltColor, 1.0, 0.25);
+        const hitPos = isNav3D ? defender.mesh.position.clone() : this.grid.gridToWorld(defender.gridPos.x, defender.gridPos.y, 0);
+        this.vfx.spawnShockwave(hitPos, boltColor, 1.0, 0.25);
       }
     }
 
-    const cover = this.grid.getCoverAgainst(attacker.gridPos, defender.gridPos);
+    const cover = isNav3D
+      ? this.grid.getCoverAgainst3D(attacker.mesh.position, defender.mesh.position)
+      : this.grid.getCoverAgainst(attacker.gridPos, defender.gridPos);
     const waveScale = getWaveScaling(this.wave);
     const isEnemyAttacker = attacker.data.faction === Faction.MAGITECH_AI && !this.damageLabMode;
-    const isMelee = dist <= 1 && !mod.isProjectile;
-    const smokeBlocked = !isMelee && this.isRangedLineBlockedBySmoke(attacker.gridPos, defender.gridPos);
+    const isMelee = isNav3D
+      ? (!mod.isProjectile && (distMeters ?? 0) <= 2.65 && Math.abs((attacker.mesh.position.y ?? 0) - (defender.mesh.position.y ?? 0)) <= 2.2)
+      : (dist <= 1 && !mod.isProjectile);
+    const smokeBlocked = !isMelee && (
+      isNav3D
+        ? !this.grid.hasLineOfSight3D(attacker.mesh.position, defender.mesh.position, this.hazardZones)
+        : this.isRangedLineBlockedBySmoke(attacker.gridPos, defender.gridPos)
+    );
+    const aElev = isNav3D
+      ? Math.round(Math.max(0, (attacker.mesh?.position?.y ?? 0.9) - 0.9) / 2.0)
+      : this.grid.getElevation(attacker.gridPos.x, attacker.gridPos.y);
+    const dElev = isNav3D
+      ? Math.round(Math.max(0, (defender.mesh?.position?.y ?? 0.9) - 0.9) / 2.0)
+      : this.grid.getElevation(defender.gridPos.x, defender.gridPos.y);
     const context = {
       cover,
       isFlanked: cover === CoverType.NONE,
@@ -3852,15 +4233,15 @@ export class CombatManager {
       isReactionShot: Boolean(mod.isReactionShot),
       isSecondarySplash: Boolean(mod.isSecondarySplash),
       hasAtCritBonus: Boolean(attacker.hasAtCritBonus),
-      attackerElevation: this.grid.getElevation(attacker.gridPos.x, attacker.gridPos.y),
-      defenderElevation: this.grid.getElevation(defender.gridPos.x, defender.gridPos.y),
+      attackerElevation: aElev,
+      defenderElevation: dElev,
       distance: dist,
       waveDmgMult: isEnemyAttacker ? waveScale.dmgMult : 1.0,
       forcedRoll: this.damageLabMode ? this.damageLabConfig.forcedRoll : null
     };
     attacker.hasAtCritBonus = false; // Consumed on first attack
 
-    const isDropStrike = Boolean(attacker._justDropped && dist <= 1 && !mod.isProjectile);
+    const isDropStrike = Boolean(attacker._justDropped && isMelee);
     attacker._justDropped = false;
     let effectiveMod = isDropStrike ? { ...mod, flatBonusDamage: (mod.flatBonusDamage || 0) + 1 } : { ...mod };
     if (isEnemyAttacker && waveScale.singleStatusCap && effectiveMod.armorShred > 0 && effectiveMod.applyStatus) {
@@ -4234,7 +4615,7 @@ export class CombatManager {
   }
 
   _refreshVisibility() {
-    if (this.fowDisabled || !this.grid.fogEnabled) {
+    if (this.fowDisabled || !this.grid?.fogEnabled) {
       for (const u of this.units) {
         if (!u.isDead()) u.setVisibleInFoW(true);
       }
@@ -4246,7 +4627,10 @@ export class CombatManager {
     this.grid.recomputeVisibility(players);
     for (const u of this.units) {
       if (u.data.faction === Faction.MAGITECH_AI && !u.isDead()) {
-        u.setVisibleInFoW(this.grid.isCellVisible(u.gridPos.x, u.gridPos.y));
+        const visible = this.grid.isNavWorld3D
+          ? this.grid.isWorldPosVisible(u.mesh.position)
+          : this.grid.isCellVisible(u.gridPos.x, u.gridPos.y);
+        u.setVisibleInFoW(visible);
       }
     }
     this.onVisibilityChanged?.();
@@ -4434,16 +4818,21 @@ export class CombatManager {
   claimTerminal(room, leaderUnit) {
     if (!room?.terminal || !room.terminal.unlocked || room.terminal.claimed || !this.dungeonState) return null;
     room.terminal.claimed = true;
-    const ped = this.dungeonState.terminalMeshes.get(room.id);
+    const ped = this.dungeonState.terminalMeshes?.get?.(room.id);
     if (ped) ped.material.opacity = 0.15;
+    if (room.terminal.mesh) room.terminal.mesh.visible = false;
+    if (room.terminal.ringMesh?.material) room.terminal.ringMesh.material.opacity = 0.18;
 
-    const pos = leaderUnit?.mesh?.position?.clone() || this.grid.gridToWorld(room.terminal.x, room.terminal.y, 1);
+    const pos = leaderUnit?.mesh?.position?.clone()
+      || (room.terminal.pos ? new THREE.Vector3(room.terminal.pos.x, (room.terminal.pos.y ?? 0) + 1.2, room.terminal.pos.z) : null)
+      || this.grid.gridToWorld(room.terminal.x ?? 0, room.terminal.y ?? 0, 1);
 
     if (room.terminal.kind === 'KEY') {
       this.dungeonState.keys += 1;
+      const req = this.dungeonState.requiredKeys ?? 2;
       this.updateSealState();
-      this._emitFloat(pos, `+1 KEY (${this.dungeonState.keys}/2)`, 'crit');
-      this._log(`Aether Key claimed (${this.dungeonState.keys}/2)!`, 'player');
+      this._emitFloat(pos, `+1 KEY (${this.dungeonState.keys}/${req})`, 'crit');
+      this._log(`Aether Key claimed (${this.dungeonState.keys}/${req})!`, 'player');
       return 'key';
     }
 
@@ -4452,7 +4841,7 @@ export class CombatManager {
       for (const u of this.units) {
         if (u.data.faction === Faction.RADIANT) {
           u.hp = u.maxHp;
-          u.mesh.visible = true;
+          if (u.mesh) u.mesh.visible = true;
         }
       }
       this._emitFloat(pos, 'FULL SQUAD HEAL!', 'heal');
@@ -4484,7 +4873,34 @@ export class CombatManager {
   updateSealState() {
     if (!this.dungeonFloor || !this.dungeonState) return;
     const keys = this.dungeonState.keys;
+    const required = this.dungeonState.requiredKeys ?? 2;
     const { sealMat } = this.dungeonState;
+
+    if (this.grid?.isNavWorld3D) {
+      if (keys >= required) {
+        this.dungeonState.sealBroken = true;
+        for (const se of this.dungeonState.sealEdges || []) {
+          se.sealed = false;
+          if (se.gateMesh) se.gateMesh.visible = false;
+        }
+        const antePod = this.pods.find((p) => p.role === 'ANTECHAMBER');
+        if (antePod && !antePod.shattered) {
+          antePod.shattered = true;
+          for (const e of antePod.enemies) {
+            e.armor = Math.max(0, e.armor - 2);
+            e.shield = 0;
+          }
+        }
+        this._log(`${keys}/${required} Keys claimed! Extraction Aether Seal SHATTERED — proceed to EXIT!`, 'player');
+      } else {
+        if (sealMat) {
+          sealMat.color?.setHex?.(0xf59e0b);
+          sealMat.opacity = 0.42;
+        }
+        this._log(`Aether Key (${keys}/${required}) claimed — retrieve remaining Key(s) to break Extraction Seal!`, 'system');
+      }
+      return;
+    }
 
     if (keys === 1) {
       sealMat.color.setHex(0xf59e0b);
@@ -4512,6 +4928,40 @@ export class CombatManager {
       }
       this._log('2 Keys claimed! Antechamber fortification SHATTERED (Cyan)!', 'player');
     }
+  }
+
+  checkFreeRoamWorldInteractions(leaderUnit) {
+    if (!this.grid?.isNavWorld3D || !leaderUnit?.mesh?.position || !this.dungeonState) {
+      return { claimedAny: false, reachedExit: false };
+    }
+    const lp = leaderUnit.mesh.position;
+    const lFootY = Math.max(0, lp.y - 0.9);
+    let claimedAny = false;
+
+    for (const rm of this.dungeonFloor?.rooms || []) {
+      const term = rm?.terminal;
+      if (!term || !term.unlocked || term.claimed || !term.pos) continue;
+      const dist = Math.hypot(lp.x - term.pos.x, lp.z - term.pos.z);
+      const dy = Math.abs(lFootY - (term.pos.y ?? 0));
+      if (dist <= 2.9 && dy <= 2.4) {
+        this.claimTerminal(rm, leaderUnit);
+        claimedAny = true;
+      }
+    }
+
+    const adjCaches = this.getAdjacentLootCaches(leaderUnit);
+    for (const cache of adjCaches) {
+      this._collectLootCache(cache, leaderUnit, 'Field Loot');
+    }
+
+    const ex = this.dungeonState.exitPos;
+    let reachedExit = false;
+    if (ex && (this.dungeonState.sealBroken || (this.dungeonState.requiredKeys ?? 0) === 0)) {
+      if (Math.hypot(lp.x - ex.x, lp.z - ex.z) <= 3.0 && Math.abs(lFootY - (ex.y ?? 0)) <= 2.4) {
+        reachedExit = true;
+      }
+    }
+    return { claimedAny, reachedExit };
   }
 
   activateMechanism(room, leaderUnit) {
@@ -4680,7 +5130,7 @@ export class CombatManager {
     const center = { x: centerWorld?.x ?? 0, y: centerWorld?.y ?? 0, z: centerWorld?.z ?? 0 };
     if (this.vfx?.spawnVolatilityRupture) {
       this.vfx.spawnVolatilityRupture(center, 5.5);
-    } else if (this.vfx) {
+    } else if (this.vfx?.spawnShockwave) {
       this.vfx.spawnShockwave(new THREE.Vector3(center.x, center.y + 0.1, center.z), 0xf43f5e, 5.0, 0.6);
     }
     if (this.onShake) this.onShake(0.25, 160);
@@ -4695,19 +5145,24 @@ export class CombatManager {
       if (v.mesh) this._emitFloat(v.mesh.position.clone(), `RUPTURE -${dmg}`, 'crit');
     }
 
-    // Break LOW cover and weaken HIGH cover near rupture core
-    const ts = this.grid?.tileSize || 2;
-    const gx0 = Math.floor(center.x / ts);
-    const gy0 = Math.floor(center.z / ts);
-    for (let dx = -2; dx <= 2; dx++) {
-      for (let dy = -2; dy <= 2; dy++) {
-        const tx = gx0 + dx;
-        const ty = gy0 + dy;
-        if (!this.grid?.inBounds?.(tx, ty)) continue;
-        if (Math.hypot(dx * ts, dy * ts) > 4.2) continue;
-        const c = this.grid.cells[tx][ty];
-        if (c.cover === CoverType.HALF) this.grid.destroyCoverAt(tx, ty);
-        else if (c.cover === CoverType.FULL) this.grid.shatterCoverAt(tx, ty);
+    // Break LOW cover and weaken HIGH cover near rupture core (+ collapse fragile bridges on NavWorld3D)
+    if (this.grid?.isNavWorld3D) {
+      this.grid.shatterObstaclesInRadius(center, 4.2);
+      this._handleNav3DBridgeCollapse(center, 4.2);
+    } else {
+      const ts = this.grid?.tileSize || 2;
+      const gx0 = Math.floor(center.x / ts);
+      const gy0 = Math.floor(center.z / ts);
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -2; dy <= 2; dy++) {
+          const tx = gx0 + dx;
+          const ty = gy0 + dy;
+          if (!this.grid?.inBounds?.(tx, ty)) continue;
+          if (Math.hypot(dx * ts, dy * ts) > 4.2) continue;
+          const c = this.grid.cells[tx][ty];
+          if (c.cover === CoverType.HALF) this.grid.destroyCoverAt(tx, ty);
+          else if (c.cover === CoverType.FULL) this.grid.shatterCoverAt(tx, ty);
+        }
       }
     }
     this.syncCoverAnchors();

@@ -154,6 +154,55 @@ export class FreeRoamController {
   materializeSquadAroundScout(grid = this.grid) {
     const scout = this.leader;
     if (!scout || !scout.mesh?.position) return [];
+    if (grid?.isNavWorld3D) {
+      this.singleScoutEnabled = false;
+      const aliveUnits = this.units.filter((u) => u && !u.isDead());
+      const lp = scout.mesh.position;
+      const leaderFoot = { x: lp.x, y: Math.max(0, lp.y - 0.9), z: lp.z };
+      scout.isHiddenInReserve = false;
+      scout.surfaceId = 'nav3d';
+      scout.mesh.visible = true;
+      const placed = [{ unit: scout, pos: { ...leaderFoot } }];
+
+      for (const u of aliveUnits) {
+        u.isHiddenInReserve = false;
+        u.surfaceId = 'nav3d';
+        if (u.mesh) u.mesh.visible = true;
+        if (u === scout) continue;
+
+        let chosen = null;
+        const radii = [2.0, 2.8, 3.6, 4.4];
+        outer: for (const r of radii) {
+          for (let k = 0; k < 12; k++) {
+            const ang = (k / 12) * Math.PI * 2 + 0.35;
+            const tx = leaderFoot.x + Math.cos(ang) * r;
+            const tz = leaderFoot.z + Math.sin(ang) * r;
+            const samp = grid.sampleWalkableSurface(tx, tz, leaderFoot.y, 1.5);
+            if (!samp || grid.isBlockedByObstacle(tx, samp.y, tz, u.bodyRadius ?? 0.45)) continue;
+            const cand = { x: tx, y: samp.y, z: tz };
+            if (!grid.isStraightPathWalkable(leaderFoot, cand, 0.32)) continue;
+            const tooClose = placed.some((p) => Math.hypot(p.pos.x - cand.x, p.pos.z - cand.z) < 1.25);
+            if (!tooClose) {
+              chosen = cand;
+              break outer;
+            }
+          }
+        }
+        if (!chosen) {
+          chosen = grid.resolveContinuousUnitCollision(
+            { x: leaderFoot.x + 1.4, y: leaderFoot.y, z: leaderFoot.z },
+            u.bodyRadius ?? 0.45,
+            placed.map((p) => ({ mesh: { position: { x: p.pos.x, y: p.pos.y + 0.9, z: p.pos.z } }, bodyRadius: 0.45 }))
+          );
+        }
+        if (u.mesh) u.mesh.position.set(chosen.x, chosen.y + 0.9, chosen.z);
+        const gp = grid.worldToGrid(chosen);
+        u.gridPos = { x: gp.x, y: gp.y };
+        u.setFacingAngle?.(scout.facingAngleDeg ?? 0, false);
+        placed.push({ unit: u, pos: chosen });
+      }
+      return aliveUnits;
+    }
     const sPos = scout.mesh.position;
     const sSurf = scout.surfaceId || 'surface_0';
     const ts = grid?.tileSize || 2;
@@ -481,6 +530,36 @@ export class FreeRoamController {
 
   setClickDestination(targetCell, worldPoint = null) {
     if (!this.active || !this.leader) return;
+    if (this.grid?.isNavWorld3D) {
+      const lp = this.leader.mesh.position;
+      const leaderFoot = { x: lp.x, y: Math.max(0, lp.y - 0.9), z: lp.z };
+      const destW = worldPoint
+        ? { x: worldPoint.x, y: worldPoint.y ?? leaderFoot.y, z: worldPoint.z }
+        : (targetCell?.worldPos || this.grid.gridToWorld(targetCell.x, targetCell.y));
+      const nav = this.grid.findNavPath(leaderFoot, destW, { unitRadius: 0.45 });
+      if (nav.reachable && nav.points.length >= 2) {
+        this.clickWaypoints = nav.points.slice(1).map((p) => ({
+          pos: new THREE.Vector3(p.x, p.y + 0.9, p.z),
+          groundY: p.y,
+          surfaceId: 'nav3d'
+        }));
+        const last = nav.points[nav.points.length - 1];
+        this.destMarker.position.set(last.x, last.y + 0.08, last.z);
+        this.destMarker.visible = true;
+      } else {
+        const samp = this.grid.sampleWalkableSurface(destW.x, destW.z, destW.y ?? leaderFoot.y, 2.0);
+        if (samp && !this.grid.isBlockedByObstacle(destW.x, samp.y, destW.z, 0.4) && this.grid.isStraightPathWalkable(leaderFoot, { x: destW.x, y: samp.y, z: destW.z }, 0.35)) {
+          this.clickWaypoints = [{
+            pos: new THREE.Vector3(destW.x, samp.y + 0.9, destW.z),
+            groundY: samp.y,
+            surfaceId: 'nav3d'
+          }];
+          this.destMarker.position.set(destW.x, samp.y + 0.08, destW.z);
+          this.destMarker.visible = true;
+        }
+      }
+      return;
+    }
     const startCell = {
       ...this.grid.worldToGrid(this.leader.mesh.position),
       surfaceId: this.leader.surfaceId || 'surface_0'
@@ -568,7 +647,9 @@ export class FreeRoamController {
 
   findBestFieldStrikeTarget(pods, preferredEnemy = null, attacker = this.leader) {
     if (!this.active || !attacker || attacker.isDead()) return null;
-    const maxWorldDist = this._getStrikeRangeTiles(attacker) * this.grid.tileSize;
+    const maxWorldDist = this._getStrikeRangeTiles(attacker) * (this.grid?.tileSize || 2.0);
+    const isNav3D = Boolean(this.grid?.isNavWorld3D);
+    const attPos = attacker.mesh.position;
 
     let bestTarget = null;
     let bestPod = null;
@@ -579,14 +660,22 @@ export class FreeRoamController {
       for (const enemy of pod.units) {
         if (enemy.isDead()) continue;
         if (preferredEnemy && enemy !== preferredEnemy) continue;
-        const dx = enemy.mesh.position.x - attacker.mesh.position.x;
-        const dz = enemy.mesh.position.z - attacker.mesh.position.z;
+        const dx = enemy.mesh.position.x - attPos.x;
+        const dz = enemy.mesh.position.z - attPos.z;
+        const dy = Math.abs(enemy.mesh.position.y - attPos.y);
         const horizDist = Math.hypot(dx, dz);
         if (horizDist > maxWorldDist) continue;
+        if (isNav3D && dy > 3.5) continue;
 
-        const attackerCell = this.grid.worldToGrid(attacker.mesh.position);
-        const enemyCell = this.grid.worldToGrid(enemy.mesh.position);
-        if (!this.grid.hasLineOfSight(attackerCell, enemyCell)) continue;
+        if (isNav3D) {
+          const aFoot = { x: attPos.x, y: Math.max(0, attPos.y - 0.9), z: attPos.z };
+          const eFoot = { x: enemy.mesh.position.x, y: Math.max(0, enemy.mesh.position.y - 0.9), z: enemy.mesh.position.z };
+          if (!this.grid.hasLineOfSight3D(aFoot, eFoot, this.grid.combatHazardZones)) continue;
+        } else {
+          const attackerCell = this.grid.worldToGrid(attPos);
+          const enemyCell = this.grid.worldToGrid(enemy.mesh.position);
+          if (!this.grid.hasLineOfSight(attackerCell, enemyCell)) continue;
+        }
 
         if (horizDist < bestDist) {
           bestDist = horizDist;
@@ -600,9 +689,11 @@ export class FreeRoamController {
   }
 
   _updateVisualTelegraphs(pods) {
-    const leaderCell = this.grid.worldToGrid(this.leader.mesh.position);
-    const leaderY = this.grid.getElevationY(leaderCell.x, leaderCell.y) + 0.05;
-    const rangeWorld = this._getStrikeRangeTiles() * this.grid.tileSize;
+    const isNav3D = Boolean(this.grid?.isNavWorld3D);
+    const leaderY = isNav3D
+      ? (this.leader.mesh.position.y - 0.9) + 0.06
+      : this.grid.getElevationY(this.grid.worldToGrid(this.leader.mesh.position).x, this.grid.worldToGrid(this.leader.mesh.position).y) + 0.05;
+    const rangeWorld = this._getStrikeRangeTiles() * (this.grid?.tileSize || 2.0);
 
     this.strikeRangeRing.position.set(this.leader.mesh.position.x, leaderY, this.leader.mesh.position.z);
     this.strikeRangeRing.scale.setScalar(rangeWorld);
@@ -612,13 +703,18 @@ export class FreeRoamController {
       this.destMarker.scale.setScalar(pulse);
       if (this.activePathLine) {
         const linePts = [
-          new THREE.Vector3(this.leader.mesh.position.x, leaderY + 0.04, this.leader.mesh.position.z)
+          new THREE.Vector3(this.leader.mesh.position.x, leaderY + 0.06, this.leader.mesh.position.z)
         ];
         for (const wp of this.clickWaypoints) {
           const p = wp.pos ?? wp;
-          const surf = wp.surfaceId || this.leader.surfaceId || 'surface_0';
-          const c = this.grid.worldToGrid(p);
-          const wy = this.grid.getElevationY(c.x, c.y, surf) + 0.09;
+          let wy;
+          if (isNav3D) {
+            wy = (wp.groundY ?? Math.max(0, p.y - 0.9)) + 0.14;
+          } else {
+            const surf = wp.surfaceId || this.leader.surfaceId || 'surface_0';
+            const c = this.grid.worldToGrid(p);
+            wy = this.grid.getElevationY(c.x, c.y, surf) + 0.09;
+          }
           linePts.push(new THREE.Vector3(p.x, wy, p.z));
         }
         this.activePathLine.geometry.dispose();
@@ -633,8 +729,9 @@ export class FreeRoamController {
     const match = this.findBestFieldStrikeTarget(pods);
     this.strikeTarget = match?.enemy || null;
     if (match) {
-      const eCell = this.grid.worldToGrid(match.enemy.mesh.position);
-      const eY = this.grid.getElevationY(eCell.x, eCell.y) + 0.07;
+      const eY = isNav3D
+        ? (match.enemy.mesh.position.y - 0.9) + 0.08
+        : this.grid.getElevationY(this.grid.worldToGrid(match.enemy.mesh.position).x, this.grid.worldToGrid(match.enemy.mesh.position).y) + 0.07;
       this.targetReticle.position.set(match.enemy.mesh.position.x, eY, match.enemy.mesh.position.z);
       const pulse = 1 + Math.sin(this._pulseTime * 8) * 0.12;
       this.targetReticle.scale.setScalar(pulse);
@@ -686,9 +783,14 @@ export class FreeRoamController {
     _step.copy(dir).multiplyScalar(this.moveSpeed * speedMult * dt);
     const pos = this.leader.mesh.position;
 
-    this.grid.moveWorldWithCollision(pos, _step.x, _step.z, this.leader);
-
-    this._syncElevationHeight(this.leader);
+    if (this.grid?.isNavWorld3D) {
+      this.grid.moveWorldWithCollision(pos, _step.x, _step.z, this.leader, this.leader.bodyRadius ?? 0.45);
+      const gp = this.grid.worldToGrid(pos);
+      this.leader.gridPos = { x: gp.x, y: gp.y };
+    } else {
+      this.grid.moveWorldWithCollision(pos, _step.x, _step.z, this.leader);
+      this._syncElevationHeight(this.leader);
+    }
     this._recordBreadcrumb(pos);
   }
 
@@ -718,15 +820,35 @@ export class FreeRoamController {
       _wpDelta.normalize();
       this.leaderFacing.copy(_wpDelta);
       this.leader?.faceWorldDirection?.(_wpDelta.x, _wpDelta.z);
-      pos.x += _wpDelta.x * step;
-      pos.z += _wpDelta.z * step;
+      if (this.grid?.isNavWorld3D) {
+        const moved = this.grid.moveWorldWithCollision(pos, _wpDelta.x * step, _wpDelta.z * step, this.leader, this.leader.bodyRadius ?? 0.45);
+        if (!moved) {
+          this.clickWaypoints = [];
+          this.destMarker.visible = false;
+        }
+      } else {
+        pos.x += _wpDelta.x * step;
+        pos.z += _wpDelta.z * step;
+      }
     }
 
-    this._syncElevationHeight(this.leader);
+    this._syncElevationHeight(this.leader, wp.groundY);
+    if (this.grid?.isNavWorld3D) {
+      const gp = this.grid.worldToGrid(pos);
+      this.leader.gridPos = { x: gp.x, y: gp.y };
+    }
     this._recordBreadcrumb(pos);
   }
 
-  _syncElevationHeight(unit) {
+  _syncElevationHeight(unit, refGroundY = null) {
+    if (this.grid?.isNavWorld3D) {
+      const refY = refGroundY ?? Math.max(0, unit.mesh.position.y - 0.9);
+      const samp = this.grid.sampleWalkableSurface(unit.mesh.position.x, unit.mesh.position.z, refY, 1.8);
+      if (!samp) return;
+      const targetY = samp.y + 0.9;
+      unit.mesh.position.y += (targetY - unit.mesh.position.y) * 0.35;
+      return;
+    }
     const c = this.grid.worldToGrid(unit.mesh.position);
     const surfId = unit.surfaceId || 'surface_0';
     const cell = this.grid.getCell(c.x, c.y, surfId);
