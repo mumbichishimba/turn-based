@@ -2,8 +2,14 @@ export const DUNGEON_FLOOR_TYPES = Object.freeze([
   {
     id: 'rivered_floors',
     name: 'Rivered Floors',
-    description: 'Carved channels, landmasses, and bank-to-bank bridges.',
+    description: 'Carved aqueducts, waterfalls, botanical troughs, and chasm-spanning bridges.',
     biome: 'orrery',
+    pbrTheme: 'mossy',
+    defaultTopology: 'branching',
+    defaultBridgeStyle: 'stone',
+    showcaseRooms: [
+      'room07', 'room29', 'room05', 'room25', 'room04', 'room01', 'room09', 'room10'
+    ],
     archetypes: [
       'chasm_causeway',
       'cliffside_bridge',
@@ -21,8 +27,14 @@ export const DUNGEON_FLOOR_TYPES = Object.freeze([
   {
     id: 'standard_patrol',
     name: 'Standard Patrol Strata',
-    description: 'Baseline multi-lane skirmishes with varied tactical cover.',
+    description: 'Balanced multi-tier gatehouses, bastions, cliff crossings, and sanctuaries.',
     biome: 'ruins',
+    pbrTheme: 'classic',
+    defaultTopology: 'branching',
+    defaultBridgeStyle: 'stone',
+    showcaseRooms: [
+      'room01', 'room02', 'room04', 'room05', 'room06', 'room11', 'room26', 'room27', 'room30', 'room32'
+    ],
     archetypes: [
       'pillared_hall',
       'overwatch_gallery',
@@ -35,8 +47,14 @@ export const DUNGEON_FLOOR_TYPES = Object.freeze([
   {
     id: 'cavernous_organic',
     name: 'Cavernous / Organic Strata',
-    description: 'Natural rock vaults, terraced ledges, and underground-forest formations.',
+    description: 'Steep rock spires, canyon cliff ledges, totem peaks, and suspended walkways.',
     biome: 'cliffside',
+    pbrTheme: 'badlands',
+    defaultTopology: 'diamond',
+    defaultBridgeStyle: 'wood',
+    showcaseRooms: [
+      'room11', 'room12', 'room13', 'room14', 'room15', 'room16', 'room17', 'room09', 'room25', 'room28'
+    ],
     archetypes: [
       'split_gorge',
       'cave_rubble_arena',
@@ -52,8 +70,14 @@ export const DUNGEON_FLOOR_TYPES = Object.freeze([
   {
     id: 'military_garrison',
     name: 'Military / Garrison Strata',
-    description: 'Fortified bastions, barracks, and breach lanes.',
+    description: 'Fortified watchtowers, armored bastions, relay outposts, and siege viaducts.',
     biome: 'ruins',
+    pbrTheme: 'obsidian',
+    defaultTopology: 'grid',
+    defaultBridgeStyle: 'stone',
+    showcaseRooms: [
+      'room01', 'room04', 'room06', 'room11', 'room24', 'room26', 'room27', 'room30', 'room18', 'room23'
+    ],
     archetypes: [
       'citadel_bastion',
       'overwatch_gallery',
@@ -72,8 +96,14 @@ export const DUNGEON_FLOOR_TYPES = Object.freeze([
   {
     id: 'research_runic_conduit',
     name: 'Research Lab / Runic Conduit Strata',
-    description: 'Elevated observation decks, conduits, and volatile vats.',
+    description: 'Observatories, holographic archives, Ziggurats, pumping stations, and foundries.',
     biome: 'sanctum',
+    pbrTheme: 'astral',
+    defaultTopology: 'hub',
+    defaultBridgeStyle: 'glow',
+    showcaseRooms: [
+      'room32', 'room10', 'room03', 'room07', 'room24', 'room25', 'room29', 'room02', 'room30'
+    ],
     archetypes: [
       'aether_lab_bastion',
       'conduit_vault',
@@ -91,8 +121,14 @@ export const DUNGEON_FLOOR_TYPES = Object.freeze([
   {
     id: 'catacomb_ossuary',
     name: 'Catacomb & Ossuary Floors',
-    description: 'Stacked burial galleries, crypts, and sarcophagus cover.',
+    description: 'Trap gauntlets, basalt crypts, lava spires, and volcanic bridge vaults.',
     biome: 'sanctum',
+    pbrTheme: 'volcanic',
+    defaultTopology: 'linear',
+    defaultBridgeStyle: 'mixed',
+    showcaseRooms: [
+      'room02', 'room18', 'room19', 'room20', 'room21', 'room22', 'room23', 'room26', 'room28', 'room31'
+    ],
     archetypes: [
       'siphon_crypt',
       'archive_library',
