@@ -39,14 +39,116 @@ export class Minimap {
     this.scale = this.canvas.width / hubLayout.width;
   }
 
-  renderTownHub(playerGridPos, grid) {
-    if (!this.ctx || !this.townHub || this.canvas.hidden || !grid?.cells) return;
+  _toCanvasTransform(wb, pad = 10) {
+    const w = this.canvas.width;
+    const h = this.canvas.height;
+    const minX = wb?.minX ?? -60;
+    const maxX = wb?.maxX ?? 60;
+    const minZ = wb?.minZ ?? -60;
+    const maxZ = wb?.maxZ ?? 60;
+    const spanX = Math.max(10, maxX - minX);
+    const spanZ = Math.max(10, maxZ - minZ);
+    const s = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanZ);
+    const ox = (w - spanX * s) * 0.5 - minX * s;
+    const oz = (h - spanZ * s) * 0.5 - minZ * s;
+    return {
+      s,
+      toX: (wx) => wx * s + ox,
+      toZ: (wz) => wz * s + oz
+    };
+  }
+
+  renderTownHub(playerPosOrCell, grid) {
+    if (!this.ctx || !this.townHub || this.canvas.hidden) return;
     const { ctx, canvas, scale, townHub } = this;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
 
     ctx.fillStyle = '#0f172a';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
+    if (townHub.isVeridianHaven || grid?.isNavWorld3D) {
+      const wb = townHub.bounds || townHub.worldBounds || { minX: -58, maxX: 58, minZ: -58, maxZ: 58 };
+      const { s, toX, toZ } = this._toCanvasTransform(wb, 8);
+
+      // Lush courtyard base + perimeter stonework
+      const left = toX(wb.minX);
+      const top = toZ(wb.minZ);
+      const rectW = (wb.maxX - wb.minX) * s;
+      const rectH = (wb.maxZ - wb.minZ) * s;
+      ctx.fillStyle = '#1f4d2e';
+      ctx.fillRect(left, top, rectW, rectH);
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(left, top, rectW, rectH);
+
+      // Grand cross avenues + central stone plaza
+      ctx.fillStyle = '#64748b';
+      ctx.fillRect(toX(-48), toZ(-5.5), 96 * s, 11 * s);
+      ctx.fillRect(toX(-5.5), toZ(-48), 11 * s, 96 * s);
+
+      // Elevated North Citadel terrace
+      ctx.fillStyle = '#78716c';
+      ctx.fillRect(toX(-24), toZ(-48), 48 * s, 16 * s);
+
+      // Fountain Plaza disc
+      ctx.fillStyle = '#cbd5e1';
+      ctx.beginPath();
+      ctx.arc(toX(0), toZ(0), 13 * s, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(toX(0), toZ(0), 4.6 * s, 0, Math.PI * 2);
+      ctx.fill();
+
+      // District footprints / landmarks
+      ctx.fillStyle = 'rgba(203, 213, 225, 0.25)';
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+      ctx.lineWidth = 1;
+      for (const d of townHub.districts || []) {
+        const b = d.bounds;
+        if (!b || d.id === 'courtyard') continue;
+        const dx = toX(b.minX);
+        const dz = toZ(b.minZ);
+        const dw = Math.max(4, (b.maxX - b.minX) * s);
+        const dh = Math.max(4, (b.maxZ - b.minZ) * s);
+        ctx.fillRect(dx, dz, dw, dh);
+        ctx.strokeRect(dx, dz, dw, dh);
+      }
+
+      // 8 interactive hub stations
+      ctx.font = 'bold 7px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const station of townHub.stations || []) {
+        const sp = station.pos || { x: station.cell?.x ?? 0, z: station.cell?.y ?? 0 };
+        const sx = toX(sp.x);
+        const sz = toZ(sp.z !== undefined ? sp.z : sp.y);
+        ctx.fillStyle = `#${(station.color ?? 0x38bdf8).toString(16).padStart(6, '0')}`;
+        ctx.beginPath();
+        ctx.arc(sx, sz, 4.6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#090d14';
+        ctx.fillText(station.code || station.title[0], sx, sz + 0.4);
+      }
+
+      // Player dot + outer halo
+      if (playerPosOrCell) {
+        const px = toX(playerPosOrCell.x ?? 0);
+        const pz = toZ(playerPosOrCell.z !== undefined ? playerPosOrCell.z : (playerPosOrCell.y ?? 0));
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(px, pz, 5.0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(px, pz, 3.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      return;
+    }
+
+    if (!grid?.cells) return;
     const cellPx = Math.max(1.6, scale + 0.35);
     const bounds = townHub.bounds || { minX: 0, maxX: grid.width - 1, minY: 0, maxY: grid.height - 1 };
 
@@ -87,9 +189,9 @@ export class Minimap {
       ctx.fillText(station.code || station.title[0], sx, sy + 0.4);
     }
 
-    if (playerGridPos) {
-      const px = (playerGridPos.x + 0.5) * scale;
-      const py = (playerGridPos.y + 0.5) * scale;
+    if (playerPosOrCell) {
+      const px = (playerPosOrCell.x + 0.5) * scale;
+      const py = ((playerPosOrCell.y ?? 0) + 0.5) * scale;
       ctx.strokeStyle = '#38bdf8';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
@@ -112,9 +214,9 @@ export class Minimap {
       return;
     }
     this.canvas.hidden = false;
-    this.scale = this.canvas.width / floor.width;
-    for (const room of floor.rooms) {
-      const isStart = room.role === 'START' || room.role === 'ENTRY';
+    this.scale = this.canvas.width / (floor.width || 120);
+    for (const room of floor.rooms || []) {
+      const isStart = room.role === 'START' || room.role === 'ENTRY' || room.isStart;
       this.roomStates.set(room.id, isStart ? 'DISCOVERED' : 'UNSEEN');
     }
   }
@@ -131,10 +233,146 @@ export class Minimap {
     }
   }
 
-  render(playerGridPos, activePods = [], grid = null) {
+  render(playerPos, activePods = [], grid = null) {
     if (!this.ctx || !this.floor || this.canvas.hidden) return;
     const { ctx, canvas, floor, scale } = this;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // Pure 3D NavWorld / Showcase floor vector minimap
+    if (floor.isShowcaseFloor || grid?.isNavWorld3D) {
+      ctx.fillStyle = '#0c1322';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      let wb = floor.worldBounds || grid?.worldBounds;
+      if (!wb && floor.rooms?.length) {
+        wb = { minX: Infinity, maxX: -Infinity, minZ: Infinity, maxZ: -Infinity };
+        for (const r of floor.rooms) {
+          const c = r.worldCenter || r.center || { x: 0, z: 0 };
+          const rad = r.footprintRadius || 16;
+          wb.minX = Math.min(wb.minX, c.x - rad);
+          wb.maxX = Math.max(wb.maxX, c.x + rad);
+          wb.minZ = Math.min(wb.minZ, (c.z ?? c.y ?? 0) - rad);
+          wb.maxZ = Math.max(wb.maxZ, (c.z ?? c.y ?? 0) + rad);
+        }
+      }
+      const { s, toX, toZ } = this._toCanvasTransform(wb || { minX: -60, maxX: 60, minZ: -60, maxZ: 60 }, 10);
+
+      // Sync room discovery states from NavWorld3D if available
+      if (grid?.discoveredRooms) {
+        for (const r of floor.rooms || []) {
+          if (grid.discoveredRooms.has(r.id) && this.roomStates.get(r.id) === 'UNSEEN') {
+            this.roomStates.set(r.id, 'DISCOVERED');
+          }
+        }
+      }
+
+      // Draw chasm bridges / corridors
+      const bridges = floor.bridges?.length ? floor.bridges : (floor.edges || []);
+      for (const b of bridges) {
+        const idA = b.roomA ?? b.a ?? b[0];
+        const idB = b.roomB ?? b.b ?? b[1];
+        const stA = this.roomStates.get(idA);
+        const stB = this.roomStates.get(idB);
+        if (!this.revealAll && stA === 'UNSEEN' && stB === 'UNSEEN') continue;
+
+        const rA = floor.rooms[idA];
+        const rB = floor.rooms[idB];
+        const pA = b.from || b.worldA || rA?.worldCenter || rA?.center;
+        const pB = b.to || b.worldB || rB?.worldCenter || rB?.center;
+        if (!pA || !pB) continue;
+
+        const isSealed = Boolean(b.sealed || b.isSealed || b.locked);
+        ctx.save();
+        ctx.strokeStyle = isSealed ? '#ef4444' : ((stA !== 'UNSEEN' && stB !== 'UNSEEN') ? '#64748b' : '#334155');
+        ctx.lineWidth = Math.max(2, (b.widthMeters || 3.4) * s * 0.72);
+        if (isSealed) ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(toX(pA.x), toZ(pA.z ?? pA.y ?? 0));
+        ctx.lineTo(toX(pB.x), toZ(pB.z ?? pB.y ?? 0));
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Draw discovered rooms + vertical tier rim
+      ctx.font = 'bold 9px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      for (const room of floor.rooms || []) {
+        const state = this.roomStates.get(room.id);
+        if (!this.revealAll && state === 'UNSEEN') continue;
+
+        const c = room.worldCenter || room.center || { x: 0, z: 0 };
+        const rad = Math.max(4, (room.footprintRadius || 15) * s * 0.78);
+        const cx = toX(c.x);
+        const cz = toZ(c.z ?? c.y ?? 0);
+        const role = room.role || 'COMBAT';
+
+        ctx.fillStyle = state === 'CLEARED' ? COLORS.CLEARED : (COLORS[role] || COLORS.COMBAT);
+        ctx.globalAlpha = state === 'CLEARED' ? 0.52 : 0.82;
+        ctx.beginPath();
+        ctx.roundRect ? ctx.roundRect(cx - rad, cz - rad, rad * 2, rad * 2, 4) : ctx.rect(cx - rad, cz - rad, rad * 2, rad * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1.0;
+
+        const elevY = room.elevationY ?? room.yOffset ?? 0;
+        ctx.strokeStyle = elevY >= 3.5 ? '#f8fafc' : (elevY >= 1.5 ? '#cbd5e1' : '#64748b');
+        ctx.lineWidth = elevY >= 3.5 ? 1.8 : 1.1;
+        ctx.stroke();
+
+        const badge = role === 'START' || role === 'ENTRY' ? 'S'
+          : role === 'EXIT' ? 'E'
+          : role === 'KEY_A' || role === 'KEY_B' ? 'K'
+          : role === 'BONUS' ? 'B'
+          : role === 'ANTECHAMBER' ? 'A'
+          : role === 'LANDMARK' ? 'L'
+          : '';
+        if (badge) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillText(badge, cx, cz);
+        }
+      }
+
+      // Draw Key / Bonus terminals
+      for (const term of floor.terminals || []) {
+        const rState = this.roomStates.get(term.roomId);
+        if (!this.revealAll && rState === 'UNSEEN') continue;
+        const tx = toX(term.pos?.x ?? term.x ?? 0);
+        const tz = toZ(term.pos?.z ?? term.z ?? 0);
+        ctx.fillStyle = term.claimed ? '#22c55e' : '#facc15';
+        ctx.fillText(term.claimed ? '✓' : (term.kind === 'KEY' ? 'K' : 'B'), tx, tz - 5);
+      }
+
+      // Draw visible enemies
+      ctx.fillStyle = COLORS.POD;
+      for (const pod of activePods) {
+        if (pod.defeated) continue;
+        const rState = pod.roomId !== undefined ? this.roomStates.get(pod.roomId) : 'DISCOVERED';
+        for (const u of pod.units || pod.enemies || []) {
+          if (!u || u.isDead?.() || !u.mesh?.position) continue;
+          const isVis = this.revealAll || grid?.isWorldPosVisible?.(u.mesh.position) || rState === 'DISCOVERED';
+          if (!isVis) continue;
+          ctx.beginPath();
+          ctx.arc(toX(u.mesh.position.x), toZ(u.mesh.position.z), 2.7, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Draw player arrow/dot
+      if (playerPos) {
+        const px = toX(playerPos.x ?? 0);
+        const pz = toZ(playerPos.z !== undefined ? playerPos.z : (playerPos.y ?? 0));
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(px, pz, 5.0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = COLORS.PLAYER;
+        ctx.beginPath();
+        ctx.arc(px, pz, 3.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      return;
+    }
 
     // Tile-level 3-Stage Fog of War rendering when grid is provided (vector fallback for huge 200x200..500x500 floors)
     if (grid && grid.cells && grid.width <= 128) {

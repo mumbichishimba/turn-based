@@ -59,6 +59,14 @@ const sceneCtrl = new SceneController(canvas, {
   onRightClick: cancelStagedAction
 });
 
+function syncWorldMode(mode = 'nav3d') {
+  const world = sceneCtrl.useWorldMode(mode);
+  if (typeof combatManager !== 'undefined' && combatManager) combatManager.setWorld(world);
+  if (typeof freeRoam !== 'undefined' && freeRoam) freeRoam.grid = world;
+  if (typeof patrolMgr !== 'undefined' && patrolMgr) patrolMgr.grid = world;
+  return world;
+}
+
 function triggerFreeRoamSoulTether() {
   if (gameMode !== 'FREE_ROAM') return false;
   const beltCarrier = combatManager.units.find(
@@ -388,7 +396,7 @@ debugOverlay = new DebugOverlay(sceneCtrl.scene, combatManager, freeRoam, {
       debugOverlay?._rebuildDebugGeometry?.();
       refreshCombatOverlaysOnly();
     } else if (actionId === 'load_courtyard') {
-      restartBattle('ruined_courtyard', hud.getMissionOptions(), 1);
+      restartBattle('preview:room04', hud.getMissionOptions(), 1);
     }
   }
 });
@@ -440,6 +448,9 @@ combatManager.onAttackResolved = (report) => {
 function enterDamageLabMode(playerKey = 'knight') {
   stagedAction = null;
   hud.closeMenuDrawer();
+  const pbrDrawer = document.getElementById('pbr-studio-drawer');
+  if (pbrDrawer) pbrDrawer.hidden = true;
+  document.getElementById('btn-pbr-studio')?.classList.remove('is-active');
   hud.setLiveStructureControl(false);
   hud.setStagedAction(null);
   hud.clearGhostTargetBadges();
@@ -447,6 +458,7 @@ function enterDamageLabMode(playerKey = 'knight') {
   hud.updateOverwatchAmbushBar({ visible: false });
   hud.updatePointerTooltip(null);
   sceneCtrl.clearOverlays();
+  syncWorldMode('lab_grid');
   debugOverlay?.clearTactical();
   sceneCtrl.vfx.reset();
   freeRoam.exitFreeRoam();
@@ -482,6 +494,7 @@ function exitDamageLabMode(reloadDungeon = false) {
   document.getElementById('btn-damage-lab')?.classList.remove('is-active');
   if (combatManager.damageLabMode) {
     combatManager.exitDamageLab();
+    syncWorldMode('nav3d');
     if (btnFowToggle) btnFowToggle.textContent = combatManager.fowDisabled ? 'FoW: Off' : 'FoW: On';
   }
   if (reloadDungeon) {
@@ -649,8 +662,13 @@ let _lastFoWCellKey = '';
 function updateFreeRoamVisibility(force = false) {
   const leader = freeRoam.leader;
   if (!leader) return;
-  const lc = sceneCtrl.grid.worldToGrid(leader.mesh.position);
-  const key = `${lc.x},${lc.y}`;
+  const lp = leader.mesh.position;
+  const key = sceneCtrl.grid?.isNavWorld3D
+    ? `${Math.round(lp.x)},${Math.round(lp.z)}`
+    : (() => {
+        const lc = sceneCtrl.grid.worldToGrid(lp);
+        return `${lc.x},${lc.y}`;
+      })();
   if (!force && key === _lastFoWCellKey) return;
   _lastFoWCellKey = key;
   const players = combatManager.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead());
@@ -681,9 +699,12 @@ function getNearbyTownStation(maxDistance = 5.2) {
   if (!leader || !townHubLayout) return null;
   let nearest = null;
   let nearestDistance = maxDistance;
+  const lFootY = leader.mesh.position.y - 0.9;
   for (const station of townHubLayout.stations) {
-    const worldPos = sceneCtrl.grid.gridToWorld(station.cell.x, station.cell.y);
-    if (Math.abs((leader.mesh.position.y - 0.9) - worldPos.y) > 1.5) continue;
+    const worldPos = sceneCtrl.grid?.isNavWorld3D && station.pos
+      ? station.pos
+      : sceneCtrl.grid.gridToWorld(station.cell.x, station.cell.y);
+    if (Math.abs(lFootY - (worldPos.y ?? 0)) > 2.4) continue;
     const distance = Math.hypot(
       leader.mesh.position.x - worldPos.x,
       leader.mesh.position.z - worldPos.z
@@ -709,9 +730,23 @@ let _lastTownElev = null;
 function updateTownHubDistrictReadout() {
   const leader = freeRoam.leader;
   if (!leader || !townHubLayout?.districts || gameMode !== 'TOWN_HUB') return;
+  if (townHubLayout.isVeridianHaven || sceneCtrl.grid?.isNavWorld3D) {
+    const x = leader.mesh.position.x;
+    const z = leader.mesh.position.z;
+    const match = townHubLayout.districts.find((d) => {
+      const b = d.bounds;
+      return b && x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ;
+    });
+    const id = match?.id || 'veridian_haven';
+    if (id !== _lastTownDistrictId) {
+      _lastTownDistrictId = id;
+      hud.setFloorReadout(match?.name || 'VERIDIAN HAVEN', match?.subtitle || 'GRAND HUB TOWN');
+    }
+    return;
+  }
   const lc = sceneCtrl.grid.worldToGrid(leader.mesh.position);
   const match = townHubLayout.districts.find(
-    (d) => lc.x >= d.rect.x1 && lc.x <= d.rect.x2 && lc.y >= d.rect.y1 && lc.y <= d.rect.y2
+    (d) => d.rect && lc.x >= d.rect.x1 && lc.x <= d.rect.x2 && lc.y >= d.rect.y1 && lc.y <= d.rect.y2
   );
   const id = match?.id || 'commons';
   if (id !== _lastTownDistrictId) {
@@ -723,6 +758,44 @@ function updateTownHubDistrictReadout() {
 function fastTravelToTownStation(station) {
   if (!station || !townHubLayout || gameMode !== 'TOWN_HUB') return;
   const grid = sceneCtrl.grid;
+  const players = combatManager.units.filter((u) => u.data.faction === Faction.RADIANT);
+  const leader = freeRoam.leader;
+
+  if (grid?.isNavWorld3D) {
+    const sp = station.pos || { x: 0, y: 0, z: 0 };
+    const offsets = [
+      [0, 0],
+      [-1.8, 1.5],
+      [1.8, 1.5],
+      [0, 2.4]
+    ];
+    let followerIdx = 1;
+    for (const unit of players) {
+      const off = unit === leader ? offsets[0] : (offsets[followerIdx++] || offsets[0]);
+      const wx = sp.x + off[0];
+      const wz = sp.z + off[1];
+      const samp = grid.sampleWalkableSurface?.(wx, wz, sp.y ?? 0, 2.4);
+      const wy = samp?.y ?? (sp.y ?? 0);
+      unit.mesh.position.set(wx, wy + 0.9, wz);
+      unit.surfaceId = 'nav3d';
+      unit.gridPos = grid.worldToGrid(unit.mesh.position);
+    }
+    freeRoam.clickWaypoints = [];
+    freeRoam.destMarker.visible = false;
+    if (leader) {
+      freeRoam.breadcrumbs = [{ pos: leader.mesh.position.clone(), surfaceId: 'nav3d' }];
+      sceneCtrl.snapCameraTarget(new THREE.Vector3(sp.x, sp.y ?? 0, sp.z));
+      sceneCtrl.vfx.spawnShockwave(leader.mesh.position, station.color || 0x38bdf8, 1.8, 0.42);
+      hud.renderUnitCard(leader);
+    }
+    _lastTownMapKey = `${Math.round(sp.x)},${Math.round(sp.z)}`;
+    _lastTownElev = Math.round(sp.y ?? 0);
+    updateTownHubDistrictReadout();
+    updateTownHubPrompt();
+    minimap.renderTownHub(sp, grid);
+    return;
+  }
+
   const targetElev = grid.getElevation(station.cell.x, station.cell.y);
   const offsets = [
     [0, 0],
@@ -746,8 +819,6 @@ function fastTravelToTownStation(station) {
   }
   if (validCells.length === 0) validCells.push({ x: station.cell.x, y: station.cell.y });
 
-  const players = combatManager.units.filter((u) => u.data.faction === Faction.RADIANT);
-  const leader = freeRoam.leader;
   let followerIdx = 1;
   for (const unit of players) {
     if (unit.gridPos && grid.inBounds(unit.gridPos.x, unit.gridPos.y)) {
@@ -785,7 +856,9 @@ function updateTownHubPrompt() {
     townInteractionPrompt.hidden = true;
     return;
   }
-  const position = sceneCtrl.grid.gridToWorld(station.cell.x, station.cell.y, 3.5);
+  const position = sceneCtrl.grid?.isNavWorld3D && station.pos
+    ? new THREE.Vector3(station.pos.x, (station.pos.y ?? 0) + 3.5, station.pos.z)
+    : sceneCtrl.grid.gridToWorld(station.cell.x, station.cell.y, 3.5);
   const screen = sceneCtrl.projectToScreen(position);
   townInteractionPrompt.textContent = `[E] ${station.title}`;
   townInteractionPrompt.style.left = `${Math.max(140, Math.min(window.innerWidth - 140, screen.x))}px`;
@@ -808,13 +881,14 @@ function syncTownHubParty(preserveHp = false) {
     existingRadiants.length === desiredKeys.length &&
     existingRadiants.every((u, idx) => u.data.archetype === desiredKeys[idx]);
 
+  const spawnList = townHubLayout.spawnPoints || townHubLayout.spawnCells;
   let players;
   if (!rosterMatches) {
     for (const unit of existingRadiants) {
       if (unit.gridPos) sceneCtrl.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null, unit.surfaceId || 'surface_0');
       unit.dispose();
     }
-    players = combatManager.createHubParty(townHubLayout.spawnCells);
+    players = combatManager.createHubParty(spawnList);
   } else {
     players = existingRadiants;
     combatManager.units = players;
@@ -835,17 +909,25 @@ function syncTownHubParty(preserveHp = false) {
   }
 
   players.forEach((unit, index) => {
-    const spawn = townHubLayout.spawnCells[index] || townHubLayout.spawnCells[0];
-    if (unit.gridPos && sceneCtrl.grid.inBounds(unit.gridPos.x, unit.gridPos.y)) {
-      if (sceneCtrl.grid.getOccupant(unit.gridPos.x, unit.gridPos.y, unit.surfaceId) === unit) {
-        sceneCtrl.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null, unit.surfaceId);
+    if (sceneCtrl.grid?.isNavWorld3D && townHubLayout.spawnPoints?.length) {
+      const sp = townHubLayout.spawnPoints[index] || townHubLayout.spawnPoints[0];
+      unit.mesh.position.set(sp.x, (sp.y ?? 0) + 0.9, sp.z);
+      unit.surfaceId = 'nav3d';
+      unit.gridPos = sceneCtrl.grid.worldToGrid(unit.mesh.position);
+      unit.mesh.visible = true;
+    } else {
+      const spawn = townHubLayout.spawnCells[index] || townHubLayout.spawnCells[0];
+      if (unit.gridPos && sceneCtrl.grid.inBounds(unit.gridPos.x, unit.gridPos.y)) {
+        if (sceneCtrl.grid.getOccupant(unit.gridPos.x, unit.gridPos.y, unit.surfaceId) === unit) {
+          sceneCtrl.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null, unit.surfaceId);
+        }
       }
+      unit.gridPos = { x: spawn.x, y: spawn.y };
+      unit.surfaceId = 'surface_0';
+      unit.mesh.position.copy(sceneCtrl.grid.gridToWorld(spawn.x, spawn.y, 0.9));
+      unit.mesh.visible = true;
+      sceneCtrl.grid.setOccupant(spawn.x, spawn.y, unit);
     }
-    unit.gridPos = { x: spawn.x, y: spawn.y };
-    unit.surfaceId = 'surface_0';
-    unit.mesh.position.copy(sceneCtrl.grid.gridToWorld(spawn.x, spawn.y, 0.9));
-    unit.mesh.visible = true;
-    sceneCtrl.grid.setOccupant(spawn.x, spawn.y, unit);
   });
 
   freeRoam.setUnits(players);
@@ -867,6 +949,7 @@ function enterTownHub() {
   hud.updatePouchPill(combatManager.expeditionPouch);
   sceneCtrl.vfx.reset();
   sceneCtrl.clearOverlays();
+  syncWorldMode('nav3d');
 
   for (const unit of combatManager.units) {
     if (unit.data.faction !== Faction.RADIANT) unit.dispose();
@@ -886,24 +969,26 @@ function enterTownHub() {
   hud.updateOverwatchAmbushBar({ visible: false });
   hud.updatePointerTooltip(null);
   sceneCtrl.panKeysEnabled = false;
-  const spawn = townHubLayout.spawnCells[0];
-  const camFocus = sceneCtrl.grid.gridToWorld(spawn.x, spawn.y, 0);
+  const sp = townHubLayout.spawnPoints?.[0];
+  const spawn = townHubLayout.spawnCells?.[0] || { x: 0, y: 7 };
+  const camFocus = sp ? new THREE.Vector3(sp.x, sp.y ?? 0, sp.z) : sceneCtrl.grid.gridToWorld(spawn.x, spawn.y, 0);
   sceneCtrl.desiredTarget.copy(camFocus);
   sceneCtrl.cameraTarget.copy(camFocus);
-  sceneCtrl.desiredRadius = 56;
-  sceneCtrl.currentRadius = 56;
+  sceneCtrl.desiredRadius = townHubLayout.isVeridianHaven ? 62 : 56;
+  sceneCtrl.currentRadius = sceneCtrl.desiredRadius;
   sceneCtrl.desiredPitch = Math.PI * 38 / 180;
   sceneCtrl.cameraPitch = sceneCtrl.desiredPitch;
   minimap.setTownHub(townHubLayout);
-  minimap.renderTownHub(spawn, sceneCtrl.grid);
+  minimap.renderTownHub(sp || spawn, sceneCtrl.grid);
   document.getElementById('app')?.classList.remove('has-ambush-dock');
   document.getElementById('app')?.classList.add('is-town-hub');
   if (townInteractionPrompt) townInteractionPrompt.hidden = true;
   hud.renderRelicPills([]);
   hud.renderTownHub(freeRoam.leader, players, townHubLayout.stations, fastTravelToTownStation);
+  syncPbrStudioFromWorld();
   _lastTownDistrictId = '';
-  _lastTownMapKey = `${spawn.x},${spawn.y}`;
-  _lastTownElev = sceneCtrl.grid.getElevation(spawn.x, spawn.y);
+  _lastTownMapKey = sp ? `${Math.round(sp.x)},${Math.round(sp.z)}` : `${spawn.x},${spawn.y}`;
+  _lastTownElev = sp ? Math.round(sp.y ?? 0) : sceneCtrl.grid.getElevation(spawn.x, spawn.y);
   gameMode = 'TOWN_HUB';
   updateTownHubDistrictReadout();
 }
@@ -946,7 +1031,8 @@ async function triggerCombatFromRoam(encounter) {
 
   // Hard 2-pod active combat cap: merge at most 1 nearest other ALERT pod; disengage any 3rd+
   // Only nearby ALERT pods (those that also noticed the player) join; far-away pods never do.
-  const otherAlert = selectMergePods(patrolMgr.pods, encounter.pod, leaderPos, MERGE_RADIUS_TILES * sceneCtrl.grid.tileSize, 99);
+  const tileM = sceneCtrl.grid?.isNavWorld3D ? 2.0 : (sceneCtrl.grid.tileSize || 2.0);
+  const otherAlert = selectMergePods(patrolMgr.pods, encounter.pod, leaderPos, MERGE_RADIUS_TILES * tileM, 99);
 
   const extraPods = otherAlert.slice(0, 1);
   for (const ep of extraPods) ep.inCombat = true;
@@ -965,7 +1051,12 @@ async function triggerCombatFromRoam(encounter) {
 }
 
 function restartBattle(room, opts, wave = 1) {
+  if (room === 'town_hub') {
+    enterTownHub();
+    return;
+  }
   const isFixedLandmark = room === 'fixed_structure' || (typeof room === 'string' && room.startsWith('landmark:'));
+  const isShowcaseSingle = typeof room === 'string' && room.startsWith('preview:');
   exitDamageLabMode(false);
   stagedAction = null;
   hud.setStagedAction(null);
@@ -975,21 +1066,28 @@ function restartBattle(room, opts, wave = 1) {
   sceneCtrl.clearOverlays();
   debugOverlay?.clearTactical();
   sceneCtrl.vfx.reset();
+  syncWorldMode('nav3d');
   document.getElementById('app')?.classList.remove('is-town-hub');
   if (townInteractionPrompt) townInteractionPrompt.hidden = true;
   sceneCtrl.setLightingPreset('dungeon');
-  sceneCtrl.desiredRadius = (isFixedLandmark || room === 'ruined_courtyard') ? 52 : 42;
+  sceneCtrl.desiredRadius = opts?.dungeonSize === '500x500'
+    ? 58
+    : opts?.dungeonSize === '300x300'
+    ? 52
+    : (isFixedLandmark || room === 'ruined_courtyard' || isShowcaseSingle)
+    ? 48
+    : 44;
   sceneCtrl.currentRadius = sceneCtrl.desiredRadius;
   sceneCtrl.desiredPitch = Math.atan(1 / Math.SQRT2);
   sceneCtrl.cameraPitch = sceneCtrl.desiredPitch;
   const { playerUnits, pods, floor } = combatManager.setupRoamArena(room, opts, wave);
   hud.setLiveStructureControl(isFixedLandmark, combatManager.activeStructureId || 'ziggurat');
-  if (isFixedLandmark && hud.selectRoomType) {
-    hud.selectRoomType.value = 'fixed_structure';
-    hud.selectedRoom = 'fixed_structure';
-  } else if (room === 'ruined_courtyard' && hud.selectRoomType) {
-    hud.selectRoomType.value = 'ruined_courtyard';
-    hud.selectedRoom = 'ruined_courtyard';
+  if (hud.selectRoomType) {
+    const syncVal = isFixedLandmark ? 'fixed_structure' : room;
+    if ([...hud.selectRoomType.options].some((o) => o.value === syncVal)) {
+      hud.selectRoomType.value = syncVal;
+      hud.selectedRoom = syncVal;
+    }
   }
   hud.updatePouchPill(combatManager.expeditionPouch);
   minimap.revealAll = Boolean(combatManager.fowDisabled);
@@ -999,6 +1097,7 @@ function restartBattle(room, opts, wave = 1) {
   patrolMgr.initPods(pods);
   minimap.setFloor(floor);
   minimap.render(floor?.playerSpawn, patrolMgr.pods, sceneCtrl.grid);
+  syncPbrStudioFromWorld();
   enterFreeRoamMode();
 }
 
@@ -1172,14 +1271,59 @@ function triggerConsumable(cid = null) {
   selectMode(`consumable:${chosenId}`);
 }
 
+function findCachedTarget(cell, worldPoint = null) {
+  if (!cell) return null;
+  const exact = sceneCtrl.cachedTargets.get(`${cell.x},${cell.y}`);
+  if (exact) return exact;
+  if (!sceneCtrl.grid?.isNavWorld3D || !worldPoint) return null;
+  let best = null;
+  let bestDist = 1.85;
+  for (const entry of sceneCtrl.cachedTargets.values()) {
+    const p = entry?.unit?.mesh?.position;
+    if (!p) continue;
+    const d = Math.hypot(p.x - worldPoint.x, p.z - worldPoint.z);
+    const dy = Math.abs(p.y - worldPoint.y);
+    if (d <= bestDist && dy <= 2.6) {
+      bestDist = d;
+      best = entry;
+    }
+  }
+  return best;
+}
+
 function buildCandidateAction(cell, worldPoint = null) {
   const unit = combatManager.activeUnit;
   if (!unit) return null;
   const key = `${cell.x},${cell.y}`;
+  const isNav3D = Boolean(sceneCtrl.grid?.isNavWorld3D);
   const originW = unit.mesh?.position || sceneCtrl.grid.gridToWorld(unit.gridPos.x, unit.gridPos.y, 0.9, unit.surfaceId);
+  const cachedHit = findCachedTarget(cell, worldPoint);
 
-  if (inputMode === 'move' && unit.canMove && !unit.hasMovedThisTurn && !unit.hasStatus(StatusType.IMMOBILIZED) && !sceneCtrl.cachedTargets.has(key)) {
-    if (worldPoint) {
+  if (inputMode === 'move' && unit.canMove && !unit.hasMovedThisTurn && !unit.hasStatus(StatusType.IMMOBILIZED) && !cachedHit) {
+    if (isNav3D && worldPoint) {
+      const distMeters = Math.hypot(worldPoint.x - originW.x, worldPoint.z - originW.z);
+      const maxMeters = unit.getMaxMoveMeters ? unit.getMaxMoveMeters(combatManager.hazardZones) : Number(unit.maxMoveMeters ?? 8.0);
+      const walkable = sceneCtrl.grid.canMoveWorldPos(originW, worldPoint, unit.bodyRadius ?? 0.45);
+      if (walkable && distMeters >= 0.25 && distMeters <= maxMeters + 0.35) {
+        const nav = sceneCtrl.grid.findNavPath(originW, worldPoint, {
+          maxMeters: maxMeters + 0.25,
+          unitRadius: unit.bodyRadius ?? 0.45
+        });
+        if (nav.reachable && nav.points.length >= 2) {
+          return {
+            type: 'move',
+            originWorld: { x: originW.x, y: originW.y - 0.9, z: originW.z },
+            worldPath: nav.points,
+            worldDestination: { x: worldPoint.x, y: worldPoint.y, z: worldPoint.z },
+            surfaceId: 'nav3d',
+            apCost: 0,
+            targetCell: { ...cell },
+            atDelay: 0,
+            label: `Move ${nav.lengthMeters.toFixed(1)}m (0 AP)`
+          };
+        }
+      }
+    } else if (worldPoint) {
       const distMeters = Math.hypot(worldPoint.x - originW.x, worldPoint.z - originW.z);
       const maxMeters = unit.getMaxMoveMeters ? unit.getMaxMoveMeters(combatManager.hazardZones) : Number(unit.maxMoveMeters ?? 8.0);
       const gCell = sceneCtrl.grid.getCell(cell.x, cell.y, cell.surfaceId || unit.surfaceId);
@@ -1197,7 +1341,7 @@ function buildCandidateAction(cell, worldPoint = null) {
         };
       }
     }
-    if (sceneCtrl.cachedReachable.has(key)) {
+    if (!isNav3D && sceneCtrl.cachedReachable.has(key)) {
       const path = sceneCtrl.grid.getMovePath(unit.gridPos, cell, unit.getEffectiveMoveRange());
       if (path.length <= 1) return null;
       return {
@@ -1238,8 +1382,8 @@ function buildCandidateAction(cell, worldPoint = null) {
     };
   }
 
-  if ((inputMode === 'projectile' || inputMode === 'melee' || (inputMode === 'move' && sceneCtrl.cachedTargets.has(key))) && sceneCtrl.cachedTargets.has(key)) {
-    const { unit: targetUnit, movePath } = sceneCtrl.cachedTargets.get(key);
+  if ((inputMode === 'projectile' || inputMode === 'melee' || (inputMode === 'move' && cachedHit)) && cachedHit) {
+    const { unit: targetUnit, movePath } = cachedHit;
     const useMeleeId = unit.getBasicMeleeId();
     const attackId = inputMode === 'projectile' ? unit.getBasicProjectileId() : useMeleeId;
     const atk = BASIC_ATTACKS[attackId];
@@ -1264,50 +1408,99 @@ function buildCandidateAction(cell, worldPoint = null) {
     };
   }
 
-  if (inputMode.startsWith('skill:') && sceneCtrl.cachedTargets.has(key)) {
+  if (inputMode.startsWith('skill:')) {
     const skillId = inputMode.slice(6);
     const skill = SKILLS[skillId];
-    const { unit: targetUnit, cell: targetCell, movePath } = sceneCtrl.cachedTargets.get(key);
-    const effAoe = (skill.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0);
-    const nonMageAt = Boolean(skill.isTrophy && !unit.isMagicCapable) ? 15 : 0;
-    if (movePath) {
+    if (skill && cachedHit) {
+      const { unit: targetUnit, cell: targetCell, movePath } = cachedHit;
+      const effAoe = (skill.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0);
+      const nonMageAt = Boolean(skill.isTrophy && !unit.isMagicCapable) ? 15 : 0;
+      if (movePath) {
+        return {
+          type: 'move_and_attack',
+          path: movePath,
+          skillId,
+          targetCell,
+          targetUnit,
+          atDelay: 15 + 25 + nonMageAt,
+          label: `Move + ${skill.name} → ${targetUnit.data.name}`
+        };
+      }
       return {
-        type: 'move_and_attack',
-        path: movePath,
+        type: 'skill',
         skillId,
         targetCell,
         targetUnit,
-        atDelay: 15 + 25 + nonMageAt,
-        label: `Move + ${skill.name} → ${targetUnit.data.name}`
+        aoeRadius: effAoe,
+        atDelay: (skill.apCost >= 2 ? 40 : 25) + nonMageAt,
+        label: `${skill.name}${targetUnit ? ` → ${targetUnit.data.name}` : ''}`
       };
     }
-    return {
-      type: 'skill',
-      skillId,
-      targetCell,
-      targetUnit,
-      aoeRadius: effAoe,
-      atDelay: (skill.apCost >= 2 ? 40 : 25) + nonMageAt,
-      label: `${skill.name}${targetUnit ? ` → ${targetUnit.data.name}` : ''}`
-    };
+    if (skill && isNav3D && worldPoint && (skill.targetType === TargetType.GROUND_AOE || skill.targetType === TargetType.EMPTY_TILE)) {
+      const rangeBonus = unit.getEffectiveRangeBonus ? unit.getEffectiveRangeBonus(skill) : 0;
+      const maxR = (skill.range + rangeBonus) * 2.0 + 0.6;
+      const distM = Math.hypot(worldPoint.x - originW.x, worldPoint.z - originW.z);
+      const okSurface = skill.targetType !== TargetType.EMPTY_TILE || sceneCtrl.grid.canMoveWorldPos(originW, worldPoint, unit.bodyRadius ?? 0.45);
+      const okLos = !skill.requiresLos || sceneCtrl.grid.hasLineOfSight3D(originW, worldPoint, combatManager.hazardZones);
+      if (distM <= maxR && distM >= 0.4 && okSurface && okLos) {
+        const effAoe = (skill.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0);
+        const nonMageAt = Boolean(skill.isTrophy && !unit.isMagicCapable) ? 15 : 0;
+        return {
+          type: 'skill',
+          skillId,
+          targetCell: { ...cell },
+          targetWorld: { x: worldPoint.x, y: worldPoint.y, z: worldPoint.z },
+          targetUnit: null,
+          aoeRadius: effAoe,
+          atDelay: (skill.apCost >= 2 ? 40 : 25) + nonMageAt,
+          label: `${skill.name}`
+        };
+      }
+    }
   }
 
-  if (inputMode.startsWith('consumable:') && sceneCtrl.cachedTargets.has(key)) {
+  if (inputMode.startsWith('consumable:')) {
     const cid = inputMode.slice(11);
     const item = CONSUMABLES[cid];
     if (!item) return null;
-    const { unit: targetUnit, cell: targetCell } = sceneCtrl.cachedTargets.get(key);
-    const apCost = unit.getConsumableApCost ? unit.getConsumableApCost(cid) : (item.apCost ?? 1);
-    const nonMageAt = Boolean(item.isMagicRelic && !unit.isMagicCapable) ? 15 : 0;
-    return {
-      type: 'consumable',
-      consumableId: cid,
-      targetCell,
-      targetUnit,
-      aoeRadius: item.aoeRadius ?? 0,
-      atDelay: (apCost >= 2 ? 25 : apCost === 0 ? 0 : 15) + nonMageAt,
-      label: `${item.name}${targetUnit ? ` → ${targetUnit.data.name}` : ` (${targetCell.x}, ${targetCell.y})`}`
-    };
+    if (cachedHit) {
+      const { unit: targetUnit, cell: targetCell } = cachedHit;
+      const apCost = unit.getConsumableApCost ? unit.getConsumableApCost(cid) : (item.apCost ?? 1);
+      const nonMageAt = Boolean(item.isMagicRelic && !unit.isMagicCapable) ? 15 : 0;
+      return {
+        type: 'consumable',
+        consumableId: cid,
+        targetCell,
+        targetUnit,
+        aoeRadius: item.aoeRadius ?? 0,
+        atDelay: (apCost >= 2 ? 25 : apCost === 0 ? 0 : 15) + nonMageAt,
+        label: `${item.name}${targetUnit ? ` → ${targetUnit.data.name}` : ` (${targetCell.x}, ${targetCell.y})`}`
+      };
+    }
+    if (
+      isNav3D &&
+      worldPoint &&
+      item.targetType !== 'ALLY' &&
+      item.targetType !== 'DOWNED_ALLY' &&
+      item.targetType !== 'SELF' &&
+      item.targetType !== 'OUT_OF_COMBAT'
+    ) {
+      const distM = Math.hypot(worldPoint.x - originW.x, worldPoint.z - originW.z);
+      if (distM <= (item.range ?? 3) * 2.0 + 0.6 && distM >= 0.4) {
+        const apCost = unit.getConsumableApCost ? unit.getConsumableApCost(cid) : (item.apCost ?? 1);
+        const nonMageAt = Boolean(item.isMagicRelic && !unit.isMagicCapable) ? 15 : 0;
+        return {
+          type: 'consumable',
+          consumableId: cid,
+          targetCell: { ...cell },
+          targetWorld: { x: worldPoint.x, y: worldPoint.y, z: worldPoint.z },
+          targetUnit: null,
+          aoeRadius: item.aoeRadius ?? 0,
+          atDelay: (apCost >= 2 ? 25 : apCost === 0 ? 0 : 15) + nonMageAt,
+          label: `${item.name}`
+        };
+      }
+    }
   }
 
   if (inputMode === 'loot_cache' && sceneCtrl.cachedTargets.has(key)) {
@@ -1325,9 +1518,15 @@ function buildCandidateAction(cell, worldPoint = null) {
 
 function handleTileClick(cell, worldPoint = null) {
   if (gameMode === 'TOWN_HUB') {
-    const station = townHubLayout?.stations.find((item) =>
-      item.cell.x === cell.x && item.cell.y === cell.y
-    );
+    const station = sceneCtrl.grid?.isNavWorld3D && worldPoint
+      ? townHubLayout?.stations.find((item) =>
+          item.pos &&
+          Math.hypot(item.pos.x - worldPoint.x, item.pos.z - worldPoint.z) <= 2.8 &&
+          Math.abs((item.pos.y ?? 0) - ((worldPoint.y ?? 0.9) - 0.9)) <= 2.4
+        )
+      : townHubLayout?.stations.find((item) =>
+          item.cell.x === cell.x && item.cell.y === cell.y
+        );
     if (station && getNearbyTownStation()?.id === station.id) {
       interactWithTownStation(station);
       return;
@@ -1378,18 +1577,28 @@ function handleTileClick(cell, worldPoint = null) {
       if (pod.defeated || pod.inCombat) continue;
       for (const enemy of pod.units) {
         if (enemy.isDead()) continue;
+        if (sceneCtrl.grid?.isNavWorld3D && worldPoint && enemy.mesh?.position) {
+          if (
+            Math.hypot(enemy.mesh.position.x - worldPoint.x, enemy.mesh.position.z - worldPoint.z) <= 1.85 &&
+            Math.abs(enemy.mesh.position.y - worldPoint.y) <= 2.6
+          ) {
+            if (freeRoam.attemptAmbushStrike(patrolMgr.pods, enemy)) return;
+          }
+        }
         const enemyCell = sceneCtrl.grid.worldToGrid(enemy.mesh.position);
         if (
           enemyCell.x === cell.x &&
           enemyCell.y === cell.y &&
-          (enemy.surfaceId || 'surface_0') === (cell.surfaceId || 'surface_0')
+          (sceneCtrl.grid?.isNavWorld3D || (enemy.surfaceId || 'surface_0') === (cell.surfaceId || 'surface_0'))
         ) {
           if (freeRoam.attemptAmbushStrike(patrolMgr.pods, enemy)) return;
         }
       }
     }
     runAmbushAction(() => freeRoam.moveAmbushUnit(
-      { x: cell.x, y: cell.y, surfaceId: cell.surfaceId || freeRoam.ambushUnit?.surfaceId },
+      worldPoint && sceneCtrl.grid?.isNavWorld3D
+        ? { x: worldPoint.x, y: worldPoint.y, z: worldPoint.z, surfaceId: 'nav3d' }
+        : { x: cell.x, y: cell.y, surfaceId: cell.surfaceId || freeRoam.ambushUnit?.surfaceId },
       patrolMgr.getSetupEnemies()
     ));
     return;
@@ -1401,6 +1610,14 @@ function handleTileClick(cell, worldPoint = null) {
       if (pod.defeated) continue;
       for (const enemy of pod.units) {
         if (enemy.isDead()) continue;
+        if (sceneCtrl.grid?.isNavWorld3D && worldPoint && enemy.mesh?.position) {
+          if (
+            Math.hypot(enemy.mesh.position.x - worldPoint.x, enemy.mesh.position.z - worldPoint.z) <= 1.85 &&
+            Math.abs(enemy.mesh.position.y - worldPoint.y) <= 2.6
+          ) {
+            if (freeRoam.attemptFieldStrike(patrolMgr.pods, enemy)) return;
+          }
+        }
         const ec = sceneCtrl.grid.worldToGrid(enemy.mesh.position);
         if (ec.x === cell.x && ec.y === cell.y) {
           if (freeRoam.attemptFieldStrike(patrolMgr.pods, enemy)) return;
@@ -1431,9 +1648,12 @@ function handleTileClick(cell, worldPoint = null) {
   if (
     stagedAction &&
     ((stagedAction.targetCell.x === cell.x && stagedAction.targetCell.y === cell.y) ||
-      (stagedAction.targetWorld &&
+      ((stagedAction.targetWorld || stagedAction.worldDestination) &&
         worldPoint &&
-        Math.hypot(stagedAction.targetWorld.x - worldPoint.x, stagedAction.targetWorld.z - worldPoint.z) < 1.5))
+        Math.hypot(
+          (stagedAction.targetWorld || stagedAction.worldDestination).x - worldPoint.x,
+          (stagedAction.targetWorld || stagedAction.worldDestination).z - worldPoint.z
+        ) < 1.5))
   ) {
     commitStagedAction();
     return;
@@ -1487,6 +1707,8 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
     return;
   }
 
+  const isNav3D = Boolean(sceneCtrl.grid?.isNavWorld3D);
+
   if (gameMode === 'OVERWATCH_AMBUSH') {
     const radiants = combatManager.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead());
     const idx = freeRoam.overwatchAmbush?.aimIndex ?? 0;
@@ -1506,13 +1728,21 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
   if (gameMode === 'AMBUSH_SETUP') {
     const unit = freeRoam.ambushUnit;
     if (!unit || ambushTurnBusy || freeRoam.ambushSetup.actedIds.has(unit.id)) return;
+    const wp = worldPoint || sceneCtrl.grid.gridToWorld(cell.x, cell.y, 0.9, cell.surfaceId || unit.surfaceId || 'surface_0');
+    if (isNav3D) {
+      const maxM = unit.getEffectiveMoveRange() * 2.0;
+      const nav = sceneCtrl.grid.findNavPath(unit.mesh.position, wp, { maxMeters: maxM, unitRadius: unit.bodyRadius ?? 0.38 });
+      if (nav.reachable && nav.points.length >= 2) {
+        sceneCtrl.showHoverWorldLinePath(nav.points);
+      }
+      return;
+    }
     const options = freeRoam.getAmbushMoveOptions(patrolMgr.getSetupEnemies());
     if (!options.some((candidate) =>
       candidate.x === cell.x &&
       candidate.y === cell.y &&
       (candidate.surfaceId || 'surface_0') === (cell.surfaceId || unit.surfaceId || 'surface_0')
     )) return;
-    const wp = worldPoint || sceneCtrl.grid.gridToWorld(cell.x, cell.y, 0.9, cell.surfaceId || unit.surfaceId || 'surface_0');
     const start = {
       ...sceneCtrl.grid.worldToGrid(unit.mesh.position),
       surfaceId: unit.surfaceId || 'surface_0'
@@ -1536,15 +1766,22 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       summary: `FREE EXPLORE · (${wp.x.toFixed(1)}m, ${wp.z.toFixed(1)}m) · Suspicion ${patrolMgr.getMaxSuspicionPct()}%`
     });
     const leader = freeRoam.leader;
-    if (!leader || !sceneCtrl.grid.isCellExplored(cell.x, cell.y)) {
+    const isExplored = isNav3D ? sceneCtrl.grid.isWorldPosExplored(wp) : sceneCtrl.grid.isCellExplored(cell.x, cell.y);
+    if (!leader || !isExplored) {
       sceneCtrl.clearHover();
       return;
     }
     const surf = leader.surfaceId || 'surface_0';
+    const wpFootY = (wp.y ?? leader.mesh.position.y) - 0.9;
     let nearestSnap = null;
     let bestSnapDist = 2.5;
     for (const a of combatManager.coverAnchors || []) {
-      if (!a || a.destroyed || (a.gridPos?.surfaceId || 'surface_0') !== surf) continue;
+      if (!a || a.destroyed) continue;
+      if (isNav3D) {
+        if (Math.abs((a.snapPosition?.y ?? 0) - wpFootY) > 2.4) continue;
+      } else if ((a.gridPos?.surfaceId || 'surface_0') !== surf) {
+        continue;
+      }
       const d = Math.hypot(a.snapPosition.x - wp.x, a.snapPosition.z - wp.z);
       if (d <= (a.snapRadiusMeters ?? 2.5) && d < bestSnapDist) {
         bestSnapDist = d;
@@ -1552,6 +1789,20 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       }
     }
     const endWp = nearestSnap?.snapPosition || wp;
+    if (isNav3D) {
+      const nav = sceneCtrl.grid.findNavPath(leader.mesh.position, endWp, { unitRadius: leader.bodyRadius ?? 0.38 });
+      if (nav.reachable && nav.points.length >= 2) {
+        sceneCtrl.showHoverWorldLinePath(nav.points, { snapAnchor: nearestSnap });
+      } else if (
+        sceneCtrl.grid.canMoveWorldPos(leader.mesh.position, wp, leader.bodyRadius ?? 0.38) &&
+        Math.hypot(endWp.x - leader.mesh.position.x, endWp.z - leader.mesh.position.z) >= 0.35
+      ) {
+        sceneCtrl.showHoverWorldLinePath([leader.mesh.position, endWp], { snapAnchor: nearestSnap });
+      } else {
+        sceneCtrl.clearHover();
+      }
+      return;
+    }
     const startCell = {
       ...sceneCtrl.grid.worldToGrid(leader.mesh.position),
       surfaceId: surf
@@ -1578,6 +1829,20 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
     const leader = freeRoam.leader;
     if (!leader) return;
     const wp = worldPoint || sceneCtrl.grid.gridToWorld(cell.x, cell.y, 0.9, cell.surfaceId || leader.surfaceId || 'surface_0');
+    if (isNav3D) {
+      const nav = sceneCtrl.grid.findNavPath(leader.mesh.position, wp, { unitRadius: leader.bodyRadius ?? 0.38 });
+      if (nav.reachable && nav.points.length >= 2) {
+        sceneCtrl.showHoverWorldLinePath(nav.points);
+      } else if (
+        sceneCtrl.grid.canMoveWorldPos(leader.mesh.position, wp, leader.bodyRadius ?? 0.38) &&
+        Math.hypot(wp.x - leader.mesh.position.x, wp.z - leader.mesh.position.z) >= 0.35
+      ) {
+        sceneCtrl.showHoverWorldLinePath([leader.mesh.position, wp]);
+      } else {
+        sceneCtrl.clearHover();
+      }
+      return;
+    }
     const start = {
       ...sceneCtrl.grid.worldToGrid(leader.mesh.position),
       surfaceId: leader.surfaceId || 'surface_0'
@@ -1610,7 +1875,11 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
   let nearestAnchorDist = 2.5;
   for (const a of combatManager.coverAnchors || []) {
     if (!a || a.destroyed) continue;
-    if ((a.gridPos?.surfaceId || 'surface_0') !== (unit.surfaceId || 'surface_0')) continue;
+    if (isNav3D) {
+      if (Math.abs((a.snapPosition?.y ?? 0) - (originW.y - 0.9)) > 3.0) continue;
+    } else if ((a.gridPos?.surfaceId || 'surface_0') !== (unit.surfaceId || 'surface_0')) {
+      continue;
+    }
     const d = Math.hypot(a.snapPosition.x - wp.x, a.snapPosition.z - wp.z);
     if (d <= (a.snapRadiusMeters ?? 2.5) && d < nearestAnchorDist) {
       nearestAnchorDist = d;
@@ -1625,7 +1894,7 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       !e.isDead() &&
       e.data.faction !== Faction.RADIANT &&
       e.mesh?.position &&
-      Math.hypot(e.mesh.position.x - wp.x, e.mesh.position.z - wp.z) <= 1.35
+      Math.hypot(e.mesh.position.x - wp.x, e.mesh.position.z - wp.z) <= 1.55
   ) || null;
   if (hoveredEnemy) {
     hoveredEnemy.setBlockArcVisible?.(true);
@@ -1634,7 +1903,7 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
   if (inputMode === 'face') {
     damageLabPanel.clearPreview();
     debugOverlay?.clearMoveAndAim();
-    sceneCtrl.previewFaceDirection(unit, cell);
+    sceneCtrl.previewFaceDirection(unit, cell, wp);
     const dirs = ['E', 'SE', 'S', 'SW', 'W', 'NW', 'N', 'NE'];
     const cardinal = dirs[Math.round(aimAngleDeg / 45) % 8];
     hud.showHoverTip(`Face ${cardinal} (${Math.round(aimAngleDeg)}°) · 0 AP · Frontal Shield Block ±60°`, pointerPos);
@@ -1765,10 +2034,14 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
   }
 
   const key = `${cell.x},${cell.y}`;
-  const gridCell = sceneCtrl.grid.getCell(cell.x, cell.y);
-  const elev = sceneCtrl.grid.getElevation(cell.x, cell.y);
+  const surfSamp = isNav3D ? sceneCtrl.grid.sampleWalkableSurface(wp.x, wp.z, originW.y - 0.9, 2.4) : null;
+  const gridCell = isNav3D ? null : sceneCtrl.grid.getCell(cell.x, cell.y);
+  const elev = surfSamp ? Math.round(surfSamp.y / 3.0) : sceneCtrl.grid.getElevation(cell.x, cell.y);
   const elevTag = elev !== 0 ? ` · Elev ${elev > 0 ? '+' : ''}${elev}` : '';
-  const fragileTag = gridCell?.isBridge && gridCell?.isFragileBridge && gridCell?.bridgeIntact ? ' · [Fragile Bridge]' : '';
+  const isFragile = surfSamp
+    ? Boolean(surfSamp.isFragile && !surfSamp.splintered)
+    : Boolean(gridCell?.isBridge && gridCell?.isFragileBridge && gridCell?.bridgeIntact);
+  const fragileTag = isFragile ? ' · [Fragile Bridge]' : '';
   const zone = combatManager.getLingeringZoneAt(cell.x, cell.y);
   const zoneTag = zone ? ` · ${zone.kind} (${zone.turnsRemaining}T)` : '';
   const volatility = combatManager.getTileVolatility(cell.x, cell.y);
@@ -1781,7 +2054,9 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
 
     const distMeters = Math.hypot(wp.x - originW.x, wp.z - originW.z);
     const maxMeters = unit.getMaxMoveMeters ? unit.getMaxMoveMeters(combatManager.hazardZones) : Number(unit.maxMoveMeters ?? 8.0);
-    const walkable = gridCell && !gridCell.isVoid && gridCell.cover !== CoverType.WALL && gridCell.cover !== CoverType.FULL;
+    const walkable = isNav3D
+      ? sceneCtrl.grid.canMoveWorldPos(originW, wp, unit.bodyRadius ?? 0.45)
+      : (gridCell && !gridCell.isVoid && gridCell.cover !== CoverType.WALL && gridCell.cover !== CoverType.FULL);
 
     let arc = null;
     let blockPct = null;
@@ -1813,7 +2088,23 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
     }
 
     const targetSnapWp = nearestAnchor?.snapPosition || wp;
-    if (
+    if (isNav3D) {
+      if (unit.canMove && !unit.hasMovedThisTurn && walkable && distMeters <= maxMeters + 0.35 && distMeters >= 0.25) {
+        const nav = sceneCtrl.grid.findNavPath(originW, targetSnapWp, {
+          maxMeters: maxMeters + 0.25,
+          unitRadius: unit.bodyRadius ?? 0.45
+        });
+        if (nav.reachable && nav.points.length >= 2) {
+          sceneCtrl.showHoverWorldLinePath(nav.points, { snapAnchor: nearestAnchor });
+        } else {
+          sceneCtrl.showHoverWorldLinePath([originW, wp], { blocked: true });
+        }
+      } else if (unit.canMove && !unit.hasMovedThisTurn && (!walkable || distMeters > maxMeters)) {
+        sceneCtrl.showHoverWorldLinePath([originW, wp], { blocked: true });
+      } else {
+        sceneCtrl.clearHover();
+      }
+    } else if (
       sceneCtrl.cachedReachable.has(key) ||
       (cell.x === unit.gridPos.x && cell.y === unit.gridPos.y && walkable && distMeters <= maxMeters)
     ) {
@@ -1840,16 +2131,16 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
     return;
   }
 
+  const target = findCachedTarget(cell, worldPoint);
   if (
     (inputMode === 'projectile' ||
       inputMode === 'melee' ||
       inputMode === 'loot_cache' ||
       inputMode.startsWith('skill:') ||
       inputMode.startsWith('consumable:')) &&
-    sceneCtrl.cachedTargets.has(key)
+    target
   ) {
     if (inputMode === 'projectile') debugOverlay?.clearMoveAndAim();
-    const target = sceneCtrl.cachedTargets.get(key);
     if (inputMode === 'loot_cache') {
       damageLabPanel.clearPreview();
       const cache = target.cache;
@@ -1859,7 +2150,7 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
       damageLabPanel.clearPreview();
       const item = CONSUMABLES[inputMode.slice(11)];
       if (item) {
-        sceneCtrl.showHoverArea(cell, item.aoeRadius ?? 0);
+        sceneCtrl.showHoverArea(cell, item.aoeRadius ?? 0, wp);
         const tLabel = target.unit ? target.unit.data.name : `(${cell.x}, ${cell.y})`;
         const attuneTag = item.isMagicRelic && !unit.isMagicCapable ? ' · ⚠ Non-Mage (2AP, +15AT, Miscast)' : '';
         hud.showHoverTip(`${item.name} → ${tLabel}${attuneTag}${fragileTag}${zoneTag}${volTag}`, pointerPos);
@@ -1871,8 +2162,6 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
         : inputMode === 'melee'
           ? BASIC_ATTACKS[unit.getBasicMeleeId()]
           : SKILLS[inputMode.slice(6)];
-      const attackerPos = target.movePath ? target.movePath[target.movePath.length - 1] : unit.gridPos;
-      const dist = Math.abs(attackerPos.x - target.unit.gridPos.x) + Math.abs(attackerPos.y - target.unit.gridPos.y);
       const arcInfo = classifyAttackArc(originW, target.unit);
       const blockPct = getDirectionalBlockPct(unit, target.unit, { attackerPos: originW });
       const preview = calculateDirectionalAttackPreview(unit, target.unit, sceneCtrl.grid, {
@@ -1888,21 +2177,48 @@ function handleTileHover(cell, pointerPos, worldPoint = null) {
         summary: `${skill?.name || 'Strike'} → ${target.unit.data.name} · 100% HIT · ${dmgStr}`
       });
       hud.showHoverTip(`${skill?.name || 'Strike'} → ${target.unit.data.name} · 100% HIT · ${dmgStr}${volTag}`, pointerPos);
-      if (target.movePath) sceneCtrl.showHoverMoveAndTarget(target.movePath, cell, { startPoint: originW, targetMode: 'enemy' });
-      else if (inputMode === 'projectile') {
+      if (target.movePath) {
+        sceneCtrl.showHoverMoveAndTarget(target.movePath, cell, {
+          startPoint: originW,
+          targetRingPoint: target.unit.mesh?.position,
+          targetMode: 'enemy'
+        });
+      } else if (inputMode === 'projectile') {
         sceneCtrl.clearHover();
       } else {
         const hoverRad = inputMode.startsWith('skill:')
           ? (skill?.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0)
           : 0;
-        sceneCtrl.showHoverArea(cell, hoverRad);
+        sceneCtrl.showHoverArea(cell, hoverRad, target.unit.mesh?.position || wp);
       }
     } else if (inputMode.startsWith('skill:')) {
       damageLabPanel.clearPreview();
       const skill = SKILLS[inputMode.slice(6)];
       const effAoe = (skill?.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0);
-      sceneCtrl.showHoverArea(cell, effAoe);
-      hud.showHoverTip(`${skill.name} (${cell.x}, ${cell.y})${fragileTag}${zoneTag}${volTag}`, pointerPos);
+      sceneCtrl.showHoverArea(cell, effAoe, wp);
+      hud.showHoverTip(`${skill.name} (${wp.x.toFixed(1)}m, ${wp.z.toFixed(1)}m)${fragileTag}${zoneTag}${volTag}`, pointerPos);
+    }
+  } else if (isNav3D && worldPoint && inputMode.startsWith('skill:')) {
+    damageLabPanel.clearPreview();
+    const skill = SKILLS[inputMode.slice(6)];
+    if (skill && (skill.targetType === TargetType.GROUND_AOE || skill.targetType === TargetType.EMPTY_TILE)) {
+      const rangeBonus = unit.getEffectiveRangeBonus ? unit.getEffectiveRangeBonus(skill) : 0;
+      const distM = Math.hypot(wp.x - originW.x, wp.z - originW.z);
+      if (distM <= (skill.range + rangeBonus) * 2.0 + 0.6) {
+        const effAoe = (skill?.aoeRadius ?? 0) + (unit.getEffectiveAoeBonus ? unit.getEffectiveAoeBonus(skill) : 0);
+        sceneCtrl.showHoverArea(cell, effAoe, wp);
+        hud.showHoverTip(`${skill.name} (${wp.x.toFixed(1)}m, ${wp.z.toFixed(1)}m)${fragileTag}${zoneTag}${volTag}`, pointerPos);
+      }
+    }
+  } else if (isNav3D && worldPoint && inputMode.startsWith('consumable:')) {
+    damageLabPanel.clearPreview();
+    const item = CONSUMABLES[inputMode.slice(11)];
+    if (item && item.targetType !== 'ALLY' && item.targetType !== 'DOWNED_ALLY' && item.targetType !== 'SELF' && item.targetType !== 'OUT_OF_COMBAT') {
+      const distM = Math.hypot(wp.x - originW.x, wp.z - originW.z);
+      if (distM <= (item.range ?? 3) * 2.0 + 0.6) {
+        sceneCtrl.showHoverArea(cell, item.aoeRadius ?? 0, wp);
+        hud.showHoverTip(`${item.name} (${wp.x.toFixed(1)}m, ${wp.z.toFixed(1)}m)${fragileTag}${zoneTag}${volTag}`, pointerPos);
+      }
     }
   } else {
     if (inputMode === 'projectile') debugOverlay?.clearMoveAndAim();
@@ -1928,7 +2244,9 @@ btnLayerView?.addEventListener('click', toggleLayerView);
 const btnFowToggle = document.getElementById('btn-fow-toggle');
 function renderCombatMinimap() {
   const focus = combatManager.activeUnit || freeRoam.leader;
-  const pos = focus ? sceneCtrl.grid.worldToGrid(focus.mesh.position) : combatManager.dungeonFloor?.playerSpawn;
+  const pos = focus
+    ? (sceneCtrl.grid?.isNavWorld3D ? focus.mesh.position : sceneCtrl.grid.worldToGrid(focus.mesh.position))
+    : combatManager.dungeonFloor?.playerSpawn;
   const pods = gameMode === 'TURN_BASED_COMBAT' ? combatManager.pods : patrolMgr.pods;
   minimap.render(pos, pods, sceneCtrl.grid);
 }
@@ -1963,19 +2281,143 @@ function toggleFogOfWar() {
 }
 btnFowToggle?.addEventListener('click', toggleFogOfWar);
 
+const pbrStudioDrawer = document.getElementById('pbr-studio-drawer');
+const btnPbrStudio = document.getElementById('btn-pbr-studio');
+const btnPbrStudioDrawer = document.getElementById('btn-pbr-studio-drawer');
+
+function syncPbrStudioFromWorld() {
+  const world = sceneCtrl.navWorld;
+  const st = world?.pbr?.state;
+  if (!st || !pbrStudioDrawer) return;
+  const themeEl = document.getElementById('pbr-theme-select');
+  if (themeEl && st.theme) themeEl.value = st.theme;
+  const activeSlice = String(world.activeSlice ?? 'all');
+  pbrStudioDrawer.querySelectorAll('[data-tier-slice]').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.tierSlice === activeSlice);
+  });
+  pbrStudioDrawer.querySelectorAll('[data-pbr-view]').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.pbrView === (st.viewMode || 'pbr'));
+  });
+  const setSlider = (id, valId, val, fixed = 2) => {
+    const el = document.getElementById(id);
+    const vEl = document.getElementById(valId);
+    if (el) el.value = String(val);
+    if (vEl) vEl.textContent = Number(val).toFixed(fixed);
+  };
+  setSlider('pbr-normal', 'pbr-normal-val', st.normalStrength ?? 2.0, 1);
+  setSlider('pbr-moss', 'pbr-moss-val', st.mossAmount ?? 0.45, 2);
+  setSlider('pbr-rock-size', 'pbr-rock-size-val', st.rockSize ?? 1.0, 2);
+  setSlider('pbr-rock-crag', 'pbr-rock-crag-val', st.rockCrag ?? 1.0, 2);
+  const navChk = document.getElementById('pbr-show-nav');
+  if (navChk) navChk.checked = Boolean(world.navDebugGroup?.visible);
+}
+
+function togglePbrStudio(forceState = null) {
+  if (!pbrStudioDrawer) return;
+  hud.closeMenuDrawer();
+  const nextOpen = forceState !== null ? Boolean(forceState) : pbrStudioDrawer.hidden;
+  pbrStudioDrawer.hidden = !nextOpen;
+  btnPbrStudio?.classList.toggle('is-active', nextOpen);
+  if (nextOpen) syncPbrStudioFromWorld();
+}
+
+btnPbrStudio?.addEventListener('click', () => togglePbrStudio());
+btnPbrStudioDrawer?.addEventListener('click', () => togglePbrStudio());
+document.getElementById('btn-close-pbr-studio')?.addEventListener('click', () => togglePbrStudio(false));
+
+pbrStudioDrawer?.querySelectorAll('[data-tier-slice]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const slice = btn.dataset.tierSlice || 'all';
+    sceneCtrl.navWorld?.applyTierSlice?.(slice);
+    syncPbrStudioFromWorld();
+  });
+});
+
+document.getElementById('pbr-theme-select')?.addEventListener('change', (e) => {
+  const world = sceneCtrl.navWorld;
+  if (!world?.pbr) return;
+  world.pbr.rebuildTextures(e.target.value, world.pbr.state.seed);
+  world.applyMossTransforms?.();
+  syncPbrStudioFromWorld();
+});
+
+pbrStudioDrawer?.querySelectorAll('[data-pbr-view]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const world = sceneCtrl.navWorld;
+    world?.pbr?.applyViewMode?.(btn.dataset.pbrView || 'pbr');
+    syncPbrStudioFromWorld();
+  });
+});
+
+document.getElementById('pbr-normal')?.addEventListener('input', (e) => {
+  const world = sceneCtrl.navWorld;
+  if (!world?.pbr) return;
+  world.pbr.state.normalStrength = Number(e.target.value);
+  world.pbr.applyNormalScaleToAll();
+  const valEl = document.getElementById('pbr-normal-val');
+  if (valEl) valEl.textContent = world.pbr.state.normalStrength.toFixed(1);
+});
+
+document.getElementById('pbr-moss')?.addEventListener('input', (e) => {
+  const world = sceneCtrl.navWorld;
+  if (!world?.pbr) return;
+  world.pbr.state.mossAmount = Number(e.target.value);
+  world.pbr.rebuildTextures(world.pbr.state.theme, world.pbr.state.seed);
+  world.applyMossTransforms?.();
+  const valEl = document.getElementById('pbr-moss-val');
+  if (valEl) valEl.textContent = world.pbr.state.mossAmount.toFixed(2);
+});
+
+document.getElementById('pbr-rock-size')?.addEventListener('input', (e) => {
+  const world = sceneCtrl.navWorld;
+  if (!world?.pbr) return;
+  world.pbr.state.rockSize = Number(e.target.value);
+  world.applyDynamicRockTransforms?.();
+  const valEl = document.getElementById('pbr-rock-size-val');
+  if (valEl) valEl.textContent = world.pbr.state.rockSize.toFixed(2);
+});
+
+document.getElementById('pbr-rock-crag')?.addEventListener('input', (e) => {
+  const world = sceneCtrl.navWorld;
+  if (!world?.pbr) return;
+  world.pbr.state.rockCrag = Number(e.target.value);
+  world.applyDynamicRockTransforms?.();
+  world.pbr.applyNormalScaleToAll();
+  const valEl = document.getElementById('pbr-rock-crag-val');
+  if (valEl) valEl.textContent = world.pbr.state.rockCrag.toFixed(2);
+});
+
+document.getElementById('pbr-show-nav')?.addEventListener('change', (e) => {
+  const world = sceneCtrl.navWorld;
+  if (world?.navDebugGroup) {
+    world.navDebugGroup.visible = Boolean(e.target.checked);
+  }
+});
+
+document.getElementById('btn-pbr-reseed')?.addEventListener('click', () => {
+  const world = sceneCtrl.navWorld;
+  if (!world?.pbr) return;
+  const nextSeed = Math.floor(Math.random() * 89999) + 1000;
+  world.pbr.rebuildTextures(world.pbr.state.theme, nextSeed);
+  world.applyMossTransforms?.();
+});
+
 let roomViewer = null;
-const openRoomViewer = () => {
+const openRoomViewer = (openOpts = {}) => {
   hud.closeMenuDrawer();
   if (!roomViewer) {
-    roomViewer = new RoomViewer((previewRoom) => restartBattle(previewRoom, hud.getMissionOptions(), 1), {
-      getCliffside: () => hud.getMissionOptions().cliffside,
-      onToggleCliffside: (val) => hud.setExteriorMode(val ? 'cliffside' : 'walled')
-    });
+    roomViewer = new RoomViewer(
+      (previewRoom, roomOpts = {}) => restartBattle(previewRoom, { ...hud.getMissionOptions(), ...roomOpts }, 1),
+      {
+        getMissionOptions: () => hud.getMissionOptions(),
+        onDeployFloor: (floorOpts) => restartBattle(hud.selectedRoom || 'standard_patrol', { ...hud.getMissionOptions(), ...floorOpts }, 1)
+      }
+    );
   }
-  roomViewer.open();
+  roomViewer.open({ theme: sceneCtrl.navWorld?.pbr?.state?.theme, ...openOpts });
 };
-document.getElementById('btn-room-viewer')?.addEventListener('click', openRoomViewer);
-document.getElementById('btn-room-viewer-drawer')?.addEventListener('click', openRoomViewer);
+document.getElementById('btn-room-viewer')?.addEventListener('click', () => openRoomViewer());
+document.getElementById('btn-room-viewer-drawer')?.addEventListener('click', () => openRoomViewer());
 
 document.getElementById('btn-damage-lab')?.addEventListener('click', () => {
   if (combatManager.damageLabMode) exitDamageLabMode(true);
@@ -2134,48 +2576,65 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
     syncStealthHudBar();
 
     if (combatManager.dungeonFloor && freeRoam.leader) {
-      const lc = sceneCtrl.grid.worldToGrid(freeRoam.leader.mesh.position);
-      const cell = sceneCtrl.grid.inBounds(lc.x, lc.y) ? sceneCtrl.grid.cells[lc.x][lc.y] : null;
-      if (cell && cell.roomId >= 0) {
-        minimap.markDiscovered(cell.roomId);
-        const curRoom = combatManager.dungeonFloor.rooms[cell.roomId];
-        if (
-          curRoom?.terminal?.unlocked &&
-          !curRoom.terminal.claimed &&
-          Math.abs(lc.x - curRoom.terminal.x) <= 1 &&
-          Math.abs(lc.y - curRoom.terminal.y) <= 1
-        ) {
-          combatManager.claimTerminal(curRoom, freeRoam.leader);
-          refreshFreeRoamHud();
+      if (sceneCtrl.grid?.isNavWorld3D) {
+        const lp = freeRoam.leader.mesh.position;
+        const samp = sceneCtrl.grid.sampleWalkableSurface(lp.x, lp.z, lp.y - 0.9, 2.5);
+        if (samp && samp.roomId >= 0) {
+          minimap.markDiscovered(samp.roomId);
         }
-        if (
-          curRoom?.mechanism &&
-          !curRoom.mechanism.activated &&
-          lc.x === curRoom.mechanism.plateX &&
-          lc.y === curRoom.mechanism.plateY
-        ) {
-          combatManager.activateMechanism(curRoom, freeRoam.leader);
-        }
-      }
-      minimap.render(lc, patrolMgr.pods, sceneCtrl.grid);
-
-      const nearbyMarker = (combatManager.droppedCaches || []).find(
-        (c) => Math.max(Math.abs(c.x - lc.x), Math.abs(c.y - lc.y)) <= 1
-      );
-      if (nearbyMarker) {
-        combatManager._collectLootCache(nearbyMarker, freeRoam.leader, nearbyMarker.isSalvageMarker ? 'Salvage Marker Reclaimed' : 'Loot Cache');
+        const res = combatManager.checkFreeRoamWorldInteractions(freeRoam.leader);
+        if (res?.claimedAny) refreshFreeRoamHud();
         hud.updatePouchPill(combatManager.expeditionPouch);
-        hud.showLootSweepBanner({
-          reason: nearbyMarker.isSalvageMarker ? 'SALVAGE RECLAIMED' : 'CACHE RECOVERED',
-          text: `${nearbyMarker.items.length} item stack(s) returned to Expedition Loot Pouch`
-        });
-      }
+        minimap.render(lp, patrolMgr.pods, sceneCtrl.grid);
+        if (res?.reachedExit) {
+          freeRoam.exitFreeRoam();
+          gameMode = 'TURN_BASED_COMBAT';
+          combatManager.completeDungeonFloor();
+        }
+      } else {
+        const lc = sceneCtrl.grid.worldToGrid(freeRoam.leader.mesh.position);
+        const cell = sceneCtrl.grid.inBounds(lc.x, lc.y) ? sceneCtrl.grid.cells[lc.x][lc.y] : null;
+        if (cell && cell.roomId >= 0) {
+          minimap.markDiscovered(cell.roomId);
+          const curRoom = combatManager.dungeonFloor.rooms[cell.roomId];
+          if (
+            curRoom?.terminal?.unlocked &&
+            !curRoom.terminal.claimed &&
+            Math.abs(lc.x - curRoom.terminal.x) <= 1 &&
+            Math.abs(lc.y - curRoom.terminal.y) <= 1
+          ) {
+            combatManager.claimTerminal(curRoom, freeRoam.leader);
+            refreshFreeRoamHud();
+          }
+          if (
+            curRoom?.mechanism &&
+            !curRoom.mechanism.activated &&
+            lc.x === curRoom.mechanism.plateX &&
+            lc.y === curRoom.mechanism.plateY
+          ) {
+            combatManager.activateMechanism(curRoom, freeRoam.leader);
+          }
+        }
+        minimap.render(lc, patrolMgr.pods, sceneCtrl.grid);
 
-      const ex = combatManager.dungeonFloor.exitCell;
-      if ((combatManager.dungeonState?.keys ?? 0) >= 1 && lc.x === ex.x && lc.y === ex.y) {
-        freeRoam.exitFreeRoam();
-        gameMode = 'TURN_BASED_COMBAT';
-        combatManager.completeDungeonFloor();
+        const nearbyMarker = (combatManager.droppedCaches || []).find(
+          (c) => Math.max(Math.abs(c.x - lc.x), Math.abs(c.y - lc.y)) <= 1
+        );
+        if (nearbyMarker) {
+          combatManager._collectLootCache(nearbyMarker, freeRoam.leader, nearbyMarker.isSalvageMarker ? 'Salvage Marker Reclaimed' : 'Loot Cache');
+          hud.updatePouchPill(combatManager.expeditionPouch);
+          hud.showLootSweepBanner({
+            reason: nearbyMarker.isSalvageMarker ? 'SALVAGE RECLAIMED' : 'CACHE RECOVERED',
+            text: `${nearbyMarker.items.length} item stack(s) returned to Expedition Loot Pouch`
+          });
+        }
+
+        const ex = combatManager.dungeonFloor.exitCell;
+        if ((combatManager.dungeonState?.keys ?? 0) >= 1 && lc.x === ex.x && lc.y === ex.y) {
+          freeRoam.exitFreeRoam();
+          gameMode = 'TURN_BASED_COMBAT';
+          combatManager.completeDungeonFloor();
+        }
       }
     }
   } else if (gameMode === 'OVERWATCH_AMBUSH') {
@@ -2184,16 +2643,30 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
     freeRoam.update(delta, sceneCtrl.keysPressed, []);
     updateTownHubDistrictReadout();
     if (freeRoam.leader) {
-      const lc = sceneCtrl.grid.worldToGrid(freeRoam.leader.mesh.position);
-      const mapKey = `${lc.x},${lc.y}`;
-      if (mapKey !== _lastTownMapKey) {
-        _lastTownMapKey = mapKey;
-        minimap.renderTownHub(lc, sceneCtrl.grid);
-      }
-      const curElev = sceneCtrl.grid.getElevation(lc.x, lc.y);
-      if (curElev !== _lastTownElev) {
-        _lastTownElev = curElev;
-        hud.renderUnitCard(freeRoam.leader);
+      if (sceneCtrl.grid?.isNavWorld3D) {
+        const lp = freeRoam.leader.mesh.position;
+        const mapKey = `${Math.round(lp.x)},${Math.round(lp.z)}`;
+        if (mapKey !== _lastTownMapKey) {
+          _lastTownMapKey = mapKey;
+          minimap.renderTownHub(lp, sceneCtrl.grid);
+        }
+        const curElev = Math.round(lp.y - 0.9);
+        if (curElev !== _lastTownElev) {
+          _lastTownElev = curElev;
+          hud.renderUnitCard(freeRoam.leader);
+        }
+      } else {
+        const lc = sceneCtrl.grid.worldToGrid(freeRoam.leader.mesh.position);
+        const mapKey = `${lc.x},${lc.y}`;
+        if (mapKey !== _lastTownMapKey) {
+          _lastTownMapKey = mapKey;
+          minimap.renderTownHub(lc, sceneCtrl.grid);
+        }
+        const curElev = sceneCtrl.grid.getElevation(lc.x, lc.y);
+        if (curElev !== _lastTownElev) {
+          _lastTownElev = curElev;
+          hud.renderUnitCard(freeRoam.leader);
+        }
       }
     }
   } else if (gameMode === 'AMBUSH_SETUP') {
@@ -2217,9 +2690,11 @@ sceneCtrl.renderer.setAnimationLoop((timestamp) => {
     ? freeRoam.leader
     : combatManager.activeUnit;
   if (focusUnit) {
-    const fc = sceneCtrl.grid.worldToGrid(focusUnit.mesh.position);
-    const fElev = sceneCtrl.grid.getElevation(fc.x, fc.y, focusUnit.surfaceId);
-    sceneCtrl.grid.updateSurfaceFade(focusUnit.mesh.position, fElev, sceneCtrl.layerViewMode || 'auto');
+    if (!sceneCtrl.grid?.isNavWorld3D) {
+      const fc = sceneCtrl.grid.worldToGrid(focusUnit.mesh.position);
+      const fElev = sceneCtrl.grid.getElevation(fc.x, fc.y, focusUnit.surfaceId);
+      sceneCtrl.grid.updateSurfaceFade(focusUnit.mesh.position, fElev, sceneCtrl.layerViewMode || 'auto');
+    }
     if (gameMode === 'AMBUSH_SETUP') {
       sceneCtrl.desiredTarget.set(
         focusUnit.mesh.position.x,
@@ -2246,6 +2721,19 @@ if (typeof window !== 'undefined') {
     getStateContract: () => buildGameStateContract(combatManager, freeRoam, Boolean(debugOverlay?.enabled)),
     enterTownHub,
     loadRoom: (room, opts = null) => restartBattle(room, { ...hud.getMissionOptions(), ...(opts || {}) }, 1),
+    openRoomViewer: (opts = {}) => openRoomViewer(opts),
+    closeRoomViewer: () => roomViewer?.close(),
+    getRoomViewer: () => roomViewer,
+    setTierSlice: (slice = 'all') => {
+      sceneCtrl.navWorld?.applyTierSlice?.(slice);
+      syncPbrStudioFromWorld();
+    },
+    setPbrTheme: (theme = 'classic') => {
+      if (!sceneCtrl.navWorld?.pbr) return;
+      sceneCtrl.navWorld.pbr.rebuildTextures(theme, sceneCtrl.navWorld.pbr.state.seed);
+      sceneCtrl.navWorld.applyMossTransforms?.();
+      syncPbrStudioFromWorld();
+    },
     swapScout: (idx) => {
       const ok = freeRoam.swapActiveScout(idx, patrolMgr.getMaxSuspicionPct());
       refreshFreeRoamHud();
@@ -2295,7 +2783,7 @@ if (typeof window !== 'undefined') {
     },
     spawnShowcaseHazards: async () => {
       const anchor = freeRoam.activeScout || freeRoam.leader || combatManager.activeUnit;
-      const p = anchor?.mesh?.position || { x: 36, y: 0.9, z: 36 };
+      const p = anchor?.mesh?.position || (sceneCtrl.grid?.isNavWorld3D ? { x: 0, y: 0.9, z: 0 } : { x: 36, y: 0.9, z: 36 });
       await combatManager.spawnHazardZone({ id: 'dbg_oil', shape: 'CIRCLE', layer: 'L0', element: 'OIL', origin: { x: p.x + 3, y: p.y - 0.9, z: p.z }, radiusMeters: 2.8, volatility: 30, turnsRemaining: 3 });
       await combatManager.spawnHazardZone({ id: 'dbg_water', shape: 'CIRCLE', layer: 'L0', element: 'WATER', origin: { x: p.x - 3, y: p.y - 0.9, z: p.z }, radiusMeters: 2.6, volatility: 15, turnsRemaining: 3 });
       await combatManager.spawnHazardZone({ id: 'dbg_smoke', shape: 'CIRCLE', layer: 'L2', element: 'SMOKE', origin: { x: p.x, y: p.y - 0.9, z: p.z + 3.5 }, radiusMeters: 2.8, volatility: 0, turnsRemaining: 3 });
@@ -2309,4 +2797,5 @@ if (typeof window !== 'undefined') {
     hud
   };
 }
+
 

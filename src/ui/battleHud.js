@@ -48,6 +48,7 @@ import gsap from 'gsap';
 import { gsapDuration, gsapFadeIn, gsapFadeOut } from '../utils/gsapAnimation.js';
 import { downloadActionLog } from '../utils/actionLog.js';
 import { DUNGEON_FLOOR_TYPES } from '../data/floorTypes.js';
+import { SHOWCASE_ROOM_LIST } from '../dungeon/showcaseRooms.js';
 import { LANDMARK_STRUCTURES, getLandmarkStructure } from '../dungeon/structures/structureRegistry.js';
 import { getHudIcon, getSkillIcon, getUnitPortraitSvg, getLogIcon } from './hudIcons.js';
 import { CLASS_ULTIMATES, DIRECTIONAL_ART_TIERS } from '../battle/directionalCombat.js';
@@ -198,9 +199,15 @@ export class BattleHUD {
 
   _renderFloorTypeOptions() {
     if (this.selectRoomType) {
-      this.selectRoomType.innerHTML = `${DUNGEON_FLOOR_TYPES.map(
-        (type) => `<option value="${type.id}"${type.id === 'standard_patrol' ? ' selected' : ''}>${type.name}</option>`
-      ).join('')}<option value="ruined_courtyard">Ruined Courtyard (Stealth Sandbox)</option><option value="fixed_structure">Fixed Landmark Room (Swappable)</option><option value="ancient_fortress">Ancient Fortress (Multi-Level)</option>`;
+      const floorGroup = `<optgroup label="Stitched Multi-Room Floors">${DUNGEON_FLOOR_TYPES.map(
+        (type) => `<option value="${type.id}"${type.id === 'standard_patrol' ? ' selected' : ''}>${esc(type.name)}</option>`
+      ).join('')}</optgroup>`;
+      const showcaseGroup = `<optgroup label="Showcase Single Rooms (32)">${SHOWCASE_ROOM_LIST.map((r) => {
+        const val = r.id === 'room08' ? 'town_hub' : `preview:${r.id}`;
+        return `<option value="${val}">${esc(r.label)}</option>`;
+      }).join('')}</optgroup>`;
+      const legacyGroup = `<optgroup label="Special Arenas"><option value="ruined_courtyard">Cliffside Outpost (Stealth Sandbox)</option><option value="fixed_structure">Fixed Landmark Room (Swappable)</option><option value="ancient_fortress">Ancient Fortress (Multi-Level)</option></optgroup>`;
+      this.selectRoomType.innerHTML = `${floorGroup}${showcaseGroup}${legacyGroup}`;
     }
 
     if (this.selectLiveStructure) {
@@ -315,6 +322,11 @@ export class BattleHUD {
       applySelect('opt-exterior-mode', prefs.exteriorMode);
       applySelect('opt-landmark-structure', prefs.landmarkStructure);
       applySelect('opt-dungeon-size', prefs.dungeonSize);
+      applySelect('opt-topology', prefs.topology);
+      applySelect('opt-bridge-style', prefs.bridgeStyle);
+      applySelect('opt-extra-loops', prefs.extraLoops !== undefined ? String(prefs.extraLoops) : null);
+      applySelect('opt-elev-variance', prefs.elevVariance !== undefined ? String(prefs.elevVariance) : null);
+      applySelect('opt-pbr-theme', prefs.pbrTheme);
       applySelect('opt-room-size', prefs.roomSize);
       applySelect('opt-verticality', prefs.verticality);
       applySelect('opt-cover-density', prefs.coverDensity);
@@ -332,6 +344,11 @@ export class BattleHUD {
         exteriorMode: document.getElementById('opt-exterior-mode')?.value || 'walled',
         landmarkStructure: document.getElementById('opt-landmark-structure')?.value || 'auto',
         dungeonSize: document.getElementById('opt-dungeon-size')?.value || '3x3',
+        topology: document.getElementById('opt-topology')?.value || 'branching',
+        bridgeStyle: document.getElementById('opt-bridge-style')?.value || 'mixed',
+        extraLoops: Number(document.getElementById('opt-extra-loops')?.value ?? 2),
+        elevVariance: Number(document.getElementById('opt-elev-variance')?.value ?? 4),
+        pbrTheme: document.getElementById('opt-pbr-theme')?.value || 'auto',
         roomSize: document.getElementById('opt-room-size')?.value || 'mixed',
         verticality: document.getElementById('opt-verticality')?.value || 'standard',
         coverDensity: document.getElementById('opt-cover-density')?.value || 'normal',
@@ -356,6 +373,11 @@ export class BattleHUD {
     return {
       enemySquad: this.selectedSquad,
       dungeonSize: document.getElementById('opt-dungeon-size')?.value || '3x3',
+      topology: document.getElementById('opt-topology')?.value || 'branching',
+      bridgeStyle: document.getElementById('opt-bridge-style')?.value || 'mixed',
+      extraLoops: Number(document.getElementById('opt-extra-loops')?.value ?? 2),
+      elevVariance: Number(document.getElementById('opt-elev-variance')?.value ?? 4),
+      pbrTheme: document.getElementById('opt-pbr-theme')?.value || 'auto',
       roomSize: document.getElementById('opt-room-size')?.value || 'mixed',
       verticality: document.getElementById('opt-verticality')?.value || 'standard',
       coverDensity: document.getElementById('opt-cover-density')?.value || 'normal',
@@ -1759,8 +1781,12 @@ export class BattleHUD {
     for (const u of units) {
       if (u.isDead() || !u.mesh.visible) continue;
       if (u.data.faction === Faction.MAGITECH_AI) {
-        const c = grid.worldToGrid(u.mesh.position);
-        if (!grid.isCellVisible(c.x, c.y)) continue;
+        if (grid?.isNavWorld3D) {
+          if (!grid.isWorldPosVisible(u.mesh.position)) continue;
+        } else {
+          const c = grid.worldToGrid(u.mesh.position);
+          if (!grid.isCellVisible(c.x, c.y)) continue;
+        }
       }
       const pos = u.mesh.position.clone();
       pos.y += 1.45;
@@ -1953,6 +1979,11 @@ export class BattleHUD {
       'opt-exterior-mode',
       'opt-landmark-structure',
       'opt-dungeon-size',
+      'opt-topology',
+      'opt-bridge-style',
+      'opt-extra-loops',
+      'opt-elev-variance',
+      'opt-pbr-theme',
       'opt-room-size',
       'opt-verticality',
       'opt-cover-density',

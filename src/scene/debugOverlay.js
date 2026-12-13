@@ -102,7 +102,7 @@ export class DebugOverlay {
           <button type="button" data-quick="fill_overdrive">100% Overdrive + Focus</button>
           <button type="button" data-quick="spawn_hazards">Spawn Oil+Water+Smoke</button>
           <button type="button" data-quick="trigger_rupture">Trigger Rupture (100+)</button>
-          <button type="button" data-quick="load_courtyard">Load Ruined Courtyard</button>
+          <button type="button" data-quick="load_courtyard">Load Cliffside Outpost (Room 04)</button>
         </div>
       </div>
     `;
@@ -400,9 +400,17 @@ export class DebugOverlay {
     const offsets = [{ dx: -1.8, dz: -1.3 }, { dx: 1.8, dz: -1.3 }, { dx: 0.0, dz: -2.2 }];
     const ghostGeo = new THREE.CylinderGeometry(0.28, 0.28, 1.4, 10);
     const ghostMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.35, wireframe: true });
+    const scoutFootY = scout.mesh.position.y - 0.9;
     for (const o of offsets) {
+      const gx = scout.mesh.position.x + o.dx;
+      const gz = scout.mesh.position.z + o.dz;
+      let gy = scout.mesh.position.y - 0.1;
+      if (grid?.isNavWorld3D && grid.sampleWalkableSurface) {
+        const surf = grid.sampleWalkableSurface(gx, gz, scoutFootY);
+        if (surf) gy = surf.y + 0.8;
+      }
       const m = new THREE.Mesh(ghostGeo, ghostMat);
-      m.position.set(scout.mesh.position.x + o.dx, scout.mesh.position.y - 0.1, scout.mesh.position.z + o.dz);
+      m.position.set(gx, gy, gz);
       this.ghostGroup.add(m);
     }
   }

@@ -1896,6 +1896,40 @@ export class NavWorld3D {
     return reach.map((r) => ({ ...this.worldToGrid(r.node), worldPos: { x: r.node.x, y: r.node.y, z: r.node.z }, surfaceId: 'nav3d', distMeters: r.distMeters }));
   }
 
+  getElevationScaledRange(baseRangeTiles, aPos, bPos) {
+    return Math.round(this.getElevationScaledRangeMeters((baseRangeTiles ?? 1) * this.tileSize, aPos, bPos) / this.tileSize);
+  }
+
+  findDirectionalMeleeApproach(originPos, targetPos, maxRangeTiles = 4, preferredDir = null) {
+    const o = extractWorldFootPos(originPos);
+    const t = extractWorldFootPos(targetPos);
+    const maxM = (maxRangeTiles ?? 4) * this.tileSize;
+    const dirs = preferredDir
+      ? [{ x: preferredDir.x, z: preferredDir.z ?? preferredDir.y ?? 0 }, { x: 1, z: 0 }, { x: -1, z: 0 }, { x: 0, z: 1 }, { x: 0, z: -1 }]
+      : [{ x: 1, z: 0 }, { x: -1, z: 0 }, { x: 0, z: 1 }, { x: 0, z: -1 }];
+
+    let best = null;
+    for (const d of dirs) {
+      const len = Math.hypot(d.x, d.z) || 1;
+      const sx = t.x + (d.x / len) * 1.65;
+      const sz = t.z + (d.z / len) * 1.65;
+      const samp = this.sampleWalkableSurface(sx, sz, t.y, 1.5);
+      if (!samp || this.isBlockedByObstacle(sx, samp.y, sz, 0.44)) continue;
+      const nav = this.findNavPath(o, { x: sx, y: samp.y, z: sz }, { maxMeters: maxM });
+      if (!nav.reachable) continue;
+      if (!best || nav.lengthMeters < best.lengthMeters) {
+        best = {
+          lengthMeters: nav.lengthMeters,
+          stopWorldPos: { x: sx, y: samp.y, z: sz },
+          stopCell: { ...this.worldToGrid({ x: sx, z: sz }), worldPos: { x: sx, y: samp.y, z: sz }, surfaceId: 'nav3d' },
+          path: nav.points.map((p) => ({ ...this.worldToGrid(p), xWorld: p.x, yWorld: p.y, zWorld: p.z, worldPos: p, surfaceId: 'nav3d' }))
+        };
+      }
+      if (preferredDir) break;
+    }
+    return best;
+  }
+
   createTelegraphedRift(riftId, centerOrWorld, radiusUnits = 1, damage = 6, source = null) {
     const c = extractWorldFootPos(centerOrWorld);
     const samp = this.sampleWalkableSurface(c.x, c.z, c.y, 2.0);

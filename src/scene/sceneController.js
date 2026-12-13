@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GridManager, CoverType, ELEVATION_HEIGHT } from '../battle/gridManager.js';
+import { NavWorld3D } from '../dungeon/navWorld3D.js';
 import { VfxManager } from '../battle/vfxManager.js';
 import { Faction } from '../data/units.js';
 import { SKILLS, TargetType } from '../data/skills.js';
@@ -70,7 +71,7 @@ export class SceneController {
     this.renderer.toneMappingExposure = 1.58;
 
     // Isometric Perspective Camera (45° Y / -35.264° X default)
-    this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 900);
+    this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 1600);
     this.currentRadius = 42;
     this.desiredRadius = 42;
     this.cameraYaw = Math.PI / 4;
@@ -88,7 +89,12 @@ export class SceneController {
 
     this._setupLights();
 
-    this.grid = new GridManager(this.scene, 24, 24, 2.0);
+    this.navWorld = new NavWorld3D(this.scene);
+    this.labGrid = new GridManager(this.scene, 24, 24, 2.0);
+    this.labGrid.geometryGroup.visible = false;
+    this.labGrid.vfxGroup.visible = false;
+    this.grid = this.navWorld;
+    this.worldMode = 'nav3d';
     this.vfx = new VfxManager(this.scene);
 
     // Spatial overlays (collapsed into 2 InstancedMeshes for < 50 draw calls)
@@ -156,37 +162,57 @@ export class SceneController {
     this.scene.add(this.cameraFillLight);
   }
 
+  useWorldMode(mode = 'nav3d') {
+    const useLab = mode === 'lab_grid';
+    this.worldMode = useLab ? 'lab_grid' : 'nav3d';
+    const navVis = !useLab;
+    if (this.navWorld) {
+      if (this.navWorld.geometryGroup) this.navWorld.geometryGroup.visible = navVis;
+      if (this.navWorld.vfxGroup) this.navWorld.vfxGroup.visible = navVis;
+      if (this.navWorld.routeGroup) this.navWorld.routeGroup.visible = navVis;
+      if (this.navWorld.navDebugGroup) this.navWorld.navDebugGroup.visible = navVis;
+      if (this.navWorld.lightPoolGroup) this.navWorld.lightPoolGroup.visible = navVis;
+    }
+    if (this.labGrid) {
+      if (this.labGrid.geometryGroup) this.labGrid.geometryGroup.visible = useLab;
+      if (this.labGrid.vfxGroup) this.labGrid.vfxGroup.visible = useLab;
+    }
+    this.grid = useLab ? this.labGrid : this.navWorld;
+    this.clearOverlays();
+    return this.grid;
+  }
+
   setLightingPreset(mode = 'dungeon') {
     if (mode === 'town_hub') {
-      this.scene.background.setHex(0xb0c8ce);
-      this.scene.fog = new THREE.FogExp2(0xc4d8de, 0.0018);
+      this.scene.background.setHex(0xc5dde4);
+      this.scene.fog = new THREE.FogExp2(0xc5dde4, 0.00085);
       if (this.ambientLight) {
         this.ambientLight.color.setHex(0xf8fbff);
-        this.ambientLight.intensity = 0.78;
+        this.ambientLight.intensity = 0.92;
       }
       if (this.hemiLight) {
         this.hemiLight.color.setHex(0xffffff);
-        this.hemiLight.groundColor.setHex(0x7a8890);
-        this.hemiLight.intensity = 1.45;
+        this.hemiLight.groundColor.setHex(0x829199);
+        this.hemiLight.intensity = 1.65;
       }
       if (this.dirLight) {
         this.dirLight.color.setHex(0xfffbf0);
-        this.dirLight.intensity = 2.15;
+        this.dirLight.intensity = 2.45;
       }
       if (this.rimLight) {
         this.rimLight.color.setHex(0xbae6fd);
-        this.rimLight.intensity = 0.72;
+        this.rimLight.intensity = 0.80;
       }
       if (this.cameraFillLight) {
         this.cameraFillLight.color.setHex(0xf8fbff);
-        this.cameraFillLight.intensity = 0.65;
-        this.cameraFillLight.distance = 140;
+        this.cameraFillLight.intensity = 0.78;
+        this.cameraFillLight.distance = 220;
         this.cameraFillLight.decay = 1.0;
       }
-      this.renderer.toneMappingExposure = 1.28;
+      this.renderer.toneMappingExposure = 1.38;
     } else {
-      this.scene.background.setHex(0x24344d);
-      this.scene.fog = new THREE.FogExp2(0x24344d, 0.0026);
+      this.scene.background.setHex(0x2b3f5e);
+      this.scene.fog = new THREE.FogExp2(0x2b3f5e, 0.00085);
       if (this.ambientLight) {
         this.ambientLight.color.setHex(0xf8fbff);
         this.ambientLight.intensity = 1.15;
@@ -290,7 +316,7 @@ export class SceneController {
     this.canvas.addEventListener('wheel', (e) => {
       e.preventDefault();
       const factor = e.deltaY > 0 ? 1.1 : 0.9;
-      this.desiredRadius = THREE.MathUtils.clamp(this.desiredRadius * factor, 18, 118);
+      this.desiredRadius = THREE.MathUtils.clamp(this.desiredRadius * factor, 16, 240);
     }, { passive: false });
 
     window.addEventListener('resize', () => {
@@ -311,9 +337,36 @@ export class SceneController {
   }
 
   raycastWorldPoint() {
-    if (!this.grid.walkableMeshes.length) return null;
+    if (!this.grid?.walkableMeshes?.length) return null;
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
     const hits = this.raycaster.intersectObjects(this.grid.walkableMeshes, false);
+
+    if (this.grid.isNavWorld3D) {
+      for (const hit of hits) {
+        if (hit.object.material?.transparent && hit.object.material.opacity < 0.5) continue;
+        let vis = true;
+        let p = hit.object;
+        while (p) {
+          if (!p.visible) {
+            vis = false;
+            break;
+          }
+          p = p.parent;
+        }
+        if (!vis) continue;
+        const samp = this.grid.sampleWalkableSurface(hit.point.x, hit.point.z, hit.point.y, 1.5);
+        if (!samp) continue;
+        const wp = new THREE.Vector3(hit.point.x, samp.y, hit.point.z);
+        return {
+          point: wp,
+          worldPos: wp.clone(),
+          cell: { ...this.grid.worldToGrid(wp), worldPos: wp.clone(), surfaceId: 'nav3d' },
+          surfaceId: 'nav3d'
+        };
+      }
+      return null;
+    }
+
     for (const hit of hits) {
       if (hit.object.material?.transparent && hit.object.material.opacity < 0.5) continue;
       const surfaceId = hit.object.userData?.surfaceId || 'surface_0';
@@ -341,17 +394,26 @@ export class SceneController {
     });
   }
 
-  focusOnCell(cell) {
-    if (!cell) return;
-    const target = this.grid.gridToWorld(cell.x, cell.y, 0, cell.surfaceId || null);
+  focusOnWorldPos(pos) {
+    if (!pos) return;
     gsap.killTweensOf(this.desiredTarget);
     gsap.to(this.desiredTarget, {
-      x: target.x,
-      y: target.y,
-      z: target.z,
+      x: pos.x ?? 0,
+      y: pos.y ?? 0,
+      z: pos.z ?? 0,
       duration: gsapDuration(420),
       ease: 'power2.out'
     });
+  }
+
+  focusOnCell(cell) {
+    if (!cell) return;
+    if (cell.worldPos || typeof cell.z === 'number') {
+      this.focusOnWorldPos(cell.worldPos || cell);
+      return;
+    }
+    const target = this.grid.gridToWorld(cell.x, cell.y, 0, cell.surfaceId || null);
+    this.focusOnWorldPos(target);
   }
 
   shake(intensity = 0.18, durationMs = 120) {
@@ -403,6 +465,33 @@ export class SceneController {
     this._clearGroup(this.lockedGroup);
     if (!stagedAction) return;
 
+    if (this.grid?.isNavWorld3D) {
+      if (stagedAction.type === 'move' || stagedAction.type === 'move_and_attack') {
+        const pts = Array.isArray(stagedAction.worldPath) && stagedAction.worldPath.length >= 2
+          ? stagedAction.worldPath.map((p) => ({ x: p.x, y: p.y ?? 0, z: p.z }))
+          : (Array.isArray(stagedAction.path) && stagedAction.path.length >= 2)
+          ? this.buildWorldLineFromPath(stagedAction.path)
+          : (stagedAction.originWorld && stagedAction.worldDestination)
+          ? [stagedAction.originWorld, stagedAction.worldDestination]
+          : [];
+        if (pts.length >= 2) {
+          this._ensureHoverLineAssets();
+          const geo = new THREE.BufferGeometry().setFromPoints(pts.map((p) => new THREE.Vector3(p.x, (p.y ?? 0) + 0.11, p.z)));
+          const line = new THREE.Line(geo, stagedAction.apCost === 2 ? this._hoverLineMats.sprint : this._hoverLineMats.emerald);
+          line.computeLineDistances();
+          line.renderOrder = 4;
+          line.userData.disposeGeo = true;
+          this.lockedGroup.add(line);
+          const endPt = pts[pts.length - 1];
+          const ring = new THREE.Mesh(this._hoverRingGeo, this._hoverRingMats.emerald);
+          ring.rotation.x = -Math.PI / 2;
+          ring.position.set(endPt.x, (endPt.y ?? 0) + 0.08, endPt.z);
+          this.lockedGroup.add(ring);
+        }
+      }
+      return;
+    }
+
     if ((stagedAction.type === 'move' || stagedAction.type === 'move_and_attack') && stagedAction.path) {
       const isSprint = stagedAction.apCost === 2;
       for (let i = 1; i < stagedAction.path.length; i++) {
@@ -437,47 +526,65 @@ export class SceneController {
     this.cachedTargets.clear();
 
     if (!unit || unit.data.faction !== Faction.RADIANT || !isPlayerInput) return;
-    const isGridless = Boolean(extra?.gridless);
+    const isNav3D = Boolean(this.grid?.isNavWorld3D);
+    const isGridless = Boolean(extra?.gridless) || isNav3D;
 
     if (inputMode === 'move' && ((unit.canMove && !unit.hasMovedThisTurn) || unit.ap >= 1)) {
       const moveRange = unit.getEffectiveMoveRange();
       const maxRange = isGridless ? moveRange : (unit.ap >= 2 ? moveRange * 2 : moveRange);
-      const cells = this.grid.getReachableCells({ ...unit.gridPos, surfaceId: unit.surfaceId }, maxRange);
-      for (const c of cells) {
-        const isSprint = !isGridless && c.dist > moveRange;
-        const apCost = isGridless ? 0 : (isSprint ? 2 : 1);
-        this.cachedReachable.set(`${c.x},${c.y}`, { ...c, apCost });
-        if (!isGridless) {
-          this._addTileOverlay(
-            this.overlayGroup,
-            c.x,
-            c.y,
-            isSprint ? this.mats.sprintTile : this.mats.moveTile,
-            isSprint ? this.mats.sprintEdge : this.mats.moveEdge,
-            0.03,
-            c.surfaceId
-          );
-          const cov = this.grid.getBestAdjacentCover(c.x, c.y);
-          if (cov !== CoverType.NONE) this._addShieldSprite(this.overlayGroup, c.x, c.y, cov);
+      if (!isNav3D) {
+        const cells = this.grid.getReachableCells({ ...unit.gridPos, surfaceId: unit.surfaceId }, maxRange);
+        for (const c of cells) {
+          const isSprint = !isGridless && c.dist > moveRange;
+          const apCost = isGridless ? 0 : (isSprint ? 2 : 1);
+          this.cachedReachable.set(`${c.x},${c.y}`, { ...c, apCost });
+          if (!isGridless) {
+            this._addTileOverlay(
+              this.overlayGroup,
+              c.x,
+              c.y,
+              isSprint ? this.mats.sprintTile : this.mats.moveTile,
+              isSprint ? this.mats.sprintEdge : this.mats.moveEdge,
+              0.03,
+              c.surfaceId
+            );
+            const cov = this.grid.getBestAdjacentCover(c.x, c.y);
+            if (cov !== CoverType.NONE) this._addShieldSprite(this.overlayGroup, c.x, c.y, cov);
+          }
         }
       }
-      // Allow melee target click from Move mode when AP >= 1 (gridless) or AP >= 2 (tile)
+
       if (isGridless ? unit.ap >= 1 : unit.ap >= 2) {
         for (const u of units) {
           if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
-          if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
-          const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
-          if (dist === 1 && this.grid.canStep(unit.gridPos.x, unit.gridPos.y, u.gridPos.x, u.gridPos.y)) {
-            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
-            if (!isGridless) {
-              this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+          const visible = isNav3D ? this.grid.isWorldPosVisible(u.mesh.position) : this.grid.isCellVisible(u.gridPos.x, u.gridPos.y);
+          if (!visible) continue;
+
+          if (isNav3D) {
+            const distM = Math.hypot(u.mesh.position.x - unit.mesh.position.x, u.mesh.position.z - unit.mesh.position.z);
+            const dy = Math.abs(u.mesh.position.y - unit.mesh.position.y);
+            if (distM <= 2.65 && dy <= 2.2) {
+              this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
+            } else {
+              const approach = this.grid.findDirectionalMeleeApproach(unit.mesh.position, u.mesh.position, moveRange, meleeDirection);
+              if (approach) {
+                this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
+              }
             }
           } else {
-            const approach = this.grid.findDirectionalMeleeApproach(unit.gridPos, u.gridPos, moveRange, meleeDirection);
-            if (approach) {
-              this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
+            const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
+            if (dist === 1 && this.grid.canStep(unit.gridPos.x, unit.gridPos.y, u.gridPos.x, u.gridPos.y)) {
+              this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
               if (!isGridless) {
-                this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+                this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+              }
+            } else {
+              const approach = this.grid.findDirectionalMeleeApproach(unit.gridPos, u.gridPos, moveRange, meleeDirection);
+              if (approach) {
+                this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
+                if (!isGridless) {
+                  this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+                }
               }
             }
           }
@@ -487,6 +594,7 @@ export class SceneController {
     }
 
     if (inputMode.startsWith('directional:') || inputMode.startsWith('ultimate:') || inputMode === 'ultimate') {
+      if (isNav3D) return; // Continuous 360° free aim across walkable world
       const isUltimate = inputMode.startsWith('ultimate:') || inputMode === 'ultimate';
       const tier = isUltimate
         ? (inputMode.startsWith('ultimate:') ? inputMode.slice('ultimate:'.length) : '')
@@ -530,19 +638,36 @@ export class SceneController {
       const moveRange = unit.getEffectiveMoveRange();
       for (const u of units) {
         if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
-        if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
-        const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
-        const effRange = inputMode === 'projectile'
-          ? this.grid.getElevationScaledRange(atk.range + rangeBonus, unit.gridPos, u.gridPos)
-          : atk.range;
-        if (dist <= effRange && (!atk.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
-          this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
-          this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
-        } else if (inputMode === 'melee' && unit.ap >= 2) {
-          const approach = this.grid.findDirectionalMeleeApproach(unit.gridPos, u.gridPos, moveRange, meleeDirection);
-          if (approach) {
-            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
-            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+        const visible = isNav3D ? this.grid.isWorldPosVisible(u.mesh.position) : this.grid.isCellVisible(u.gridPos.x, u.gridPos.y);
+        if (!visible) continue;
+
+        if (isNav3D) {
+          const distM = Math.hypot(u.mesh.position.x - unit.mesh.position.x, u.mesh.position.z - unit.mesh.position.z);
+          const effM = inputMode === 'projectile'
+            ? this.grid.getElevationScaledRangeMeters((atk.range + rangeBonus) * 2.0, unit.mesh.position, u.mesh.position)
+            : 2.65;
+          if (distM <= effM && (!atk.requiresLos || this.grid.hasLineOfSight3D(unit.mesh.position, u.mesh.position, this.grid.combatHazardZones))) {
+            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
+          } else if (inputMode === 'melee' && unit.ap >= 2) {
+            const approach = this.grid.findDirectionalMeleeApproach(unit.mesh.position, u.mesh.position, moveRange, meleeDirection);
+            if (approach) {
+              this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
+            }
+          }
+        } else {
+          const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
+          const effRange = inputMode === 'projectile'
+            ? this.grid.getElevationScaledRange(atk.range + rangeBonus, unit.gridPos, u.gridPos)
+            : atk.range;
+          if (dist <= effRange && (!atk.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
+            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
+            if (!isGridless) this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+          } else if (inputMode === 'melee' && unit.ap >= 2) {
+            const approach = this.grid.findDirectionalMeleeApproach(unit.gridPos, u.gridPos, moveRange, meleeDirection);
+            if (approach) {
+              this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
+              if (!isGridless) this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+            }
           }
         }
       }
@@ -561,19 +686,36 @@ export class SceneController {
         const moveRange = unit.getEffectiveMoveRange();
         for (const u of units) {
           if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
-          if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
-          const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
-          const effRange = skill.range > 1
-            ? this.grid.getElevationScaledRange(skill.range + rangeBonus, unit.gridPos, u.gridPos)
-            : skill.range;
-          if (dist <= effRange && (!skill.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
-            this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
-            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
-          } else if (skill.range === 1 && unit.ap >= 2) {
-            const approach = this.grid.findDirectionalMeleeApproach(unit.gridPos, u.gridPos, moveRange, meleeDirection);
-            if (approach) {
-              this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
-              this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+          const visible = isNav3D ? this.grid.isWorldPosVisible(u.mesh.position) : this.grid.isCellVisible(u.gridPos.x, u.gridPos.y);
+          if (!visible) continue;
+
+          if (isNav3D) {
+            const distM = Math.hypot(u.mesh.position.x - unit.mesh.position.x, u.mesh.position.z - unit.mesh.position.z);
+            const effM = skill.range > 1
+              ? this.grid.getElevationScaledRangeMeters((skill.range + rangeBonus) * 2.0, unit.mesh.position, u.mesh.position)
+              : 2.65;
+            if (distM <= effM && (!skill.requiresLos || this.grid.hasLineOfSight3D(unit.mesh.position, u.mesh.position, this.grid.combatHazardZones))) {
+              this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
+            } else if (skill.range === 1 && unit.ap >= 2) {
+              const approach = this.grid.findDirectionalMeleeApproach(unit.mesh.position, u.mesh.position, moveRange, meleeDirection);
+              if (approach) {
+                this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
+              }
+            }
+          } else {
+            const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
+            const effRange = skill.range > 1
+              ? this.grid.getElevationScaledRange(skill.range + rangeBonus, unit.gridPos, u.gridPos)
+              : skill.range;
+            if (dist <= effRange && (!skill.requiresLos || this.grid.hasLineOfSight(unit.gridPos, u.gridPos))) {
+              this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
+              if (!isGridless) this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+            } else if (skill.range === 1 && unit.ap >= 2) {
+              const approach = this.grid.findDirectionalMeleeApproach(unit.gridPos, u.gridPos, moveRange, meleeDirection);
+              if (approach) {
+                this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
+                if (!isGridless) this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+              }
             }
           }
         }
@@ -581,13 +723,15 @@ export class SceneController {
         for (const u of units) {
           if (u.isDead() || u.data.faction !== Faction.RADIANT) continue;
           if (skill.allowSelf === false && u === unit) continue;
-          const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
-          if (dist <= skill.range) {
+          const distM = isNav3D
+            ? Math.hypot(u.mesh.position.x - unit.mesh.position.x, u.mesh.position.z - unit.mesh.position.z)
+            : (Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y)) * 2.0;
+          if (distM <= (skill.range || 1) * 2.0 + 0.6) {
             this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
-            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
+            if (!isNav3D) this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
           }
         }
-      } else if (skill.targetType === TargetType.EMPTY_TILE || skill.targetType === TargetType.GROUND_AOE) {
+      } else if (!isNav3D && (skill.targetType === TargetType.EMPTY_TILE || skill.targetType === TargetType.GROUND_AOE)) {
         for (let x = 0; x < this.grid.width; x++) {
           for (let y = 0; y < this.grid.height; y++) {
             const dist = Math.abs(x - unit.gridPos.x) + Math.abs(y - unit.gridPos.y);
@@ -614,30 +758,34 @@ export class SceneController {
       if (item.targetType === 'ALLY') {
         for (const u of units) {
           if (u.isDead() || u.data.faction !== Faction.RADIANT) continue;
-          const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
-          if (dist <= item.range) {
+          const distM = isNav3D
+            ? Math.hypot(u.mesh.position.x - unit.mesh.position.x, u.mesh.position.z - unit.mesh.position.z)
+            : (Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y)) * 2.0;
+          if (distM <= item.range * 2.0 + 0.6) {
             this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
-            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
+            if (!isNav3D) this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
           }
         }
       } else if (item.targetType === 'DOWNED_ALLY') {
         for (const u of units) {
           if (!u.isDead() || u.data.faction !== Faction.RADIANT) continue;
-          const dist = Math.max(Math.abs(u.gridPos.x - unit.gridPos.x), Math.abs(u.gridPos.y - unit.gridPos.y));
-          if (dist <= (item.range ?? 1)) {
+          const distM = isNav3D
+            ? Math.hypot(u.mesh.position.x - unit.mesh.position.x, u.mesh.position.z - unit.mesh.position.z)
+            : Math.max(Math.abs(u.gridPos.x - unit.gridPos.x), Math.abs(u.gridPos.y - unit.gridPos.y)) * 2.0;
+          if (distM <= ((item.range ?? 1) * 2.0 + 0.6)) {
             this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos });
-            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
+            if (!isNav3D) this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
           }
         }
       } else if (item.targetType === 'SELF' || item.targetType === 'OUT_OF_COMBAT') {
         this.cachedTargets.set(`${unit.gridPos.x},${unit.gridPos.y}`, { unit, cell: unit.gridPos });
-        this._addTileOverlay(this.overlayGroup, unit.gridPos.x, unit.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
-      } else {
+        if (!isNav3D) this._addTileOverlay(this.overlayGroup, unit.gridPos.x, unit.gridPos.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
+      } else if (!isNav3D) {
         for (let x = 0; x < this.grid.width; x++) {
           for (let y = 0; y < this.grid.height; y++) {
             const dist = Math.abs(x - unit.gridPos.x) + Math.abs(y - unit.gridPos.y);
             if (dist > item.range || dist === 0) continue;
-            if (this.grid.cells[x][y].isVoid) continue;
+            if (this.grid.getCell(x, y)?.isVoid) continue;
             this.cachedTargets.set(`${x},${y}`, { unit: null, cell: { x, y } });
             this._addTileOverlay(this.overlayGroup, x, y, this.mats.skillAreaTile, this.mats.skillAreaEdge, 0.032);
           }
@@ -656,7 +804,7 @@ export class SceneController {
       for (const cache of caches) {
         const key = `${cache.x},${cache.y}`;
         this.cachedTargets.set(key, { cache, cell: { x: cache.x, y: cache.y } });
-        this._addTileOverlay(this.overlayGroup, cache.x, cache.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
+        if (!isNav3D) this._addTileOverlay(this.overlayGroup, cache.x, cache.y, this.mats.allyTile, this.mats.allyEdge, 0.04);
       }
     }
   }
@@ -704,6 +852,25 @@ export class SceneController {
 
   buildWorldLineFromPath(path, startPoint = null, endPoint = null) {
     if (!path || path.length === 0) return [];
+    if (this.grid?.isNavWorld3D) {
+      const pts = path.map((c) => {
+        if (c.worldPos) return new THREE.Vector3(c.worldPos.x, c.worldPos.y ?? 0, c.worldPos.z);
+        if (typeof c.xWorld === 'number' && typeof c.zWorld === 'number') {
+          return new THREE.Vector3(c.xWorld, c.yWorld ?? 0, c.zWorld);
+        }
+        if (typeof c.z === 'number') return new THREE.Vector3(c.x, c.y ?? 0, c.z);
+        const w = this.grid.gridToWorld(c.x, c.y, 0);
+        return new THREE.Vector3(w.x, w.y, w.z);
+      });
+      if (startPoint && pts.length > 0) {
+        pts[0].set(startPoint.x, startPoint.y ?? pts[0].y, startPoint.z);
+      }
+      if (endPoint && pts.length > 0) {
+        const last = pts[pts.length - 1];
+        last.set(endPoint.x, endPoint.y ?? last.y, endPoint.z);
+      }
+      return pts;
+    }
     const raw = path.map((c) => {
       const surf = c.surfaceId || 'surface_0';
       const w = this.grid.gridToWorld(c.x, c.y, 0, surf);
@@ -782,8 +949,20 @@ export class SceneController {
     this.showHoverWorldLinePath(pts, { ...options, isSprint });
   }
 
-  showHoverArea(center, radius = 0) {
+  showHoverArea(center, radius = 0, centerWorldPos = null) {
     this._clearGroup(this.hoverGroup);
+    if (this.grid?.isNavWorld3D) {
+      const wp = centerWorldPos || center?.worldPos || (typeof center?.z === 'number' ? center : this.grid.gridToWorld(center.x, center.y, 0));
+      const rM = Math.max(1.2, (radius || 0) * 2.0 + 1.0);
+      const geo = new THREE.RingGeometry(Math.max(0.25, rM - 0.16), rM, 32);
+      geo.rotateX(-Math.PI / 2);
+      const ring = new THREE.Mesh(geo, this._hoverRingMats?.sprint || this.mats.attackEdge);
+      ring.position.set(wp.x, (wp.y ?? 0) + 0.12, wp.z);
+      ring.renderOrder = 4;
+      ring.userData.disposeGeo = true;
+      this.hoverGroup.add(ring);
+      return;
+    }
     for (let dx = -radius; dx <= radius; dx++) {
       for (let dy = -radius; dy <= radius; dy++) {
         const ax = center.x + dx;
@@ -798,7 +977,9 @@ export class SceneController {
   showHoverMoveAndTarget(path, targetCell, options = {}) {
     const pts = this.buildWorldLineFromPath(path, options.startPoint || null, options.endPoint || null);
     const targetWorld = targetCell
-      ? this.grid.gridToWorld(targetCell.x, targetCell.y, 0.09, targetCell.surfaceId || 'surface_0')
+      ? (targetCell.worldPos
+          ? new THREE.Vector3(targetCell.worldPos.x, (targetCell.worldPos.y ?? 0) + 0.09, targetCell.worldPos.z)
+          : this.grid.gridToWorld(targetCell.x, targetCell.y, 0.09, targetCell.surfaceId || 'surface_0'))
       : null;
     this.showHoverWorldLinePath(pts, {
       ...options,
@@ -821,7 +1002,18 @@ export class SceneController {
   }
 
   showKnockbackPreview(landingCell, isWallSlam = false, dropTiers = 0) {
-    if (!landingCell || !this.grid.inBounds(landingCell.x, landingCell.y)) return;
+    if (!landingCell) return;
+    if (this.grid?.isNavWorld3D) {
+      const wp = landingCell.worldPos || (typeof landingCell.z === 'number' ? landingCell : this.grid.gridToWorld(landingCell.x, landingCell.y, 0));
+      this._ensureHoverLineAssets();
+      const mat = (isWallSlam || dropTiers >= 2) ? this._hoverRingMats.blocked : this._hoverRingMats.sprint;
+      const ring = new THREE.Mesh(this._hoverRingGeo, mat);
+      ring.position.set(wp.x, (wp.y ?? 0) + 0.14, wp.z);
+      ring.renderOrder = 4;
+      this.hoverGroup.add(ring);
+      return;
+    }
+    if (!this.grid.inBounds(landingCell.x, landingCell.y)) return;
     const fillMat = isWallSlam || dropTiers >= 2 ? this.mats.attackTile : this.mats.sprintPathTile;
     const edgeMat = isWallSlam || dropTiers >= 2 ? this.mats.attackEdge : this.mats.sprintEdge;
     this._addTileOverlay(this.hoverGroup, landingCell.x, landingCell.y, fillMat, edgeMat, 0.065);
@@ -898,22 +1090,30 @@ export class SceneController {
       if (this.keysPressed.has('d') || this.keysPressed.has('arrowright')) this.desiredTarget.addScaledVector(right, panSpeed);
     }
 
-    const maxX = this.grid.width * this.grid.tileSize;
-    const maxZ = this.grid.height * this.grid.tileSize;
-    this.desiredTarget.x = THREE.MathUtils.clamp(this.desiredTarget.x, 0, maxX);
-    this.desiredTarget.z = THREE.MathUtils.clamp(this.desiredTarget.z, 0, maxZ);
+    if (this.grid?.isNavWorld3D) {
+      const wb = this.grid.worldBounds || { minX: -120, maxX: 120, minZ: -120, maxZ: 120 };
+      this.desiredTarget.x = THREE.MathUtils.clamp(this.desiredTarget.x, wb.minX, wb.maxX);
+      this.desiredTarget.z = THREE.MathUtils.clamp(this.desiredTarget.z, wb.minZ, wb.maxZ);
+    } else {
+      const maxX = this.grid.width * this.grid.tileSize;
+      const maxZ = this.grid.height * this.grid.tileSize;
+      this.desiredTarget.x = THREE.MathUtils.clamp(this.desiredTarget.x, 0, maxX);
+      this.desiredTarget.z = THREE.MathUtils.clamp(this.desiredTarget.z, 0, maxZ);
+    }
 
     // Subtle pitch auto-lift when the focus target sits behind a tall y>=2 tower
     let pitchLift = 0;
-    const tgtCell = this.grid.worldToGrid(this.desiredTarget);
-    if (this.grid.inBounds(tgtCell.x, tgtCell.y)) {
-      const tgtElev = this.grid.getElevation(tgtCell.x, tgtCell.y);
-      const camStepX = Math.round(Math.sin(this.cameraYaw));
-      const camStepZ = Math.round(Math.cos(this.cameraYaw));
-      const frontX = tgtCell.x + camStepX;
-      const frontY = tgtCell.y + camStepZ;
-      if (this.grid.inBounds(frontX, frontY) && this.grid.getElevation(frontX, frontY) >= tgtElev + 2) {
-        pitchLift = 0.22;
+    if (!this.grid?.isNavWorld3D && this.grid?.worldToGrid) {
+      const tgtCell = this.grid.worldToGrid(this.desiredTarget);
+      if (this.grid.inBounds(tgtCell.x, tgtCell.y)) {
+        const tgtElev = this.grid.getElevation(tgtCell.x, tgtCell.y);
+        const camStepX = Math.round(Math.sin(this.cameraYaw));
+        const camStepZ = Math.round(Math.cos(this.cameraYaw));
+        const frontX = tgtCell.x + camStepX;
+        const frontY = tgtCell.y + camStepZ;
+        if (this.grid.inBounds(frontX, frontY) && this.grid.getElevation(frontX, frontY) >= tgtElev + 2) {
+          pitchLift = 0.22;
+        }
       }
     }
 
@@ -942,7 +1142,7 @@ export class SceneController {
     }
 
     this._syncCameraTransform();
-    this.grid.updateVfx(elapsed);
+    this.grid.updateVfx(elapsed, delta, this.cameraTarget);
     this.grid?.updateAnimatedProps?.(elapsed);
     this.vfx.update(delta * TimeScale.speed);
     if (this.debugOverlay) this.debugOverlay.update(delta, elapsed);
