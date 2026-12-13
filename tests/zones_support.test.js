@@ -125,20 +125,22 @@ describe('Lingering AoE Zones, Elemental Overlaps & Support Actions', () => {
     assert.equal(cm.lingeringZones.some((z) => z.kind === 'TOXIC_MIRE'), false, 'Wind disperses Toxic Mire');
   });
 
-  it('allows Support Act-then-Move while keeping offensive skills turn-ending', async () => {
+  it('supports Pure-Action 2 AP while preserving 0-AP Movement across skills', async () => {
     const { scene, grid, cm } = createCombatRig();
     const litho = new UnitController('p0', UNIT_BLUEPRINTS.lithomancer, { x: 4, y: 4 }, grid, scene);
     cm.units.push(litho);
     litho.onTurnStart();
 
     await cm._executeSkill(litho, SKILLS.iron_mend, litho.gridPos, litho);
-    assert.equal(litho.canAct, false, 'Support skill consumes Action');
-    assert.equal(litho.canMove, true, 'Support skill preserves Move for Act-then-Move');
+    assert.equal(litho.ap, 1, '1 AP support skill consumes 1 AP out of 2');
+    assert.equal(litho.canAct, true, '1 AP remains after Support skill');
+    assert.equal(litho.canMove, true, '0-AP movement remains available');
 
     litho.onTurnStart();
     await cm._executeSkill(litho, SKILLS.magma_fissure, { x: 6, y: 4 }, null);
+    assert.equal(litho.ap, 0, '2 AP skill spends all AP');
     assert.equal(litho.canAct, false);
-    assert.equal(litho.canMove, false, 'Offensive lingering AoE ends turn');
+    assert.equal(litho.canMove, true, 'Movement is 0 AP and independent of action AP');
   });
 
   it('scales Iron Mend healing with FAI SupportMult and mitigates elemental hazards with INT HazardResist%', async () => {

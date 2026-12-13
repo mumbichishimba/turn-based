@@ -1,6 +1,7 @@
 import { Faction } from '../data/units.js';
 import { CoverType, CARDINAL_DIRS } from './gridManager.js';
 import { StatusType } from '../data/statuses.js';
+import { classifyAttackArc } from './directionalCombat.js';
 
 export class EnemyAI {
   chooseAction(unit, allUnits, grid) {
@@ -22,6 +23,8 @@ export class EnemyAI {
 
   // 1. Striker-Shell: Punishes turtling via Phase Lunge, shreds Armor with Rending Slash
   _thinkStriker(unit, players, grid) {
+    const canMoveFree = !unit.hasMovedThisTurn && unit.canMove !== false;
+
     // 1. Adjacent Melee Kill or Shred (1 AP)
     const adjacent = players.filter((p) => this._manhattan(unit.gridPos, p.gridPos) === 1);
     if (adjacent.length > 0) {
@@ -54,46 +57,54 @@ export class EnemyAI {
       }
     }
 
-    // 3. Aggressive Flank Advance (1 AP Move -> 1 AP Strike) or Cover Hop
-    const prioritized = [...players].sort(
-      (a, b) => this._scoreTarget(unit, b, grid, true) - this._scoreTarget(unit, a, grid, true)
-    );
-    for (const target of prioritized) {
-      const goal = this._findBestAdjacentFreeCell(unit.gridPos, target.gridPos, grid, players);
-      if (!goal) continue;
-      const fullPath = grid.getMovePath(unit.gridPos, goal);
-      if (fullPath.length > 1) {
-        const stepPath = fullPath.slice(0, unit.getEffectiveMoveRange() + 1);
-        const endCell = stepPath[stepPath.length - 1];
-        if (!grid.isInRift(endCell.x, endCell.y)) {
-          return { type: 'move', path: stepPath };
+    // 3. Aggressive Flank Advance (0-AP Move -> Strike)
+    if (canMoveFree) {
+      const prioritized = [...players].sort(
+        (a, b) => this._scoreTarget(unit, b, grid, true) - this._scoreTarget(unit, a, grid, true)
+      );
+      for (const target of prioritized) {
+        const goal = this._findBestAdjacentFreeCell(unit.gridPos, target.gridPos, grid, players, target);
+        if (!goal) continue;
+        const fullPath = grid.getMovePath(unit.gridPos, goal);
+        if (fullPath.length > 1) {
+          const stepPath = fullPath.slice(0, unit.getEffectiveMoveRange() + 1);
+          const endCell = stepPath[stepPath.length - 1];
+          if (!grid.isInRift(endCell.x, endCell.y)) {
+            return { type: 'move', path: stepPath };
+          }
         }
+      }
+
+      const coverStep = this._findBestCoverTile(unit, players, grid, 1, 3);
+      if (coverStep) {
+        const path = grid.getMovePath(unit.gridPos, coverStep, unit.getEffectiveMoveRange());
+        if (path.length > 1) return { type: 'move', path };
       }
     }
 
-    // Fallback: move to safest cover tile closer to players
-    const coverStep = this._findBestCoverTile(unit, players, grid, 1, 3);
-    if (coverStep) {
-      const path = grid.getMovePath(unit.gridPos, coverStep, unit.getEffectiveMoveRange());
-      if (path.length > 1) return { type: 'move', path };
+    if (unit.ap >= 1 && !unit.hasStatus(StatusType.PINNED) && !unit.isOverwatching) {
+      return { type: 'overwatch' };
     }
     return { type: 'wait' };
   }
 
   // 2. Aether-Fusilier: Takes cover, locks down high-threat targets with Suppressive Beam or Arcane Mark
   _thinkFusilier(unit, players, grid) {
+    const canMoveFree = !unit.hasMovedThisTurn && unit.canMove !== false;
     const visible = players.filter(
       (p) => this._manhattan(unit.gridPos, p.gridPos) <= this._getEffectiveRange(unit, p.gridPos, grid) && grid.hasLineOfSight(unit.gridPos, p.gridPos)
     );
 
-    // 1. Escape Danger (Telegraphed Rift) or Take Cover if flanked
-    const inRift = grid.isInRift(unit.gridPos.x, unit.gridPos.y);
-    const flanked = visible.some((p) => grid.getCoverAgainst(p.gridPos, unit.gridPos) === CoverType.NONE);
-    if ((inRift || (flanked && unit.ap === 2))) {
-      const bestCover = this._findBestCoverTile(unit, players, grid, 4, 7);
-      if (bestCover) {
-        const path = grid.getMovePath(unit.gridPos, bestCover, unit.getEffectiveMoveRange());
-        if (path.length > 1) return { type: 'move', path };
+    // 1. Escape Danger (Telegraphed Rift) or reposition to cover if not yet moved
+    if (canMoveFree) {
+      const inRift = grid.isInRift(unit.gridPos.x, unit.gridPos.y);
+      const flanked = visible.some((p) => grid.getCoverAgainst(p.gridPos, unit.gridPos) === CoverType.NONE);
+      if (inRift || (flanked && unit.ap === 2)) {
+        const bestCover = this._findBestCoverTile(unit, players, grid, 4, 7);
+        if (bestCover) {
+          const path = grid.getMovePath(unit.gridPos, bestCover, unit.getEffectiveMoveRange());
+          if (path.length > 1) return { type: 'move', path };
+        }
       }
     }
 
@@ -128,26 +139,27 @@ export class EnemyAI {
       return { type: 'basic_attack', targetUnit: bestTarget };
     }
 
-    // If 1 AP remains in Full Cover, Overwatch; else advance to cover
-    if (unit.ap === 1 && !unit.hasStatus(StatusType.PINNED)) {
-      const cov = grid.getBestAdjacentCover(unit.gridPos.x, unit.gridPos.y);
-      if (cov === CoverType.FULL) {
-        return { type: 'overwatch' };
+    if (canMoveFree) {
+      const moveTile = this._findBestCoverTile(unit, players, grid, 4, 7);
+      if (moveTile) {
+        const path = grid.getMovePath(unit.gridPos, moveTile, unit.getEffectiveMoveRange());
+        if (path.length > 1) return { type: 'move', path };
       }
     }
 
-    const moveTile = this._findBestCoverTile(unit, players, grid, 4, 7);
-    if (moveTile) {
-      const path = grid.getMovePath(unit.gridPos, moveTile, unit.getEffectiveMoveRange());
-      if (path.length > 1) return { type: 'move', path };
+    // If remaining AP & in cover or out of targets, Overwatch
+    if (unit.ap >= 1 && !unit.hasStatus(StatusType.PINNED) && !unit.isOverwatching) {
+      return { type: 'overwatch' };
     }
     return { type: 'wait' };
   }
 
   // 3. Archon-Vessel: Drops Telegraphed Rift on clusters/cover, shields wounded allies
   _thinkArchon(unit, players, allies, grid) {
+    const canMoveFree = !unit.hasMovedThisTurn && unit.canMove !== false;
+
     // 0. Step out of any active Rift if standing inside one
-    if (grid.isInRift(unit.gridPos.x, unit.gridPos.y)) {
+    if (canMoveFree && grid.isInRift(unit.gridPos.x, unit.gridPos.y)) {
       const safeTile = this._findBestCoverTile(unit, players, grid, 3, 6);
       if (safeTile) {
         const path = grid.getMovePath(unit.gridPos, safeTile, unit.getEffectiveMoveRange());
@@ -229,10 +241,12 @@ export class EnemyAI {
     }
 
     // 4. Slow Advance to mid-range (3-6 tiles) cover
-    const tile = this._findBestCoverTile(unit, players, grid, 3, 6);
-    if (tile) {
-      const path = grid.getMovePath(unit.gridPos, tile, unit.getEffectiveMoveRange());
-      if (path.length > 1) return { type: 'move', path };
+    if (canMoveFree) {
+      const tile = this._findBestCoverTile(unit, players, grid, 3, 6);
+      if (tile) {
+        const path = grid.getMovePath(unit.gridPos, tile, unit.getEffectiveMoveRange());
+        if (path.length > 1) return { type: 'move', path };
+      }
     }
     return { type: 'wait' };
   }
@@ -324,7 +338,7 @@ export class EnemyAI {
     return bestTile;
   }
 
-  _findBestAdjacentFreeCell(origin, targetPos, grid, players) {
+  _findBestAdjacentFreeCell(origin, targetPos, grid, players, focusTarget = null) {
     let best = null;
     let bestScore = -Infinity;
     for (const d of CARDINAL_DIRS) {
@@ -333,6 +347,11 @@ export class EnemyAI {
       if (!grid.inBounds(nx, ny) || grid.isSolid(nx, ny)) continue;
       let score = -this._manhattan(origin, { x: nx, y: ny });
       if (grid.isInRift(nx, ny)) score -= 100;
+      if (focusTarget) {
+        const { arc } = classifyAttackArc({ gridPos: { x: nx, y: ny } }, focusTarget);
+        if (arc === 'REAR') score += 16;
+        else if (arc === 'FLANK') score += 9;
+      }
       for (const p of players) {
         const cov = grid.getCoverAgainst(p.gridPos, { x: nx, y: ny });
         if (cov === CoverType.FULL) score += 8;

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { GridManager, CoverType } from '../battle/gridManager.js';
+import { GridManager, CoverType, ELEVATION_HEIGHT } from '../battle/gridManager.js';
 import { VfxManager } from '../battle/vfxManager.js';
 import { Faction } from '../data/units.js';
 import { SKILLS, TargetType } from '../data/skills.js';
@@ -54,7 +54,8 @@ export class SceneController {
     this.onRightClick = callbacks.onRightClick || null;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0d1118);
+    this.scene.background = new THREE.Color(0x0b101d);
+    this.scene.fog = new THREE.FogExp2(0x0b101d, 0.0085);
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -64,7 +65,9 @@ export class SceneController {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.22;
 
     // Isometric Perspective Camera (45° Y / -35.264° X default)
     this.camera = new THREE.PerspectiveCamera(36, window.innerWidth / window.innerHeight, 0.5, 420);
@@ -105,6 +108,7 @@ export class SceneController {
     this.pointerDirty = false;
     this.raycastLocked = false;
     this.hoveredCell = null;
+    this.hoveredWorldPoint = null;
     this.keysPressed = new Set();
     this.panKeysEnabled = true;
 
@@ -121,16 +125,17 @@ export class SceneController {
   }
 
   _setupLights() {
-    this.scene.add(new THREE.AmbientLight(0xcbd5e1, 0.72));
-    this.scene.add(new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.55));
+    this.ambientLight = new THREE.AmbientLight(0xdbeafe, 0.38);
+    this.hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x283548, 0.95);
+    this.scene.add(this.ambientLight, this.hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xfff7ed, 1.85);
-    dirLight.position.set(42, 54, 30);
+    const dirLight = new THREE.DirectionalLight(0xfff7e6, 1.65);
+    dirLight.position.set(42, 66, 38);
     dirLight.castShadow = true;
-    dirLight.shadow.mapSize.set(1024, 1024);
-    dirLight.shadow.camera.near = 1;
-    dirLight.shadow.camera.far = 130;
-    const dShadow = 38;
+    dirLight.shadow.mapSize.set(2048, 2048);
+    dirLight.shadow.camera.near = 2;
+    dirLight.shadow.camera.far = 180;
+    const dShadow = 52;
     dirLight.shadow.camera.left = -dShadow;
     dirLight.shadow.camera.right = dShadow;
     dirLight.shadow.camera.top = dShadow;
@@ -140,6 +145,28 @@ export class SceneController {
     this.scene.add(dirLight);
     this.scene.add(dirLight.target);
     dirLight.target.position.set(24, 0, 24);
+
+    this.rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.72);
+    this.rimLight.position.set(-42, 34, -40);
+    this.scene.add(this.rimLight);
+  }
+
+  setLightingPreset(mode = 'dungeon') {
+    if (mode === 'town_hub') {
+      this.scene.background.setHex(0x9eb7bc);
+      this.scene.fog = new THREE.FogExp2(0xb8ccd2, 0.003);
+      if (this.hemiLight) this.hemiLight.intensity = 1.15;
+      if (this.dirLight) this.dirLight.intensity = 1.75;
+      if (this.rimLight) this.rimLight.intensity = 0.45;
+      this.renderer.toneMappingExposure = 1.15;
+    } else {
+      this.scene.background.setHex(0x0b101d);
+      this.scene.fog = new THREE.FogExp2(0x0b101d, 0.0085);
+      if (this.hemiLight) this.hemiLight.intensity = 0.95;
+      if (this.dirLight) this.dirLight.intensity = 1.65;
+      if (this.rimLight) this.rimLight.intensity = 0.72;
+      this.renderer.toneMappingExposure = 1.22;
+    }
   }
 
   _initOverlayMaterials() {
@@ -211,8 +238,8 @@ export class SceneController {
       if (Math.hypot(e.clientX - this.pointerDown.x, e.clientY - this.pointerDown.y) > 6) return;
 
       this._updatePointerNDC(e);
-      const cell = this.raycastFloor();
-      if (cell && this.onTileClick) this.onTileClick(cell);
+      const hit = this.raycastWorldPoint();
+      if (hit && this.onTileClick) this.onTileClick(hit.cell, hit.point);
     });
 
     this.canvas.addEventListener('wheel', (e) => {
@@ -238,7 +265,7 @@ export class SceneController {
     this.lastPointerClient = { x: e.clientX, y: e.clientY };
   }
 
-  raycastFloor() {
+  raycastWorldPoint() {
     if (!this.grid.walkableMeshes.length) return null;
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
     const hits = this.raycaster.intersectObjects(this.grid.walkableMeshes, false);
@@ -248,9 +275,17 @@ export class SceneController {
       const cell = hit.object.userData?.gridCell ?? this.grid.worldToGrid(hit.point);
       const navCell = this.grid.getCell(cell.x, cell.y, surfaceId);
       if (!navCell || navCell.isVoid) continue;
-      return { x: cell.x, y: cell.y, surfaceId };
+      return {
+        point: hit.point.clone(),
+        cell: { x: cell.x, y: cell.y, surfaceId },
+        surfaceId
+      };
     }
     return null;
+  }
+
+  raycastFloor() {
+    return this.raycastWorldPoint()?.cell || null;
   }
 
   snapRotate(dir) {
@@ -357,41 +392,48 @@ export class SceneController {
     this.cachedTargets.clear();
 
     if (!unit || unit.data.faction !== Faction.RADIANT || !isPlayerInput) return;
+    const isGridless = Boolean(extra?.gridless);
 
-    if (inputMode === 'move' && unit.ap >= 1) {
+    if (inputMode === 'move' && ((unit.canMove && !unit.hasMovedThisTurn) || unit.ap >= 1)) {
       const moveRange = unit.getEffectiveMoveRange();
-      const maxRange = unit.ap >= 2 ? moveRange * 2 : moveRange;
+      const maxRange = isGridless ? moveRange : (unit.ap >= 2 ? moveRange * 2 : moveRange);
       const cells = this.grid.getReachableCells({ ...unit.gridPos, surfaceId: unit.surfaceId }, maxRange);
       for (const c of cells) {
-        const isSprint = c.dist > moveRange;
-        const apCost = isSprint ? 2 : 1;
+        const isSprint = !isGridless && c.dist > moveRange;
+        const apCost = isGridless ? 0 : (isSprint ? 2 : 1);
         this.cachedReachable.set(`${c.x},${c.y}`, { ...c, apCost });
-        this._addTileOverlay(
-          this.overlayGroup,
-          c.x,
-          c.y,
-          isSprint ? this.mats.sprintTile : this.mats.moveTile,
-          isSprint ? this.mats.sprintEdge : this.mats.moveEdge,
-          0.03,
-          c.surfaceId
-        );
-        const cov = this.grid.getBestAdjacentCover(c.x, c.y);
-        if (cov !== CoverType.NONE) this._addShieldSprite(this.overlayGroup, c.x, c.y, cov);
+        if (!isGridless) {
+          this._addTileOverlay(
+            this.overlayGroup,
+            c.x,
+            c.y,
+            isSprint ? this.mats.sprintTile : this.mats.moveTile,
+            isSprint ? this.mats.sprintEdge : this.mats.moveEdge,
+            0.03,
+            c.surfaceId
+          );
+          const cov = this.grid.getBestAdjacentCover(c.x, c.y);
+          if (cov !== CoverType.NONE) this._addShieldSprite(this.overlayGroup, c.x, c.y, cov);
+        }
       }
-      // Also allow 1-AP Move + 1-AP Melee by clicking an enemy directly in Move mode when AP >= 2
-      if (unit.ap >= 2) {
+      // Allow melee target click from Move mode when AP >= 1 (gridless) or AP >= 2 (tile)
+      if (isGridless ? unit.ap >= 1 : unit.ap >= 2) {
         for (const u of units) {
           if (u.isDead() || u.data.faction === Faction.RADIANT) continue;
           if (!this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)) continue;
           const dist = Math.abs(u.gridPos.x - unit.gridPos.x) + Math.abs(u.gridPos.y - unit.gridPos.y);
           if (dist === 1 && this.grid.canStep(unit.gridPos.x, unit.gridPos.y, u.gridPos.x, u.gridPos.y)) {
             this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: null });
-            this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+            if (!isGridless) {
+              this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.attackEdge, 0.04);
+            }
           } else {
             const approach = this.grid.findDirectionalMeleeApproach(unit.gridPos, u.gridPos, moveRange, meleeDirection);
             if (approach) {
               this.cachedTargets.set(`${u.gridPos.x},${u.gridPos.y}`, { unit: u, cell: u.gridPos, movePath: approach.path });
-              this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+              if (!isGridless) {
+                this._addTileOverlay(this.overlayGroup, u.gridPos.x, u.gridPos.y, this.mats.attackTile, this.mats.sprintEdge, 0.04);
+              }
             }
           }
         }
@@ -399,9 +441,11 @@ export class SceneController {
       return;
     }
 
-    if (inputMode.startsWith('directional:') || inputMode.startsWith('ultimate:')) {
-      const isUltimate = inputMode.startsWith('ultimate:');
-      const tier = inputMode.slice('directional:'.length);
+    if (inputMode.startsWith('directional:') || inputMode.startsWith('ultimate:') || inputMode === 'ultimate') {
+      const isUltimate = inputMode.startsWith('ultimate:') || inputMode === 'ultimate';
+      const tier = isUltimate
+        ? (inputMode.startsWith('ultimate:') ? inputMode.slice('ultimate:'.length) : '')
+        : inputMode.slice('directional:'.length);
       const range = isUltimate
         ? CLASS_ULTIMATES[unit.data.archetype]?.range ?? 0
         : DIRECTIONAL_ART_TIERS[tier]?.range ?? 0;
@@ -412,15 +456,17 @@ export class SceneController {
           const cell = this.grid.getCell(x, y, unit.surfaceId);
           if (distance <= range && distance > 0 && cell && !cell.isVoid) {
             this.cachedTargets.set(`${x},${y}`, { cell: { x, y, surfaceId: unit.surfaceId } });
-            this._addTileOverlay(
-              this.overlayGroup,
-              x,
-              y,
-              this.mats.attackTile,
-              this.mats.attackEdge,
-              0.04,
-              unit.surfaceId
-            );
+            if (!isGridless) {
+              this._addTileOverlay(
+                this.overlayGroup,
+                x,
+                y,
+                this.mats.attackTile,
+                this.mats.attackEdge,
+                0.04,
+                unit.surfaceId
+              );
+            }
           }
         }
       }
@@ -690,13 +736,15 @@ export class SceneController {
   update(delta, elapsed) {
     if (this.pointerDirty && !this.raycastLocked) {
       this.pointerDirty = false;
-      const cell = this.raycastFloor();
-      if (!cell && this.hoveredCell) {
+      const hit = this.raycastWorldPoint();
+      if (!hit && this.hoveredCell) {
         this.hoveredCell = null;
-        if (this.onTileHover) this.onTileHover(null, this.lastPointerClient);
-      } else if (cell && (!this.hoveredCell || cell.x !== this.hoveredCell.x || cell.y !== this.hoveredCell.y)) {
-        this.hoveredCell = cell;
-        if (this.onTileHover) this.onTileHover(cell, this.lastPointerClient);
+        this.hoveredWorldPoint = null;
+        if (this.onTileHover) this.onTileHover(null, this.lastPointerClient, null);
+      } else if (hit) {
+        this.hoveredCell = hit.cell;
+        this.hoveredWorldPoint = hit.point;
+        if (this.onTileHover) this.onTileHover(hit.cell, this.lastPointerClient, hit.point);
       }
     }
 
@@ -737,7 +785,7 @@ export class SceneController {
 
     if (this.dirLight) {
       this.dirLight.target.position.copy(this.cameraTarget);
-      this.dirLight.position.set(this.cameraTarget.x + 26, this.cameraTarget.y + 54, this.cameraTarget.z + 18);
+      this.dirLight.position.set(this.cameraTarget.x + 26, this.cameraTarget.y + 58, this.cameraTarget.z + 18);
       this.dirLight.target.updateMatrixWorld();
     }
 
@@ -752,7 +800,9 @@ export class SceneController {
 
     this._syncCameraTransform();
     this.grid.updateVfx(elapsed);
+    this.grid?.updateAnimatedProps?.(elapsed);
     this.vfx.update(delta * TimeScale.speed);
+    if (this.debugOverlay) this.debugOverlay.update(delta, elapsed);
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -783,7 +833,7 @@ export class SceneController {
     tile.position.copy(this.grid.gridToWorld(x, y, yOffset, surfaceId));
 
     if (cell?.isStair && cell.stairDir) {
-      const slope = Math.atan2(2.2, this.grid.tileSize);
+      const slope = Math.atan2(ELEVATION_HEIGHT, this.grid.tileSize);
       tile.rotation.order = 'YXZ';
       tile.rotation.y = Math.atan2(cell.stairDir.x, cell.stairDir.y);
       tile.rotation.x = -Math.PI / 2 - slope;

@@ -197,9 +197,26 @@ describe('Stylized 3D Faces, Unified Facing & 0-AP Face Action', () => {
 });
 
 describe('Generic 36×36 Swappable Structures & Multi-Storey Navigation', () => {
-  it('registers all 5 Landmark buildings and builds Walled + Cliffside modes with valid spawns, cutaway roofs, and ground-to-top paths', () => {
-    assert.equal(LANDMARK_STRUCTURES.length, 5);
-    const expectedIds = ['ziggurat', 'temple', 'explorable_tower', 'garrison', 'tiny_settlement'];
+  it('registers all 16 Landmark buildings and builds Walled + Cliffside modes with valid spawns, cutaway roofs, and ground-to-top paths', () => {
+    assert.equal(LANDMARK_STRUCTURES.length, 16);
+    const expectedIds = [
+      'ziggurat',
+      'temple',
+      'explorable_tower',
+      'garrison',
+      'tiny_settlement',
+      'ruined_courtyard',
+      'grand_throne_sanctum',
+      'aqueduct_pumping_station',
+      'floating_cloud_isles',
+      'astral_observatory',
+      'lava_chasm_spire',
+      'botanical_conservatory',
+      'aether_forge',
+      'rift_relay_post',
+      'trap_gauntlet_complex',
+      'gothic_bridge_vault'
+    ];
     assert.deepEqual(
       LANDMARK_STRUCTURES.map((s) => s.id),
       expectedIds

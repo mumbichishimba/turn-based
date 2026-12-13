@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CARDINAL_DIRS, CoverType } from '../battle/gridManager.js';
 import { updateSmoothHeading, updateFormationFollowers, getPodFormation } from '../battle/formationHelper.js';
+import { AlertState, isPointInHazardZone, isSegmentBlockedByCoverOrSmoke } from '../battle/contracts.js';
 
 const CONE_SLICES = 24;
 const _v2A = new THREE.Vector2();
@@ -58,7 +59,14 @@ export function canEnemySeePlayer(enemy, player, grid, patrolFacing) {
   }
 
   if (dx * dx + dy * dy > maxRange * maxRange) return { visible: false, fillSeconds };
-  if (dx * dx + dy * dy < 0.25) return { visible: true, fillSeconds };
+  if (enemy?.mesh?.position && player?.mesh?.position) {
+    const mDist = Math.hypot(player.mesh.position.x - enemy.mesh.position.x, player.mesh.position.z - enemy.mesh.position.z);
+    const coneRangeM = enemy.visionCone?.rangeMeters ?? maxRange * (grid.tileSize || 2);
+    if (mDist > coneRangeM) return { visible: false, fillSeconds };
+    if (mDist < 0.8) return { visible: true, fillSeconds };
+  } else if (dx * dx + dy * dy < 0.25) {
+    return { visible: true, fillSeconds };
+  }
 
   const toPlayer = _v2A.set(dx, dy).normalize();
   const facing = _v2B.set(patrolFacing.x, patrolFacing.z);
@@ -69,6 +77,12 @@ export function canEnemySeePlayer(enemy, player, grid, patrolFacing) {
   if (angle > halfAngleRad) return { visible: false, fillSeconds };
 
   if (!grid.hasLineOfSight(eCell, pCell)) return { visible: false, fillSeconds };
+  if (isSegmentBlockedByCoverOrSmoke(enemy, player, grid, grid?.combatHazardZones || [], {
+    blockByHighCover: enemy?.visionCone?.blockedByHighCover !== false,
+    blockBySmoke: true
+  })) {
+    return { visible: false, fillSeconds };
+  }
   return { visible: true, fillSeconds };
 }
 
@@ -81,6 +95,16 @@ export class PatrolManager {
     this.setupMode = false;
     this.visualGroup = new THREE.Group();
     this.scene.add(this.visualGroup);
+  }
+
+  getMaxSuspicionPct() {
+    let max = 0;
+    for (const pod of this.pods) {
+      if (!pod || pod.defeated || pod.inCombat) continue;
+      const pct = Math.round((pod.alertMeter || 0) * 100);
+      if (pct > max) max = pct;
+    }
+    return max;
   }
 
   initPods(pods) {
@@ -337,7 +361,8 @@ export class PatrolManager {
         pod._lastVisible = vision.visible;
         if (vision.visible && distFromHome <= maxTetherDist) {
           pod.lastSeenPos = leader.mesh.position.clone();
-          const rateMult = isSprinting ? 2.0 : 1.0;
+          const stance = leader.roamStance || (isSprinting ? 'SPRINT' : 'WALK');
+          const rateMult = stance === 'CROUCH' ? 0.45 : stance === 'SPRINT' ? 1.85 : 1.0;
           pod.alertMeter = Math.min(1, pod.alertMeter + (visionDt * rateMult) / vision.fillSeconds);
           pod.state = pod.alertMeter >= 1 ? 'ALERT' : 'SUSPICIOUS';
           pod.searchTimer = 0;
@@ -362,10 +387,33 @@ export class PatrolManager {
         }
       }
 
+      const pct = Math.round((pod.alertMeter || 0) * 100);
+      const mappedAlert = pod.inCombat
+        ? AlertState.COMBAT
+        : pod.state === 'ALERT'
+        ? AlertState.ALERTED
+        : pod.state === 'SUSPICIOUS'
+        ? AlertState.INVESTIGATING
+        : AlertState.UNAWARE;
+      for (const u of pod.units) {
+        if (!u) continue;
+        u.suspicionPct = pct;
+        u.alertState = mappedAlert;
+      }
+
       if (pod.state === 'PATROL') {
         this._stepPatrol(pod, lead, dt);
       } else if (pod.state === 'ALERT' && pod.lastSeenPos) {
         this._stepChase(pod, lead, dt);
+        if (pct >= 100 && pod._lastVisible) {
+          onEncounter({
+            pod,
+            opening: 'STANDARD',
+            struckEnemy: null,
+            striker: leader
+          });
+          return;
+        }
       } else if (pod.state === 'SEARCH') {
         pod.searchTimer -= dt;
         const sweepAngle = Math.sin(pod.searchTimer * 2.2) * 1.4 * dt;
@@ -671,6 +719,17 @@ export class PatrolManager {
         const cell = this.grid.getCell(cx, cy, surfaceId);
         if (!cell || cell.isVoid || cell.cover === CoverType.FULL || cell.cover === CoverType.WALL) break;
         if (cell.elevation > sourceElev) break;
+        const zones = this.grid?.combatHazardZones || [];
+        let blockedBySmoke = false;
+        for (const hz of zones) {
+          if (hz?.layer === 'L2' && (hz.element === 'SMOKE' || hz.element === 'STEAM')) {
+            if (isPointInHazardZone({ x: wx, y: originWorld.y, z: wz }, hz)) {
+              blockedBySmoke = true;
+              break;
+            }
+          }
+        }
+        if (blockedBySmoke) break;
         hitDistTiles = d;
       }
 
@@ -702,7 +761,7 @@ export class PatrolManager {
         }
         const elev = this.grid.getElevation(cell.x, cell.y, surfId);
         const y = this.grid.getElevationY(cell.x, cell.y, surfId) + 0.06;
-        cone.material.color.setHex(pod.state === 'ALERT' ? 0xef4444 : 0xf59e0b);
+        cone.material.color.setHex(pod.state === 'ALERT' ? 0xef4444 : pod.state === 'SUSPICIOUS' ? 0xf59e0b : 0x38bdf8);
         cone.visible = true;
         cone.position.set(unit.mesh.position.x, y, unit.mesh.position.z);
         if (rebuildGeometry) {
@@ -729,8 +788,9 @@ export class PatrolManager {
     const elev = this.grid.getElevation(cell.x, cell.y, surfId);
     const y = this.grid.getElevationY(cell.x, cell.y, surfId) + 0.06;
 
-    const color = pod.state === 'ALERT' ? 0xef4444 : pod.state === 'SUSPICIOUS' ? 0xfacc15 : 0xf59e0b;
+    const color = pod.state === 'ALERT' ? 0xef4444 : pod.state === 'SUSPICIOUS' ? 0xf59e0b : 0x38bdf8;
     pod.coneMesh.material.color.setHex(color);
+    pod.coneMesh.material.opacity = pod.state === 'ALERT' ? 0.32 : pod.state === 'SUSPICIOUS' ? 0.28 : 0.18;
     pod.coneMesh.visible = true;
     pod.coneMesh.position.set(lead.mesh.position.x, y, lead.mesh.position.z);
     if (rebuildGeometry) {

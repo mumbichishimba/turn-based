@@ -45,12 +45,27 @@ import {
   CLASS_ULTIMATES,
   DIRECTIONAL_ART_TIERS,
   applyDirectionalBlock,
+  classifyAttackArc,
   getAimAngleDeg,
   getArcCells,
   getDirectionalBlockPct,
   getDirectionalRayCells,
-  isBlockingCover
+  isBlockingCover,
+  queryContinuousArcTargets,
+  queryContinuousBeamTargets,
+  queryContinuousCircleTargets
 } from './directionalCombat.js';
+import {
+  angleDiffDeg,
+  buildCoverAnchorNodesFromGrid,
+  buildGameStateContract,
+  createHazardZoneContract,
+  doHazardZonesOverlap,
+  isPointInHazardZone,
+  isSegmentBlockedByCoverOrSmoke,
+  normalizeDeg,
+  resolveContinuousUnitCollision
+} from './contracts.js';
 
 export const CombatState = Object.freeze({
   BATTLE_START: 'BATTLE_START',
@@ -104,6 +119,9 @@ export class CombatManager {
     this.pods = []; // { id, enemies: UnitController[], activated: boolean }
     this.timeline = []; // { kind: 'unit'|'rift', at: number, ref: UnitController|string }
     this.lingeringZones = [];
+    this.coverAnchors = [];
+    this.hazardZones = [];
+    this._initialHazards = [];
     this.tileVolatility = new Map();
     this.tileVolatilityPrimers = new Map();
     this.expeditionPouch = createEmptyPouch();
@@ -114,7 +132,7 @@ export class CombatManager {
     this.lastLootSweep = null;
     this._cacheCounter = 0;
     this._actionCounter = 0;
-    this._ultimateUseCap = 1;
+    this._ultimateUseCap = Infinity;
     this.activeUnit = null;
     this.pendingSkill = null;
     this._riftCounter = 0;
@@ -363,8 +381,10 @@ export class CombatManager {
           shattered: false
         });
       });
-    } else if (roomType === 'fixed_structure' || roomType.startsWith('landmark:')) {
-      const requestedId = roomType.startsWith('landmark:')
+    } else if (roomType === 'fixed_structure' || roomType === 'ruined_courtyard' || roomType.startsWith('landmark:')) {
+      const requestedId = roomType === 'ruined_courtyard'
+        ? 'ruined_courtyard'
+        : roomType.startsWith('landmark:')
         ? roomType.slice(9)
         : (this.missionOptions.landmarkStructure || 'auto');
       const picked = pickLandmarkStructure(requestedId, this.rng);
@@ -372,6 +392,7 @@ export class CombatManager {
       const built = buildStandaloneFixedStructureRoom(this.grid, picked.id, {
         cliffside: Boolean(this.missionOptions.cliffside)
       });
+      this._initialHazards = built.initialHazards || [];
       if (built.activeBounds) {
         this.grid.setActiveBounds(built.activeBounds);
       }
@@ -873,6 +894,27 @@ export class CombatManager {
     for (const u of this.units) {
       this.grid.setOccupant(u.gridPos.x, u.gridPos.y, null, u.surfaceId || 'surface_0');
     }
+
+    this.syncCoverAnchors();
+    if (Array.isArray(this._initialHazards) && this._initialHazards.length > 0) {
+      for (const h of this._initialHazards) {
+        const origin = h.x !== undefined && h.y !== undefined
+          ? this.grid.gridToWorld(h.x, h.y, 0.05, h.surfaceId || 'surface_0')
+          : h.origin;
+        this.spawnHazardZone({
+          shape: h.shape || 'CIRCLE',
+          layer: (h.element === 'SMOKE' || h.element === 'STEAM') ? 'L2' : (h.layer || 'L0'),
+          element: h.element || 'OIL',
+          origin,
+          radiusMeters: h.radiusMeters ?? 3.0,
+          volatility: h.volatility ?? 25,
+          turnsRemaining: h.turnsRemaining ?? 99,
+          surfaceId: h.surfaceId || 'surface_0'
+        });
+      }
+      this._initialHazards = [];
+    }
+
     this._log(`Floor/Wave ${this.wave}/${this.maxWaves} — Free Roam active. Approach or Field Strike!`, 'system');
     return { playerUnits, pods: this.pods, floor: this.dungeonFloor };
   }
@@ -1156,6 +1198,10 @@ export class CombatManager {
     }
 
     const players = this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead());
+    for (const u of players) {
+      u.isHiddenInReserve = false;
+      if (u.mesh) u.mesh.visible = true;
+    }
     if (this.hasRelic('vanguard_plating')) {
       for (const u of players) u.addShield(2);
     }
@@ -1169,9 +1215,8 @@ export class CombatManager {
         if (!podEnemies.includes(e)) podEnemies.push(e);
       }
     }
-    this._ultimateUseCap = participatingPods.some((entry) =>
-      this.pods.find((podEntry) => podEntry.id === entry.id)?.role === 'ANTECHAMBER'
-    ) ? 2 : 1;
+    this._ultimateUseCap = Infinity;
+    this.syncCoverAnchors();
     for (const player of players) player.ultimateUsesThisEncounter = 0;
 
     // Snap all participating units to nearest unoccupied same-elevation grid cells
@@ -1422,7 +1467,8 @@ export class CombatManager {
       );
       this.pods.push({ id: podIdx, enemies: podUnits, activated: false });
     });
-    this._ultimateUseCap = this.pods.some((pod) => pod.role === 'ANTECHAMBER') ? 2 : 1;
+    this._ultimateUseCap = Infinity;
+    this.syncCoverAnchors();
     for (const player of this.units.filter((u) => u.data.faction === Faction.RADIANT)) {
       player.ultimateUsesThisEncounter = 0;
     }
@@ -1678,14 +1724,20 @@ export class CombatManager {
 
     try {
       if (action.type === 'move') {
-        await this._executeMove(unit, action.path, false, false, action.apCost ?? 1);
+        const moveTarget = action.worldDestination
+          ? { worldDestination: action.worldDestination, surfaceId: action.surfaceId }
+          : action.path;
+        await this._executeMove(unit, moveTarget, false, false, 0);
       } else if (action.type === 'move_and_attack') {
-        await this._executeMove(unit, action.path, false, false, 1);
+        const moveTarget = action.worldDestination
+          ? { worldDestination: action.worldDestination, surfaceId: action.surfaceId }
+          : action.path;
+        await this._executeMove(unit, moveTarget, false, false, 0);
         if (!unit.isDead() && action.targetUnit && !action.targetUnit.isDead()) {
           if (action.skillId) {
             await this._executeSkill(unit, SKILLS[action.skillId], action.targetUnit.gridPos, action.targetUnit);
           } else {
-            unit.spendAction(20);
+            unit.spendAp(1, 20);
             const atkDef = action.attackId ? BASIC_ATTACKS[action.attackId] : null;
             await this._resolveAttack(unit, action.targetUnit, {
               ...(atkDef || { damageMult: 1.0 }),
@@ -1694,7 +1746,7 @@ export class CombatManager {
           }
         }
       } else if (action.type === 'basic_attack') {
-        unit.spendAction(20); // 2C: Basic Attack = +20
+        unit.spendAp(1, 20);
         const atkDef = action.attackId ? BASIC_ATTACKS[action.attackId] : null;
         if (atkDef) {
           await this._resolveAttack(unit, action.targetUnit, {
@@ -1707,23 +1759,78 @@ export class CombatManager {
             isProjectile: unit.data.attackRange > 1
           });
         }
+      } else if (action.type === 'take_cover' || action.type === 'TAKE_COVER') {
+        if (!this.coverAnchors || this.coverAnchors.length === 0) this.syncCoverAnchors();
+        const uPos = unit.mesh?.position || this.grid.gridToWorld(unit.gridPos.x, unit.gridPos.y, 0.9, unit.surfaceId);
+        let chosen = action.anchorId
+          ? this.coverAnchors.find((a) => a.id === action.anchorId && !a.destroyed)
+          : null;
+        if (!chosen) {
+          let bestDist = Infinity;
+          for (const a of this.coverAnchors) {
+            if (!a || a.destroyed) continue;
+            if ((a.gridPos?.surfaceId || 'surface_0') !== (unit.surfaceId || 'surface_0')) continue;
+            const d = Math.hypot(a.snapPosition.x - uPos.x, a.snapPosition.z - uPos.z);
+            if (d <= (a.snapRadiusMeters ?? 2.5) && d < bestDist) {
+              bestDist = d;
+              chosen = a;
+            }
+          }
+        }
+        if (chosen) {
+          await unit.moveToWorldPosition(chosen.snapPosition, chosen.gridPos.surfaceId, this.grid);
+          unit.setFacingAngle(chosen.braceFacingDeg, true);
+          unit.coverState = {
+            inCover: true,
+            coverType: chosen.coverType,
+            anchorId: chosen.id,
+            isBraced: true
+          };
+          unit.addStatus(StatusType.BRACED, 1, 0, unit);
+          unit.spendAp(1, 10);
+          if (unit.mesh?.position) {
+            this.vfx?.spawnShieldHexFlash?.(unit.mesh.position);
+            this._emitFloat(unit.mesh.position.clone(), `BRACED (${chosen.coverType})`, 'shield');
+          }
+          this._log(`${unit.data.name} snaps to ${chosen.coverType} Cover and braces (${Math.round(chosen.braceFacingDeg)}° · 1 AP).`, 'player');
+        } else {
+          // Field brace fallback if no anchor within 2.5m
+          unit.coverState = { inCover: false, coverType: 'NONE', anchorId: null, isBraced: true };
+          unit.addStatus(StatusType.BRACED, 1, 0, unit);
+          unit.spendAp(1, 10);
+          if (unit.mesh?.position) this._emitFloat(unit.mesh.position.clone(), 'BRACED', 'shield');
+          this._log(`${unit.data.name} braces in open stance (1 AP).`, 'player');
+        }
       } else if (action.type === 'overwatch') {
-        if (!unit.hasStatus(StatusType.PINNED) && !unit.hasStatus(StatusType.PANICKED)) {
+        if (!unit.hasStatus(StatusType.PINNED) && !unit.hasStatus(StatusType.PANICKED) && !unit.isStaggered) {
           unit.isOverwatching = true;
           const resolved = unit.getResolvedStats();
           unit.reactionCharges = resolved.breakpoints?.dex7 ? 2 : 1;
-          unit.spendAp(unit.ap, 20); // 2C: Overwatch = +20
+          const originW = unit.mesh?.position
+            ? { x: unit.mesh.position.x, y: unit.mesh.position.y, z: unit.mesh.position.z }
+            : this.grid.gridToWorld(unit.gridPos.x, unit.gridPos.y, 0.9, unit.surfaceId);
+          const aimDeg = action.aimAngleDeg ?? unit.facingAngleDeg ?? 0;
+          unit.setFacingAngle(aimDeg, false);
+          unit.overwatchCone = {
+            origin: originW,
+            aimAngleDeg: normalizeDeg(aimDeg),
+            halfAngleDeg: action.halfAngleDeg ?? 40,
+            rangeMeters: action.rangeMeters ?? 12.0
+          };
+          unit.spendAp(action.apCost ?? 1, 20);
           this._log(
-            `${unit.data.name} enters Overwatch${unit.reactionCharges > 1 ? ' (Shadow Reflex ×2)' : ''}.`,
+            `${unit.data.name} sets 360° Overwatch Cone (${Math.round(aimDeg)}°${unit.reactionCharges > 1 ? ' · Shadow Reflex ×2' : ''}).`,
             'player'
           );
         }
       } else if (action.type === 'hunker') {
         unit.addStatus(StatusType.HUNKERED, 1, 0, unit);
+        unit.addStatus(StatusType.BRACED, 1, 0, unit);
         unit.addStatus(StatusType.IMMUNE, 1, 0, unit);
-        unit.spendAction(10, true);
+        if (unit.coverState) unit.coverState.isBraced = true;
+        unit.spendAp(1, 10);
         this._emitFloat(unit.mesh.position.clone(), 'GUARD', 'shield');
-        this._log(`${unit.data.name} hunkers down (2× Cover + Status Resist).`, 'player');
+        this._log(`${unit.data.name} braces in cover (2× Cover + Status Resist · 1 AP).`, 'player');
       } else if (action.type === 'skill') {
         await this._executeSkill(unit, SKILLS[action.skillId], action.targetCell, action.targetUnit);
       } else if (action.type === 'directional') {
@@ -1744,9 +1851,10 @@ export class CombatManager {
         this._log(`${unit.data.name} faces ${cardinal} (${Math.round(((angle % 360) + 360) % 360)}° · 0 AP).`, 'player');
       } else if (action.type === 'wait') {
         unit.canMove = false;
+        unit.hasMovedThisTurn = true;
         unit.canAct = false;
         unit.ap = 0; // Minimum floor of 15 enforced in computeNextATDelay()
-        this._log(`${unit.data.name} waits.`, 'system');
+        this._log(`${unit.data.name} ends turn.`, 'system');
       }
 
       for (const enemy of enemiesBefore) {
@@ -1761,6 +1869,8 @@ export class CombatManager {
     if (this.damageLabMode && this.damageLabConfig.sandboxInfiniteAp && unit.data.faction === Faction.RADIANT && action.type !== 'wait' && !unit.isDead()) {
       unit.ap = 2;
       unit.canMove = true;
+      unit.hasMovedThisTurn = false;
+      unit.remainingMoveMeters = unit.getMaxMoveMeters?.(this.hazardZones) ?? 8.0;
       unit.canAct = true;
       unit.cooldowns.clear();
       unit.coatingUsedThisTurn = false;
@@ -1770,16 +1880,13 @@ export class CombatManager {
     this._notifyHud();
     if (this._checkBattleEnd()) return;
 
-    if (
-      unit.data.faction !== Faction.RADIANT &&
-      !unit.isDead() &&
-      !unit.canMove &&
-      !unit.canAct
-    ) {
+    const turnDone = unit.isDead() || (unit.ap <= 0 && (unit.hasMovedThisTurn || action.type === 'wait'));
+
+    if (unit.data.faction !== Faction.RADIANT && !unit.isDead() && turnDone) {
       await sleep(enemyActionPauseMs(action, true));
     }
 
-    if (unit.isDead() || (!unit.canMove && !unit.canAct)) {
+    if (turnDone) {
       this.endActiveUnitTurn();
     } else if (unit.data.faction === Faction.RADIANT) {
       this.state = CombatState.PLAYER_INPUT;
@@ -2034,18 +2141,88 @@ export class CombatManager {
     return summary;
   }
 
-  async _executeMove(unit, path, ignoresOverwatch = false, freeMove = false, apCost = 1) {
+  async _executeMove(unit, pathOrWorldDest, ignoresOverwatch = false, freeMove = false, _apCost = 0) {
     if (unit.hasStatus(StatusType.IMMOBILIZED)) return;
     unit.clearSuppressionLink();
+    if (unit.coverState) {
+      unit.coverState.inCover = false;
+      unit.coverState.isBraced = false;
+      unit.coverState.anchorId = null;
+    }
+    unit.removeStatus(StatusType.BRACED);
+
+    const startElev = this.grid.getElevation(unit.gridPos.x, unit.gridPos.y, unit.surfaceId);
+    unit._justDropped = false;
+
+    if (!Array.isArray(pathOrWorldDest) && pathOrWorldDest?.worldDestination) {
+      if (!freeMove && unit.hasMovedThisTurn) return;
+      if (!freeMove) unit.spendMove(10);
+
+      const maxM = Math.max(1.5, unit.getMaxMoveMeters?.(this.hazardZones) ?? 8.0);
+      const startW = unit.mesh?.position
+        ? { x: unit.mesh.position.x, y: unit.mesh.position.y, z: unit.mesh.position.z }
+        : this.grid.gridToWorld(unit.gridPos.x, unit.gridPos.y, 0.9, unit.surfaceId);
+      const rawDest = pathOrWorldDest.worldDestination;
+      const targetSurface = pathOrWorldDest.surfaceId || unit.surfaceId || 'surface_0';
+      let dx = rawDest.x - startW.x;
+      let dz = rawDest.z - startW.z;
+      const dist = Math.hypot(dx, dz);
+      let dest = { x: rawDest.x, y: rawDest.y ?? startW.y, z: rawDest.z };
+      if (dist > maxM && dist > 1e-4) {
+        dest.x = startW.x + (dx / dist) * maxM;
+        dest.z = startW.z + (dz / dist) * maxM;
+      }
+      dest = resolveContinuousUnitCollision(
+        dest,
+        unit.bodyRadius ?? 0.45,
+        this.units.filter((u) => u !== unit),
+        this.grid,
+        targetSurface
+      );
+
+      await unit.moveToWorldPosition(dest, targetSurface, this.grid);
+
+      let spottedPods = [];
+      if (unit.data.faction === Faction.RADIANT) {
+        this._refreshVisibility();
+        for (const pod of this.pods) {
+          if (!pod.activated && podSpotsPlayers(pod.enemies, this.units.filter((u) => u.data.faction === Faction.RADIANT && !u.isDead()), (e) => this.grid.isCellVisible(e.gridPos.x, e.gridPos.y))) {
+            pod.activated = true;
+            spottedPods.push(pod);
+          }
+        }
+      } else {
+        unit.setVisibleInFoW(this.fowDisabled || this.grid.isCellVisible(unit.gridPos.x, unit.gridPos.y));
+      }
+
+      if (!ignoresOverwatch && !unit.isDead()) {
+        const watcher = this._findTriggeredWatcher(unit);
+        if (watcher) {
+          watcher.reactionCharges = Math.max(0, (watcher.reactionCharges ?? 1) - 1);
+          if (watcher.reactionCharges <= 0) {
+            watcher.isOverwatching = false;
+            watcher.overwatchCone = null;
+          }
+          this._log(`${watcher.data.name} triggers Overwatch reaction on ${unit.data.name}!`, 'system');
+          await this._resolveAttack(watcher, unit, { damageMult: 1.0, isReactionShot: true });
+        }
+      }
+
+      const endElev = this.grid.getElevation(unit.gridPos.x, unit.gridPos.y, unit.surfaceId);
+      if (endElev < startElev) unit._justDropped = true;
+      if (spottedPods.length > 0) await this._triggerPodScampers(spottedPods);
+      return;
+    }
+
+    const path = Array.isArray(pathOrWorldDest) ? pathOrWorldDest : [];
+    if (path.length === 0) return;
     if (!freeMove) {
       const baseRange = unit.getResolvedStats().moveRange;
       if (path.length - 1 > baseRange && unit.getResolvedStats().breakpoints?.dex3) {
         unit.quickStepUsedThisTurn = true;
       }
-      unit.spendMove(apCost * 15, apCost >= 2);
+      unit.spendMove(10);
     }
-    const startElev = this.grid.getElevation(unit.gridPos.x, unit.gridPos.y, unit.surfaceId);
-    unit._justDropped = false;
     this.grid.setOccupant(unit.gridPos.x, unit.gridPos.y, null, unit.surfaceId);
 
     let spottedPods = [];
@@ -2072,7 +2249,10 @@ export class CombatManager {
         const watcher = this._findTriggeredWatcher(unit);
         if (watcher) {
           watcher.reactionCharges = Math.max(0, (watcher.reactionCharges ?? 1) - 1);
-          if (watcher.reactionCharges <= 0) watcher.isOverwatching = false;
+          if (watcher.reactionCharges <= 0) {
+            watcher.isOverwatching = false;
+            watcher.overwatchCone = null;
+          }
           this._log(`${watcher.data.name} triggers reaction shot on ${unit.data.name}!`, 'system');
           await this._resolveAttack(watcher, unit, { damageMult: 1.0, isReactionShot: true });
           if (unit.isDead()) break;
@@ -2086,7 +2266,7 @@ export class CombatManager {
       if (endElev < startElev) unit._justDropped = true;
     }
 
-    // 3C: Run Pod Scamper & AT-Bar Injection after player finishes move
+    // Run Pod Scamper & AT-Bar Injection after player finishes move
     if (spottedPods.length > 0) {
       await this._triggerPodScampers(spottedPods);
     }
@@ -2177,7 +2357,9 @@ export class CombatManager {
     this.tileVolatilityPrimers.delete(key);
     if (this.vfx) {
       const col = element === 'FIRE' ? 0xf97316 : element === 'ICE' ? 0x38bdf8 : element === 'LIGHTNING' ? 0x22d3ee : 0xa855f7;
-      this.vfx.spawnShockwave(this.grid.gridToWorld(x, y, 0.1), col, 3.8, 0.55);
+      const centerW = this.grid.gridToWorld(x, y, 0.1);
+      this.vfx.spawnVolatilityRupture?.(centerW, 5.2);
+      this.vfx.spawnShockwave(centerW, col, 3.8, 0.55);
     }
     if (this.onShake) this.onShake(0.2, 130);
     const dmg = 12;
@@ -2198,8 +2380,17 @@ export class CombatManager {
         if (occ.mesh) this._emitFloat(occ.mesh.position.clone(), `RUPTURE -${dealt}`, 'crit');
       }
     }
+    this.syncCoverAnchors();
     for (let index = this.lingeringZones.length - 1; index >= 0; index--) {
       this._stripZoneCells(index, new Set([key]));
+    }
+    const ruptureW = this.grid.gridToWorld(x, y, 0.1);
+    for (let i = (this.hazardZones?.length || 0) - 1; i >= 0; i--) {
+      const hz = this.hazardZones[i];
+      if (hz && Math.hypot((hz.origin?.x ?? 0) - ruptureW.x, (hz.origin?.z ?? 0) - ruptureW.z) <= 4.0) {
+        this._disposeHazardZoneVisual(hz);
+        this.hazardZones.splice(i, 1);
+      }
     }
     this._log(`VOLATILITY RUPTURE at (${x},${y}) triggers a 3×3 ${element} concussion burst (${dmg} DMG, 2 Poise)!`, 'rift');
     const scorchedCells = [];
@@ -2232,21 +2423,26 @@ export class CombatManager {
     const poise = Math.max(0, Math.round(
       (options.poiseDamage ?? 1) + (attacker.attributes?.str ?? 0) * (options.strPoiseScale ?? 0.5)
     ));
-    const poiseResult = poise > 0 ? defender.takePoiseDamage(poise) : { broke: false };
-    const blockPct = poiseResult.broke
-      ? 0
-      : getDirectionalBlockPct(attacker, defender, {
-        ignoreBlock: options.ignoreBlock,
-        maxBlock: options.maxBlock
-      });
+    const blockPct = getDirectionalBlockPct(attacker, defender, {
+      ignoreBlock: options.ignoreBlock,
+      maxBlock: options.maxBlock
+    });
+    const isFullBlock = blockPct >= 0.999;
     const appliedDamage = applyDirectionalBlock(rawDamage, blockPct);
     const pos = defender.mesh?.position?.clone();
     const dealt = appliedDamage > 0
       ? defender.takeDamage(appliedDamage, false, options.element === 'FIRE')
       : 0;
 
+    if (isFullBlock && pos) {
+      this.vfx?.spawnShieldHexFlash?.(pos);
+    }
+
+    // Posture Damage ALWAYS applies even when block_pct == 1.0
+    const poiseResult = poise > 0 && !defender.isDead() ? defender.takePoiseDamage(poise) : { broke: false };
+
     if (attacker.data.faction === Faction.RADIANT) {
-      attacker.gainOverdrive(blockPct >= 1 ? 5 : blockPct === 0 ? 20 : 15);
+      attacker.gainOverdrive(isFullBlock ? 5 : blockPct === 0 ? 20 : 15);
     }
     if (blockPct > 0) defender.gainOverdrive(10);
 
@@ -2254,8 +2450,8 @@ export class CombatManager {
       defender.addStatus(options.applyStatus, options.statusDuration ?? 1, 0, attacker, this.rng);
     }
     if (pos && this.onFloatText) {
-      const suffix = blockPct >= 1 ? 'BLOCK' : poiseResult.broke ? 'STAGGER' : '';
-      this._emitFloat(pos, dealt > 0 ? `-${dealt}${suffix ? ` ${suffix}` : ''}` : suffix || 'BLOCK', blockPct >= 1 ? 'shield' : 'damage');
+      const suffix = isFullBlock ? 'BLOCK' : poiseResult.broke ? 'STAGGER' : '';
+      this._emitFloat(pos, dealt > 0 ? `-${dealt}${suffix ? ` ${suffix}` : ''}` : suffix || 'BLOCK', isFullBlock ? 'shield' : 'damage');
     }
     this._log(
       `${attacker.data.name}'s ${options.name || 'Directional Art'} strikes ${defender.data.name} for ${dealt} DMG (${Math.round(blockPct * 100)}% blocked${poise > 0 ? `, ${poise} Poise` : ''}).`,
@@ -2266,8 +2462,9 @@ export class CombatManager {
       attacker.gainOverdrive(25);
       this._log(`${defender.data.name}'s Posture breaks — STAGGERED!`, 'crit');
     }
-    if (blockPct >= 1 && !poiseResult.broke && !attacker.isDead()) {
-      const braced = defender.hasStatus(StatusType.BRACED) ||
+    if (isFullBlock && !poiseResult.broke && !attacker.isDead()) {
+      const braced = defender.coverState?.isBraced ||
+        defender.hasStatus(StatusType.BRACED) ||
         defender.hasStatus(StatusType.AEGIS_STANCE) ||
         defender.hasStatus(StatusType.HUNKERED);
       const canRiposte = defender.hasStatus(StatusType.AEGIS_STANCE) ||
@@ -2279,7 +2476,7 @@ export class CombatManager {
         const countered = attacker.takeDamage(counterDamage);
         this._emitFloat(attacker.mesh.position.clone(), `-${countered} RIPOSTE`, 'crit');
         this._log(`${defender.data.name} spends 1 RXN to counter ${attacker.data.name} for ${countered} DMG!`, 'enemy');
-      } else if (braced) {
+      } else if (braced && options.focusFrictionOnFullBlock !== false) {
         attacker.focus = Math.max(0, attacker.focus - 1);
         this._log(`${attacker.data.name} loses 1 Focus striking a braced shield head-on.`, 'system');
       }
@@ -2307,109 +2504,151 @@ export class CombatManager {
   async _executeDirectionalArt(unit, action) {
     const tier = DIRECTIONAL_ART_TIERS[action.tier];
     if (!tier || !unit.canUseDirectionalArt(action.tier)) return;
-    const targetCell = action.targetCell;
-    if (!targetCell) return;
-    const angle = action.aimAngleDeg ?? getAimAngleDeg(unit.gridPos, targetCell);
+    const originWorld = unit.mesh?.position
+      ? { x: unit.mesh.position.x, y: unit.mesh.position.y, z: unit.mesh.position.z }
+      : this.grid.gridToWorld(unit.gridPos.x, unit.gridPos.y, 0.9, unit.surfaceId);
+    const targetWorld = action.targetWorld || (action.targetCell
+      ? this.grid.gridToWorld(action.targetCell.x, action.targetCell.y, 0.9, action.targetCell.surfaceId || unit.surfaceId)
+      : null);
+    if (!targetWorld && action.aimAngleDeg === undefined) return;
+    const angle = action.aimAngleDeg ?? getAimAngleDeg(originWorld, targetWorld);
     unit.setFacingAngle(angle);
-    const cells = getDirectionalRayCells(unit.gridPos, angle, tier.range, this.grid, action.tier === 'LIGHT' ? 0.65 : 1);
-    if (!cells.length) return;
 
-    unit.spendAp(tier.apCost, tier.apCost >= 2 ? 40 : 25);
-    unit.focus -= tier.focusCost;
-    unit.cooldowns.set(`directional_${action.tier.toLowerCase()}`, tier.cooldown);
-    const rawDamage = Math.max(1, Math.round(
-      (unit.data.baseDamage + (unit.attributes.str ?? 0) + (unit.attributes.int ?? 0) * 0.5) * tier.power
-    ));
+    const rangeMeters = tier.rangeMeters || tier.range * 2;
+    const widthMeters = tier.widthMeters || (action.tier === 'LIGHT' ? 1.4 : 1.8);
+    const enemies = this.units.filter((v) => !v.isDead() && !v.isHiddenInReserve && v.data.faction !== unit.data.faction);
+    const beamResult = queryContinuousBeamTargets(originWorld, angle, rangeMeters, widthMeters, enemies, this.grid, {
+      stopAtHighCover: true,
+      excludeUnitId: unit.id,
+      surfaceId: unit.surfaceId
+    });
+
+    const cells = getDirectionalRayCells(unit.gridPos, angle, tier.range, this.grid, action.tier === 'LIGHT' ? 0.65 : 1);
     const hitCells = new Set();
+    let coverDamaged = false;
     for (const entry of cells) {
       const cell = entry.cell;
       if (isBlockingCover(cell)) break;
       if (cell.cover === CoverType.HALF) {
-        if (tier.pierceLowCover) this.grid.destroyCoverAt(entry.x, entry.y);
-        else break;
+        if (tier.pierceLowCover) {
+          this.grid.destroyCoverAt(entry.x, entry.y);
+          coverDamaged = true;
+        } else {
+          break;
+        }
       }
       hitCells.add(`${entry.x},${entry.y}`);
     }
-    const targets = this.units.filter((victim) =>
-      !victim.isDead() &&
-      victim.data.faction !== unit.data.faction &&
-      victim.surfaceId === unit.surfaceId &&
-      hitCells.has(`${victim.gridPos.x},${victim.gridPos.y}`)
+    if (coverDamaged) this.syncCoverAnchors();
+
+    unit.spendAp(tier.apCost, tier.apCost >= 2 ? 35 : 20);
+    unit.focus = Math.max(0, unit.focus - tier.focusCost);
+    unit.cooldowns.set(`directional_${action.tier.toLowerCase()}`, tier.cooldown);
+    const rawDamage = Math.max(1, Math.round(
+      (unit.data.baseDamage + (unit.attributes.str ?? 0) + (unit.attributes.int ?? 0) * 0.5) * tier.power
+    ));
+
+    const gridTargets = enemies.filter((victim) =>
+      victim.surfaceId === unit.surfaceId && hitCells.has(`${victim.gridPos.x},${victim.gridPos.y}`)
     );
+    const targetSet = new Set([...beamResult.hitUnits, ...gridTargets]);
+
     if (this.vfx) {
-      const end = cells[Math.min(cells.length - 1, tier.range - 1)];
-      if (end) this.vfx.spawnShockwave(this.grid.gridToWorld(end.x, end.y, 0.1, unit.surfaceId), 0x38bdf8, 2.4, 0.35);
+      if (action.tier === 'EMPOWERED') {
+        this.vfx.spawnStormBeam?.(originWorld, beamResult.endPoint, widthMeters);
+      } else {
+        this.vfx.spawnSlashArc?.(originWorld, angle, Math.min(4.5, rangeMeters * 0.5), 0x38bdf8);
+      }
+      this.vfx.spawnShockwave(new THREE.Vector3(beamResult.endPoint.x, originWorld.y * 0.1 + 0.1, beamResult.endPoint.z), 0x38bdf8, 2.4, 0.35);
     }
+
     this._log(`${unit.data.name} fires a ${action.tier.toLowerCase()} 360° Directional Art (${angle.toFixed(1)}°).`, 'player');
-    for (const target of targets) {
+    for (const target of targetSet) {
       const hit = await this._resolveDirectionalHit(unit, target, rawDamage, {
         name: `${action.tier} Directional Art`,
         poiseDamage: tier.poise,
-        element: action.element
+        element: action.element,
+        focusFrictionOnFullBlock: action.tier !== 'LIGHT'
       });
       if (action.tier === 'EMPOWERED' && hit.hit && !target.isDead()) {
         target.addStatus(StatusType.STAGGERED, 1, 0, unit, this.rng);
       }
     }
-    if (unit.ap <= 0) {
-      unit.canMove = false;
-      unit.canAct = false;
-    }
   }
 
   async _executeUltimate(unit, action) {
     const ultimate = CLASS_ULTIMATES[unit.data.archetype];
-    if (!ultimate || !unit.canUseUltimate(this._ultimateUseCap) || !action.targetCell) return;
-    const targetCell = action.targetCell;
-    const angle = action.aimAngleDeg ?? getAimAngleDeg(unit.gridPos, targetCell);
+    if (!ultimate || !unit.canUseUltimate(this._ultimateUseCap)) return;
+    const originWorld = unit.mesh?.position
+      ? { x: unit.mesh.position.x, y: unit.mesh.position.y, z: unit.mesh.position.z }
+      : this.grid.gridToWorld(unit.gridPos.x, unit.gridPos.y, 0.9, unit.surfaceId);
+    const targetCell = action.targetCell || (action.targetWorld ? this.grid.worldToGrid(action.targetWorld) : null);
+    const targetWorld = action.targetWorld || (targetCell
+      ? this.grid.gridToWorld(targetCell.x, targetCell.y, 0.9, targetCell.surfaceId || unit.surfaceId)
+      : null);
+    if (!targetWorld && action.aimAngleDeg === undefined) return;
+
+    const angle = action.aimAngleDeg ?? getAimAngleDeg(originWorld, targetWorld);
     unit.setFacingAngle(angle);
-    const aimDistance = Math.hypot(targetCell.x - unit.gridPos.x, targetCell.y - unit.gridPos.y);
-    if (aimDistance <= 0 || aimDistance > ultimate.range) return;
 
     unit.spendAp(2, 40);
-    if (!unit.hasParagonUltimateCapstone()) unit.focus -= 2;
+    if (!unit.hasParagonUltimateCapstone()) unit.focus = Math.max(0, unit.focus - 2);
     unit.overdrive = 0;
     unit.ultimateUsesThisEncounter += 1;
     unit.cooldowns.set(ultimate.id, 4);
     unit.overdriveExhaustionTurns = 1;
     unit._overdriveExhaustionStartId = this._turnCounter;
+
     const stats = unit.getResolvedStats();
     const str = unit.attributes.str ?? 0;
     const int = unit.attributes.int ?? 0;
     const fai = unit.attributes.fai ?? 0;
     const dex = unit.attributes.dex ?? 0;
     const sameSide = (target) => target.data.faction === unit.data.faction;
-    const enemies = this.units.filter((target) => !target.isDead() && !sameSide(target));
+    const enemies = this.units.filter((target) => !target.isDead() && !target.isHiddenInReserve && !sameSide(target));
     const origin = { ...unit.gridPos, surfaceId: unit.surfaceId };
     const makeDamage = (base) => Math.max(1, Math.round(base * (stats.abilityMult ?? 1)));
-    const setImpactVfx = (cell, color = 0x38bdf8) => {
-      if (this.vfx) this.vfx.spawnShockwave(this.grid.gridToWorld(cell.x, cell.y, 0.1, unit.surfaceId), color, 3.8, 0.55);
-      if (this.onShake) this.onShake(0.25, 180);
+    const setImpactWorldVfx = (pos, color = 0x38bdf8) => {
+      if (this.vfx && pos) this.vfx.spawnShockwave(new THREE.Vector3(pos.x, Math.max(0.1, (pos.y ?? 0.9) - 0.8), pos.z), color, 4.0, 0.55);
+      if (this.onShake) this.onShake(0.28, 180);
     };
 
     this._log(`${unit.data.name} unleashes ${ultimate.name}!`, 'crit');
+
     if (unit.data.archetype === 'knight') {
       const mode = action.ultimateMode === 'HORIZONTAL' ? 'HORIZONTAL' : 'VERTICAL';
+      const beamHits = mode === 'VERTICAL'
+        ? queryContinuousBeamTargets(originWorld, angle, 10.0, 1.5, enemies, this.grid, {
+          stopAtHighCover: true,
+          excludeUnitId: unit.id,
+          surfaceId: unit.surfaceId
+        }).hitUnits
+        : queryContinuousArcTargets(originWorld, angle, 8.0, 120, enemies, unit.id);
+
       const affected = mode === 'VERTICAL'
         ? getDirectionalRayCells(origin, angle, 5, this.grid, 1)
         : getArcCells(origin, angle, 4, 120, this.grid);
       const hitKeys = new Set();
+      let coverChanged = false;
       for (const entry of affected) {
         if (mode === 'VERTICAL' && isBlockingCover(entry.cell)) break;
-        if (entry.cell.cover !== CoverType.NONE && entry.cell.cover !== CoverType.WALL) {
-          if (mode === 'VERTICAL' || mode === 'HORIZONTAL') this.grid.destroyCoverAt(entry.x, entry.y);
+        if (entry.cell.cover === CoverType.HALF) {
+          this.grid.destroyCoverAt(entry.x, entry.y);
+          coverChanged = true;
         }
         hitKeys.add(`${entry.x},${entry.y}`);
-        if (mode === 'HORIZONTAL' && entry.cell.cover === CoverType.WALL) continue;
       }
+      if (coverChanged) this.syncCoverAnchors();
+
+      const targets = new Set([
+        ...beamHits,
+        ...enemies.filter((v) => v.surfaceId === unit.surfaceId && hitKeys.has(`${v.gridPos.x},${v.gridPos.y}`))
+      ]);
+      this.vfx?.spawnAstralSwordSwing?.(originWorld, angle, mode);
       let kills = 0;
-      for (const target of enemies.filter((victim) =>
-        victim.surfaceId === unit.surfaceId && hitKeys.has(`${victim.gridPos.x},${victim.gridPos.y}`)
-      )) {
-        const radiantBonus = target.data.weaknesses?.some((weakness) =>
-          ['RADIANT', 'VOID', 'CORRUPTED'].includes(weakness)
-        ) || target.shield > 0 ? fai : 0;
-        const hit = await this._resolveDirectionalHit(
+      for (const target of targets) {
+        const radiantBonus = target.data.weaknesses?.some((w) => ['RADIANT', 'VOID', 'CORRUPTED'].includes(w)) || target.shield > 0 ? fai : 0;
+        await this._resolveDirectionalHit(
           unit,
           target,
           makeDamage(8 + str * 2 + fai + radiantBonus),
@@ -2417,35 +2656,42 @@ export class CombatManager {
         );
         if (target.isDead()) kills += 1;
       }
-      if (mode === 'HORIZONTAL') {
-        if (kills > 0) {
-          unit.canMove = true;
-          unit.canAct = false;
-          unit.ap = 1;
-          for (const ally of this.units) {
-            if (ally === unit || ally.isDead() || !sameSide(ally)) continue;
-            if (Math.hypot(ally.gridPos.x - unit.gridPos.x, ally.gridPos.y - unit.gridPos.y) <= 4) ally.gainFocus(1);
-          }
-          this._log(`${unit.data.name}'s sweep takedowns grant 1 movement AP and Focus to nearby allies.`, 'player');
+      if (mode === 'HORIZONTAL' && kills > 0) {
+        unit.ap += 1;
+        unit.canAct = true;
+        for (const ally of this.units) {
+          if (ally === unit || ally.isDead() || !sameSide(ally)) continue;
+          const allyDist = ally.mesh?.position
+            ? Math.hypot(ally.mesh.position.x - originWorld.x, ally.mesh.position.z - originWorld.z)
+            : Math.hypot(ally.gridPos.x - unit.gridPos.x, ally.gridPos.y - unit.gridPos.y) * 2;
+          if (allyDist <= 8.0) ally.gainFocus(1);
         }
+        this._log(`${unit.data.name}'s Horizontal Sweep takedowns refund +1 AP and grant +1 Focus to nearby allies!`, 'player');
       }
-      setImpactVfx(targetCell, 0xfacc15);
+      setImpactWorldVfx(targetWorld || originWorld, 0xfacc15);
     } else if (unit.data.archetype === 'pyromancer') {
-      const path = getDirectionalRayCells(origin, angle, Math.min(7, aimDistance), this.grid, 0.8);
-      let impact = targetCell;
-      for (const entry of path) {
-        impact = { x: entry.x, y: entry.y };
-        if (isBlockingCover(entry.cell)) break;
-        if (entry.cell.cover === CoverType.HALF) this.grid.destroyCoverAt(entry.x, entry.y);
-        if (enemies.some((target) => target.gridPos.x === entry.x && target.gridPos.y === entry.y)) break;
-      }
-      setImpactVfx(impact, 0xf97316);
+      const beam = queryContinuousBeamTargets(originWorld, angle, 14.0, 1.4, enemies, this.grid, {
+        stopAtHighCover: true,
+        excludeUnitId: unit.id,
+        surfaceId: unit.surfaceId
+      });
+      const firstHit = beam.hitUnits[0];
+      const impactWorld = firstHit?.mesh?.position
+        ? { x: firstHit.mesh.position.x, y: firstHit.mesh.position.y, z: firstHit.mesh.position.z }
+        : (beam.blockedByHighCover ? beam.endPoint : (targetWorld || beam.endPoint));
+      const impactCell = this.grid.worldToGrid(impactWorld);
+
+      this.vfx?.spawnBijuuDama?.(originWorld, impactWorld, 4.0);
+      setImpactWorldVfx(impactWorld, 0xf97316);
+
       const blastCells = [];
       const wildfireCells = new Map();
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dy = -1; dy <= 1; dy++) {
-          const x = impact.x + dx;
-          const y = impact.y + dy;
+      const ts = this.grid.tileSize || 2;
+      for (let dx = -2; dx <= 2; dx++) {
+        for (let dy = -2; dy <= 2; dy++) {
+          if (Math.hypot(dx * ts, dy * ts) > 4.2) continue;
+          const x = impactCell.x + dx;
+          const y = impactCell.y + dy;
           const cell = this.grid.getCell(x, y, unit.surfaceId);
           if (!cell || cell.isVoid) continue;
           blastCells.push({ x, y });
@@ -2456,10 +2702,7 @@ export class CombatManager {
             wildfireCells.set(`${x},${y}`, { x, y });
           }
           for (const zone of this.lingeringZones) {
-            if (
-              zone.cells.some((entry) => entry.x === x && entry.y === y) &&
-              ['HAZARD', 'MOLTEN_SLAG', 'TOXIC_MIRE', 'WILDFIRE'].includes(zone.kind)
-            ) {
+            if (zone.cells.some((e) => e.x === x && e.y === y) && ['OIL', 'HAZARD', 'MOLTEN_SLAG', 'TOXIC_MIRE', 'WILDFIRE'].includes(zone.kind)) {
               zone.kind = 'WILDFIRE';
               zone.tickDamage = Math.max(3, zone.tickDamage ?? 0);
               zone.turnsRemaining = Math.max(3, zone.turnsRemaining);
@@ -2468,19 +2711,32 @@ export class CombatManager {
           }
         }
       }
-      for (const target of enemies.filter((victim) =>
-        victim.surfaceId === unit.surfaceId &&
-        Math.abs(victim.gridPos.x - impact.x) <= 1 &&
-        Math.abs(victim.gridPos.y - impact.y) <= 1
-      )) {
+      this.syncCoverAnchors();
+
+      const victims = new Set([
+        ...queryContinuousCircleTargets(impactWorld, 4.0, enemies),
+        ...enemies.filter((v) => v.surfaceId === unit.surfaceId && Math.abs(v.gridPos.x - impactCell.x) <= 2 && Math.abs(v.gridPos.y - impactCell.y) <= 2)
+      ]);
+      for (const target of victims) {
         await this._resolveDirectionalHit(unit, target, makeDamage(9 + int * 2 + fai), {
           name: 'Bijuu-Dama Ignition',
           poiseDamage: 3,
           element: 'FIRE'
         });
       }
-      const volatility = await this.addTileVolatility(impact.x, impact.y, 50, unit, 'FIRE');
-      if (!volatility.ruptured) {
+      await this.spawnHazardZone({
+        shape: 'CIRCLE',
+        layer: 'L0',
+        element: 'FIRE',
+        origin: impactWorld,
+        radiusMeters: 4.0,
+        volatility: 50,
+        turnsRemaining: 3,
+        sourceUnitId: unit.id,
+        surfaceId: unit.surfaceId
+      });
+      const volatility = await this.addTileVolatility(impactCell.x, impactCell.y, 50, unit, 'FIRE');
+      if (!volatility.ruptured && blastCells.length > 0) {
         this.spawnLingeringZone({
           cells: blastCells,
           turnsRemaining: 3,
@@ -2503,6 +2759,13 @@ export class CombatManager {
         });
       }
     } else if (unit.data.archetype === 'lithomancer') {
+      const ringTargets = queryContinuousCircleTargets(originWorld, 7.0, enemies, unit.id);
+      const fissureTargets = queryContinuousBeamTargets(originWorld, angle, 10.0, 2.0, enemies, this.grid, {
+        stopAtHighCover: false,
+        excludeUnitId: unit.id,
+        surfaceId: unit.surfaceId
+      }).hitUnits;
+
       const fault = new Set(getDirectionalRayCells(origin, angle, 5, this.grid, 1).map((cell) => `${cell.x},${cell.y}`));
       const hitCells = [];
       for (let x = Math.max(0, unit.gridPos.x - 4); x <= Math.min(this.grid.width - 1, unit.gridPos.x + 4); x++) {
@@ -2518,12 +2781,30 @@ export class CombatManager {
           }
         }
       }
-      const hitKeys = new Set(hitCells.map((cell) => `${cell.x},${cell.y}`));
-      for (const target of enemies.filter((victim) =>
-        victim.surfaceId === unit.surfaceId && hitKeys.has(`${victim.gridPos.x},${victim.gridPos.y}`) &&
-        !victim.data.isFlying && !victim.data.seismicImmune
-      )) {
-        const hit = await this._resolveDirectionalHit(unit, target, makeDamage(8 + str * 2 + int), {
+      this.syncCoverAnchors();
+
+      this.vfx?.spawnSeismicSunder?.(originWorld, angle, 7.0, 10.0);
+      await this.spawnHazardZone({
+        shape: 'CIRCLE',
+        layer: 'L0',
+        element: 'ROUGH_TERRAIN',
+        origin: originWorld,
+        radiusMeters: 7.0,
+        volatility: 15,
+        turnsRemaining: 3,
+        sourceUnitId: unit.id,
+        surfaceId: unit.surfaceId
+      });
+
+      const hitKeys = new Set(hitCells.map((c) => `${c.x},${c.y}`));
+      const targets = new Set([
+        ...ringTargets,
+        ...fissureTargets,
+        ...enemies.filter((v) => v.surfaceId === unit.surfaceId && hitKeys.has(`${v.gridPos.x},${v.gridPos.y}`))
+      ]);
+      for (const target of targets) {
+        if (target.data.isFlying || target.data.seismicImmune) continue;
+        await this._resolveDirectionalHit(unit, target, makeDamage(8 + str * 2 + int), {
           name: 'Hoarah Loux Seismic Sundering',
           poiseDamage: 5 + str,
           strPoiseScale: 1,
@@ -2531,55 +2812,76 @@ export class CombatManager {
           center: unit.gridPos,
           knockback: str >= 3 ? 2 : 1
         });
-        if (!target.isDead() && !hit.poiseBroke && target.gridPos.x === unit.gridPos.x && target.gridPos.y === unit.gridPos.y) {
+        // Non-anchored foes are knocked PRONE!
+        const isAnchored = target.isAnchored || target.coverState?.isBraced || target.hasStatus(StatusType.BRACED);
+        if (!target.isDead() && !isAnchored) {
           target.addStatus(StatusType.PRONE, 2, 0, unit, this.rng);
         }
       }
-      setImpactVfx(unit.gridPos, 0xf59e0b);
+      setImpactWorldVfx(originWorld, 0xf59e0b);
     } else if (unit.data.archetype === 'illusionist') {
-      const path = getDirectionalRayCells(origin, angle, Math.min(6, aimDistance), this.grid, 0.8);
-      let center = targetCell;
-      for (const entry of path) {
-        center = { x: entry.x, y: entry.y };
-        if (isBlockingCover(entry.cell)) break;
-        if (enemies.some((target) => target.gridPos.x === entry.x && target.gridPos.y === entry.y)) break;
-      }
-      const pulled = enemies.filter((target) =>
-        target.surfaceId === unit.surfaceId &&
-        Math.hypot(target.gridPos.x - center.x, target.gridPos.y - center.y) <= 3
+      const beam = queryContinuousBeamTargets(originWorld, angle, 12.0, 1.4, enemies, this.grid, {
+        stopAtHighCover: true,
+        excludeUnitId: unit.id,
+        surfaceId: unit.surfaceId
+      });
+      const firstHit = beam.hitUnits[0];
+      const centerWorld = firstHit?.mesh?.position
+        ? { x: firstHit.mesh.position.x, y: firstHit.mesh.position.y, z: firstHit.mesh.position.z }
+        : (beam.blockedByHighCover ? beam.endPoint : (targetWorld || beam.endPoint));
+      const center = this.grid.worldToGrid(centerWorld);
+
+      this.vfx?.spawnSingularityPull?.(centerWorld, 5.0);
+
+      // Pull nearby units up to 2.5m inward & rotate their facing
+      const pulled = enemies.filter((t) =>
+        t.surfaceId === unit.surfaceId &&
+        Math.hypot((t.mesh?.position?.x ?? 0) - centerWorld.x, (t.mesh?.position?.z ?? 0) - centerWorld.z) <= 6.5
       );
       for (const target of pulled) {
-        const steps = Math.min(2, Math.max(1, Math.floor(Math.hypot(target.gridPos.x - center.x, target.gridPos.y - center.y) - 1)));
-        for (let step = 0; step < steps; step++) {
-          const next = {
-            x: target.gridPos.x + Math.sign(center.x - target.gridPos.x),
-            y: target.gridPos.y + Math.sign(center.y - target.gridPos.y),
-            surfaceId: target.surfaceId
-          };
-          const cell = this.grid.getCell(next.x, next.y, target.surfaceId);
-          if (!cell || cell.isVoid || cell.cover !== CoverType.NONE || cell.occupant) break;
-          this.grid.setOccupant(target.gridPos.x, target.gridPos.y, null, target.surfaceId);
-          target.gridPos = { x: next.x, y: next.y };
-          this.grid.setOccupant(next.x, next.y, target, target.surfaceId);
-          await target.tweenToCell(next, 100);
+        const tp = target.mesh?.position || this.grid.gridToWorld(target.gridPos.x, target.gridPos.y, 0.9, target.surfaceId);
+        const dx = centerWorld.x - tp.x;
+        const dz = centerWorld.z - tp.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.75) {
+          const pullDist = Math.min(2.5, Math.max(0.5, dist - 0.75));
+          const pulledPos = resolveContinuousUnitCollision(
+            { x: tp.x + (dx / dist) * pullDist, y: tp.y, z: tp.z + (dz / dist) * pullDist },
+            target.bodyRadius,
+            this.units.filter((u) => u !== target),
+            this.grid,
+            target.surfaceId
+          );
+          await target.moveToWorldPosition(pulledPos, target.surfaceId, this.grid);
+          if (target.coverState) {
+            target.coverState.inCover = false;
+            target.coverState.isBraced = false;
+          }
+          target.removeStatus(StatusType.BRACED);
+          target.setFacingAngle(getAimAngleDeg(pulledPos, centerWorld));
         }
-        target.setFacingAngle((getAimAngleDeg(target.gridPos, unit.gridPos) + 180) % 360);
+      }
+
+      // Compress overlapping continuous & lingering hazards into singularity core
+      for (const hz of this.hazardZones || []) {
+        const d = Math.hypot(hz.origin.x - centerWorld.x, hz.origin.z - centerWorld.z);
+        if (d <= 6.5 && d > 0.2) {
+          const shift = Math.min(2.5, d);
+          hz.origin.x += ((centerWorld.x - hz.origin.x) / d) * shift;
+          hz.origin.z += ((centerWorld.z - hz.origin.z) / d) * shift;
+          if (hz._mesh) hz._mesh.position.x = hz.origin.x, hz._mesh.position.z = hz.origin.z;
+        }
       }
       for (const zone of this.lingeringZones) {
-        if (zone.cells.some((cell) => Math.hypot(cell.x - center.x, cell.y - center.y) <= 3)) {
+        if (zone.cells.some((c) => Math.hypot(c.x - center.x, c.y - center.y) <= 3)) {
           zone.tickDamage = Math.max(1, zone.tickDamage ?? 1) * 3;
-          zone.cells = zone.cells.filter((cell) =>
-            cell.x >= center.x - 1 && cell.x <= center.x &&
-            cell.y >= center.y - 1 && cell.y <= center.y
-          );
+          zone.cells = zone.cells.filter((c) => Math.abs(c.x - center.x) <= 1 && Math.abs(c.y - center.y) <= 1);
         }
       }
-      setImpactVfx(center, 0x818cf8);
-      for (const target of enemies.filter((victim) =>
-        victim.surfaceId === unit.surfaceId &&
-        Math.abs(victim.gridPos.x - center.x) <= 2 &&
-        Math.abs(victim.gridPos.y - center.y) <= 2
-      )) {
+
+      setImpactWorldVfx(centerWorld, 0x818cf8);
+      const detonated = queryContinuousCircleTargets(centerWorld, 5.0, enemies, unit.id);
+      for (const target of detonated) {
         await this._resolveDirectionalHit(unit, target, makeDamage(8 + int + fai * 2), {
           name: 'Detonating Singularity',
           poiseDamage: 3,
@@ -2587,39 +2889,59 @@ export class CombatManager {
         });
       }
     } else if (unit.data.archetype === 'ranger') {
-      const path = getDirectionalRayCells(origin, angle, Math.min(8, aimDistance), this.grid, 0.65);
-      let victim = null;
-      for (const entry of path) {
-        if (isBlockingCover(entry.cell)) break;
-        if (entry.cell.cover === CoverType.HALF) this.grid.destroyCoverAt(entry.x, entry.y);
-        victim = enemies.find((target) =>
-          target.surfaceId === unit.surfaceId && target.gridPos.x === entry.x && target.gridPos.y === entry.y
-        ) || victim;
-        if (victim) break;
+      const beam = queryContinuousBeamTargets(originWorld, angle, 16.0, 1.6, enemies, this.grid, {
+        stopAtHighCover: true,
+        excludeUnitId: unit.id,
+        surfaceId: unit.surfaceId
+      });
+      this.vfx?.spawnLobbedArc?.(originWorld, beam.hitUnits[0]?.mesh?.position || beam.endPoint, 0x10b981);
+      let victim = beam.hitUnits[0] || null;
+      if (!victim) {
+        const path = getDirectionalRayCells(origin, angle, 8, this.grid, 0.65);
+        for (const entry of path) {
+          if (isBlockingCover(entry.cell)) break;
+          if (entry.cell.cover === CoverType.HALF) this.grid.destroyCoverAt(entry.x, entry.y);
+          victim = enemies.find((t) => t.surfaceId === unit.surfaceId && t.gridPos.x === entry.x && t.gridPos.y === entry.y) || null;
+          if (victim) break;
+        }
       }
       if (victim) {
         const result = await this._resolveDirectionalHit(unit, victim, makeDamage(8 + dex * 2 + int), {
           name: 'Chrono-Snare Volley',
           poiseDamage: 2
         });
-        if (result.blockPct >= 1) {
-          const event = this.timeline.find((entry) => entry.kind === 'unit' && entry.ref === victim);
-          if (event) event.at += 10;
+        if (result.blockPct >= 0.999) {
+          const event = this.timeline.find((e) => e.kind === 'unit' && e.ref === victim);
+          if (event) event.at += 15;
         } else if (!victim.isDead()) {
-          const boss = victim.data.isBoss || this.pods.some((pod) =>
-            pod.role === 'ANTECHAMBER' && pod.enemies.includes(victim)
+          const isBossTarget = Boolean(
+            victim.data.isBoss ||
+            victim.data.isMiniBoss ||
+            victim.data.isApexBoss ||
+            victim.isBoss ||
+            victim.threatTier === 'SUB_BOSS' ||
+            victim.threatTier === 'APEX_BOSS'
           );
-          if (boss) {
-            const event = this.timeline.find((entry) => entry.kind === 'unit' && entry.ref === victim);
+          if (isBossTarget) {
+            const event = this.timeline.find((e) => e.kind === 'unit' && e.ref === victim);
             if (event) event.at += 40;
-            victim.addStatus(StatusType.IMMOBILIZED, 2, 0, unit, this.rng);
+            victim.nextTurnApPenalty = (victim.nextTurnApPenalty || 0) + 1;
+            victim.addStatus(StatusType.IMMOBILIZED, 1, 0, unit, this.rng);
           } else {
             victim.skipNextTurn = true;
           }
         }
       }
-      setImpactVfx(victim?.gridPos || targetCell, 0x10b981);
+      setImpactWorldVfx(victim?.mesh?.position || targetWorld || originWorld, 0x10b981);
     } else if (unit.data.archetype === 'stormcaller') {
+      const beam = queryContinuousBeamTargets(originWorld, angle, 16.0, 2.0, enemies, this.grid, {
+        stopAtHighCover: true,
+        excludeUnitId: unit.id,
+        surfaceId: unit.surfaceId
+      });
+      this.vfx?.spawnStormBeam?.(originWorld, beam.endPoint, 2.0);
+      setImpactWorldVfx(beam.endPoint, 0x22d3ee);
+
       const path = getDirectionalRayCells(origin, angle, 8, this.grid, 1.5);
       const shockedCells = new Map();
       for (const entry of path) {
@@ -2627,8 +2949,7 @@ export class CombatManager {
         if (entry.cell.cover === CoverType.HALF) this.grid.destroyCoverAt(entry.x, entry.y);
         const terrain = entry.cell.terrain;
         const conductiveZone = this.lingeringZones.some((zone) =>
-          ['WATER', 'STEAM', 'MIST'].includes(zone.kind) &&
-          zone.cells.some((cell) => cell.x === entry.x && cell.y === entry.y)
+          ['WATER', 'STEAM', 'MIST'].includes(zone.kind) && zone.cells.some((cell) => cell.x === entry.x && cell.y === entry.y)
         );
         if (terrain === 'WATER' || terrain === 'STEAM' || conductiveZone) {
           for (let dx = -1; dx <= 1; dx++) {
@@ -2639,21 +2960,39 @@ export class CombatManager {
             }
           }
         }
-        for (const target of enemies.filter((victim) =>
-          victim.surfaceId === unit.surfaceId &&
-          victim.gridPos.x === entry.x && victim.gridPos.y === entry.y
-        )) {
-          await this._resolveDirectionalHit(unit, target, makeDamage(7 + int * 2 + dex), {
-            name: 'Storm-Beam Kamehameha',
-            poiseDamage: 2,
-            element: 'LIGHTNING'
-          });
-        }
+      }
+
+      // Electrify overlapping continuous L0 WATER / L2 STEAM zones along beam
+      await this.spawnHazardZone({
+        shape: 'CAPSULE_BEAM',
+        layer: 'L0',
+        element: 'LIGHTNING',
+        origin: originWorld,
+        endPoint: beam.endPoint,
+        widthMeters: 2.0,
+        volatility: 30,
+        turnsRemaining: 1,
+        sourceUnitId: unit.id,
+        surfaceId: unit.surfaceId
+      });
+
+      const beamTargets = new Set([
+        ...beam.hitUnits,
+        ...enemies.filter((v) =>
+          v.surfaceId === unit.surfaceId &&
+          path.some((p) => p.x === v.gridPos.x && p.y === v.gridPos.y)
+        )
+      ]);
+      for (const target of beamTargets) {
+        await this._resolveDirectionalHit(unit, target, makeDamage(7 + int * 2 + dex), {
+          name: 'Storm-Beam Kamehameha',
+          poiseDamage: 2,
+          element: 'LIGHTNING'
+        });
       }
       if (shockedCells.size > 0) {
-        const cells = [...shockedCells.values()];
         this.spawnLingeringZone({
-          cells,
+          cells: [...shockedCells.values()],
           turnsRemaining: 1,
           ownerId: unit.id,
           ownerSide: 'RADIANT',
@@ -2662,7 +3001,6 @@ export class CombatManager {
           applyStatus: StatusType.SHOCKED
         });
       }
-      setImpactVfx(targetCell, 0x22d3ee);
     }
   }
 
@@ -2941,9 +3279,6 @@ export class CombatManager {
       unit.spendAction(delay, false);
     } else {
       unit.spendAp(apCost, delay);
-      unit.canMove = false;
-      unit.canAct = false;
-      unit.ap = 0;
     }
     unit.triggerCooldown(skill.id);
     this._log(
@@ -3527,7 +3862,53 @@ export class CombatManager {
     if (isEnemyAttacker && waveScale.singleStatusCap && effectiveMod.armorShred > 0 && effectiveMod.applyStatus) {
       effectiveMod.armorShred = 0; // Wave 1: 1 debuff rider per skill
     }
-    const result = resolveAttack(attacker, defender, effectiveMod, context, this.rng);
+    let result = resolveAttack(attacker, defender, effectiveMod, context, this.rng);
+    const bypassMissGraze = !(this.damageLabMode && this.damageLabConfig.forcedRoll);
+    if (bypassMissGraze && (result.outcome === 'MISS' || result.outcome === 'GRAZE')) {
+      const split = result.preview.normalSplit;
+      result = {
+        ...result,
+        outcome: 'HIT',
+        isCrit: false,
+        isGraze: false,
+        totalDamage: split.totalDamage,
+        shieldDamage: split.shieldDamage,
+        hpDamage: split.hpDamage,
+        armorShred: result.preview.armorShred,
+        poiseDamage: result.preview.poiseDamage || 1,
+        atDelay: 0,
+        grazeStripShield: 0,
+        consumedShocked: result.preview.shockedBonus > 0
+      };
+    }
+
+    const { arc, deltaDeg } = classifyAttackArc(attacker, defender);
+    const blockPct = bypassMissGraze
+      ? getDirectionalBlockPct(attacker, defender, {
+        ignoreBlock: Boolean(effectiveMod.ignoreBlock),
+        maxBlock: effectiveMod.maxBlock
+      })
+      : 0;
+    const isFullBlock = blockPct >= 0.999;
+
+    if (blockPct > 0 && bypassMissGraze) {
+      const blockedShield = Math.round(result.shieldDamage * (1 - blockPct));
+      const blockedHp = Math.round(result.hpDamage * (1 - blockPct));
+      result = {
+        ...result,
+        blockPct,
+        arc,
+        deltaDeg,
+        shieldDamage: blockedShield,
+        hpDamage: blockedHp,
+        totalDamage: blockedShield + blockedHp
+      };
+    } else {
+      result.blockPct = blockPct;
+      result.arc = arc;
+      result.deltaDeg = deltaDeg;
+    }
+
     const defPos = defender.mesh.position.clone();
     const atkName = mod.name || (mod.isReactionShot ? 'Overwatch Shot' : dist <= 1 ? 'Melee Strike' : 'Ranged Shot');
 
@@ -3545,22 +3926,33 @@ export class CombatManager {
     }
 
     if (attacker.data.faction === Faction.RADIANT) {
-      attacker.gainOverdrive(mod.isReactionShot ? 15 : result.isCrit || context.isFlanked ? 20 : 10);
+      const odGain = isFullBlock
+        ? 5
+        : mod.isReactionShot
+        ? 15
+        : result.isCrit || arc === 'REAR' || arc === 'FLANK' || context.isFlanked
+        ? 20
+        : 12;
+      attacker.gainOverdrive(odGain);
       attacker.gainFocus(1);
     }
 
     const hadShield = defender.shield > 0;
-    if (result.armorShred > 0) defender.shredArmor(result.armorShred);
+    if (result.armorShred > 0 && !isFullBlock) defender.shredArmor(result.armorShred);
     if (result.consumedShocked) defender.removeStatus(StatusType.SHOCKED);
 
-    defender.applyResolvedDamage(result.shieldDamage, result.hpDamage);
-    if (result.grazeStripShield > 0 && defender.shield > 0) {
-      defender.shield = Math.max(0, defender.shield - result.grazeStripShield);
-    }
-    if (hadShield && defender.shield === 0) soundManager.playShieldBreak();
-    if (result.isCrit) {
-      soundManager.playCrit();
-      if (this.onShake) this.onShake(0.18, 120);
+    if (isFullBlock) {
+      this.vfx?.spawnShieldHexFlash?.(defPos);
+    } else {
+      defender.applyResolvedDamage(result.shieldDamage, result.hpDamage);
+      if (result.grazeStripShield > 0 && defender.shield > 0) {
+        defender.shield = Math.max(0, defender.shield - result.grazeStripShield);
+      }
+      if (hadShield && defender.shield === 0) soundManager.playShieldBreak();
+      if (result.isCrit) {
+        soundManager.playCrit();
+        if (this.onShake) this.onShake(0.18, 120);
+      }
     }
 
     const pushAt = (result.atDelay || 0) + (effectiveMod.atDelayTarget || 0);
@@ -3579,30 +3971,36 @@ export class CombatManager {
       ]) {
         if (this.grid.shatterCoverAt(defender.gridPos.x + d.x, defender.gridPos.y + d.y)) {
           this._log('Shatter Rounds cracks Full Cover into Half Cover!', 'player');
+          this.syncCoverAnchors();
           break;
         }
       }
     }
 
     const details = [];
-    if (result.shieldDamage > 0 && result.hpDamage > 0) {
-      details.push(`${result.shieldDamage} Shield, ${result.hpDamage} HP`);
-    } else if (result.shieldDamage > 0) {
-      details.push(`${result.shieldDamage} Shield`);
+    if (isFullBlock) {
+      details.push('100% BLOCK');
     } else {
-      details.push(`${result.hpDamage} HP`);
+      if (blockPct > 0) details.push(`${Math.round(blockPct * 100)}% Block`);
+      if (result.shieldDamage > 0 && result.hpDamage > 0) {
+        details.push(`${result.shieldDamage} Shield, ${result.hpDamage} HP`);
+      } else if (result.shieldDamage > 0) {
+        details.push(`${result.shieldDamage} Shield`);
+      } else {
+        details.push(`${result.hpDamage} HP`);
+      }
     }
     if (result.grazeStripShield > 0) details.push(`-${result.grazeStripShield} Shield`);
-    if (result.armorShred > 0) details.push(`-${result.armorShred} Armor`);
+    if (result.armorShred > 0 && !isFullBlock) details.push(`-${result.armorShred} Armor`);
     if (pushAt > 0) details.push(`+${pushAt} AT Delay`);
-    if (!result.isGraze && !defender.isDead() && effectiveMod.applyStatus) {
+    if (!isFullBlock && !result.isGraze && !defender.isDead() && effectiveMod.applyStatus) {
       defender.addStatus(effectiveMod.applyStatus, effectiveMod.statusDuration ?? 1, effectiveMod.statusMagnitude ?? 0, attacker, this.rng);
       details.push(`+${effectiveMod.applyStatus}`);
     }
 
     const atkStats = result.preview?.attackerStats;
     const cat = atkStats?.catalyst;
-    if (!result.isGraze && cat && !defender.isDead()) {
+    if (!isFullBlock && !result.isGraze && cat && !defender.isDead()) {
       if (!effectiveMod.applyStatus && cat.applyStatus) {
         defender.addStatus(cat.applyStatus, cat.statusDuration ?? 1, 2, attacker, this.rng);
         details.push(`+${cat.applyStatus}`);
@@ -3613,20 +4011,40 @@ export class CombatManager {
       }
     }
 
+    // Posture Damage ALWAYS applies even on 100% Block
     let poiseBroke = false;
-    if (!defender.isDead() && (result.poiseDamage || 0) > 0) {
-      const pRes = defender.takePoiseDamage(result.poiseDamage);
-      details.push(`${result.poiseDamage} Poise`);
+    const effPoise = Math.max(isFullBlock ? 1 : 0, result.poiseDamage || 0);
+    if (!defender.isDead() && effPoise > 0) {
+      const pRes = defender.takePoiseDamage(effPoise);
+      details.push(`${pRes.posture ?? effPoise} Posture`);
       poiseBroke = pRes.broke;
+    }
+
+    if (isFullBlock && !poiseBroke && !defender.isDead() && !attacker.isDead()) {
+      const braced = Boolean(
+        defender.coverState?.isBraced ||
+        defender.hasStatus(StatusType.BRACED) ||
+        defender.hasStatus(StatusType.AEGIS_STANCE)
+      );
+      const canRiposte = defender.hasStatus(StatusType.AEGIS_STANCE) || defender.data.counterTrait || defender.data.riposteTrait;
+      if (braced && (defender.reactionCharges ?? 0) > 0 && canRiposte) {
+        defender.reactionCharges -= 1;
+        const cDmg = attacker.takeDamage(Math.max(1, Math.round((defender.data.baseDamage || 2) * 0.5)));
+        this._emitFloat(attacker.mesh.position.clone(), `-${cDmg} COUNTER`, 'crit');
+        this._log(`${defender.data.name} spends 1 RXN to counter ${attacker.data.name} (${cDmg} DMG)!`, 'enemy');
+      } else if (braced && effectiveMod.focusFrictionOnFullBlock && (attacker.focus ?? 0) > 0) {
+        attacker.focus -= 1;
+        this._log(`${attacker.data.name} suffers -1 Focus firing head-on into braced 100% block.`, 'system');
+      }
     }
 
     this._emitFloat(
       defPos,
-      result.isCrit ? `CRIT -${result.totalDamage}!` : result.isGraze ? `GRAZE -${result.totalDamage}` : `-${result.totalDamage}`,
-      result.isCrit ? 'crit' : result.isGraze ? 'miss' : 'damage'
+      isFullBlock ? 'BLOCKED!' : result.isCrit ? `CRIT -${result.totalDamage}!` : `-${result.totalDamage}`,
+      isFullBlock ? 'shield' : result.isCrit ? 'crit' : 'damage'
     );
     this._log(
-      `${attacker.data.name}'s ${atkName} ${result.isCrit ? 'CRIT-hits' : result.isGraze ? 'grazes' : 'hits'} ${defender.data.name} for ${result.totalDamage} DMG (${details.join(', ')}).`,
+      `${attacker.data.name}'s ${atkName} ${result.isCrit ? 'CRIT-strikes' : isFullBlock ? 'clangs against' : 'strikes'} ${defender.data.name} [${arc}] for ${result.totalDamage} DMG (${details.join(', ')}).`,
       result.isCrit ? 'crit' : (attacker.data.faction === Faction.RADIANT ? 'player' : 'enemy')
     );
 
@@ -3641,7 +4059,7 @@ export class CombatManager {
       soundManager.playCrit();
       if (this.onShake) this.onShake(0.18, 120);
       this._emitFloat(defPos, 'STAGGERED!', 'crit');
-      this._log(`${defender.data.name}'s Posture BREAKS — STAGGERED (2.25× DMG cap)!`, 'crit');
+      this._log(`${defender.data.name}'s Posture BREAKS — STAGGERED (0% Block, 2.25× DMG)!`, 'crit');
     }
 
     if (
@@ -3838,8 +4256,22 @@ export class CombatManager {
       return sup.sourceUnit;
     }
     return this.units.find((u) => {
-      if (u.isDead() || !u.isOverwatching || (u.reactionCharges ?? 1) <= 0) return false;
+      if (u.isDead() || (u.reactionCharges ?? 1) <= 0) return false;
+      if (!u.isOverwatching && !u.overwatchCone) return false;
       if (u.data.faction === movingUnit.data.faction) return false;
+      if (u.isStaggered || u.hasStatus?.(StatusType.STAGGERED)) return false;
+
+      if (u.overwatchCone && u.mesh?.position && movingUnit.mesh?.position) {
+        const oPos = u.overwatchCone.origin || u.mesh.position;
+        const mPos = movingUnit.mesh.position;
+        const distMeters = Math.hypot(mPos.x - oPos.x, mPos.z - oPos.z);
+        if (distMeters > (u.overwatchCone.rangeMeters ?? 11.0)) return false;
+        const bearing = normalizeDeg((Math.atan2(mPos.z - oPos.z, mPos.x - oPos.x) * 180) / Math.PI);
+        if (angleDiffDeg(u.overwatchCone.aimAngleDeg ?? 0, bearing) > (u.overwatchCone.halfAngleDeg ?? 40)) return false;
+        if (isSegmentBlockedByCoverOrSmoke(oPos, mPos, this.grid, this.hazardZones)) return false;
+        return true;
+      }
+
       const range = u.data.attackRange + (u.getEffectiveRangeBonus ? u.getEffectiveRangeBonus() : 0);
       return (
         Math.hypot(u.gridPos.x - movingUnit.gridPos.x, u.gridPos.y - movingUnit.gridPos.y) <= range &&
@@ -3853,11 +4285,13 @@ export class CombatManager {
       await this.executeAction(unit, { type: 'wait' });
       return;
     }
+    let endedTurn = false;
     while (!unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
       const action = this.enemyAI.chooseAction(unit, this.units, this.grid);
       const before = {
         ap: unit.ap,
         canMove: unit.canMove,
+        hasMovedThisTurn: unit.hasMovedThisTurn,
         canAct: unit.canAct,
         turnActionDelay: unit.turnActionDelay,
         hasZeroApAvailable: unit.hasZeroApAvailable,
@@ -3868,6 +4302,7 @@ export class CombatManager {
       const madeProgress =
         unit.ap !== before.ap ||
         unit.canMove !== before.canMove ||
+        unit.hasMovedThisTurn !== before.hasMovedThisTurn ||
         unit.canAct !== before.canAct ||
         unit.turnActionDelay !== before.turnActionDelay ||
         unit.hasZeroApAvailable !== before.hasZeroApAvailable ||
@@ -3876,15 +4311,25 @@ export class CombatManager {
       if (!madeProgress && !unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
         this._log(`${unit.data.name}'s ${action.type || 'unknown'} action made no progress; ending its turn.`, 'system');
         unit.canMove = false;
+        unit.hasMovedThisTurn = true;
         unit.canAct = false;
         unit.ap = 0;
+        endedTurn = true;
         this.endActiveUnitTurn();
         break;
       }
-      if (action.type === 'wait') break;
+      if (action.type === 'wait') {
+        endedTurn = true;
+        break;
+      }
       if (!unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
         await sleep(enemyActionPauseMs(action));
       }
+    }
+    if (!endedTurn && !unit.isDead() && this.activeUnit === unit && unit.ap <= 0 && !unit.hasMovedThisTurn && this.state !== CombatState.BATTLE_END) {
+      unit.hasMovedThisTurn = true;
+      unit.canMove = false;
+      this.endActiveUnitTurn();
     }
   }
 
@@ -4082,6 +4527,217 @@ export class CombatManager {
     this._log('Pressure Plate activated — Retractable Bridge extended!', 'player');
   }
 
+  syncCoverAnchors() {
+    this.coverAnchors = buildCoverAnchorNodesFromGrid(this.grid);
+    if (this.grid) this.grid.coverAnchors = this.coverAnchors;
+    return this.coverAnchors;
+  }
+
+  _disposeHazardZoneVisual(hz) {
+    if (!hz) return;
+    if (hz._mesh && this.grid?.vfxGroup) {
+      this.grid.vfxGroup.remove(hz._mesh);
+    }
+    hz._geo?.dispose?.();
+    hz._mat?.dispose?.();
+    delete hz._mesh;
+    delete hz._geo;
+    delete hz._mat;
+  }
+
+  _createHazardZoneVisual(hz) {
+    if (!this.grid?.vfxGroup) return null;
+    const colors = {
+      OIL: 0x78552b,
+      WATER: 0x0ea5e9,
+      SMOKE: 0x94a3b8,
+      STEAM: 0xcbd5e1,
+      FIRE: 0xf97316,
+      WILDFIRE: 0xfb6a22,
+      MOLTEN_SLAG: 0xf97316,
+      ELECTRIFIED: 0x22d3ee,
+      BLACK_ICE: 0x38bdf8,
+      SCORCHED_EARTH: 0x57534e,
+      ROUGH_TERRAIN: 0x78716c,
+      MUD: 0x713f12,
+      POISON: 0x84cc16,
+      GAS: 0xa3e635
+    };
+    const color = colors[hz.element] ?? 0x38bdf8;
+    const yOff = hz.layer === 'L2' ? 0.92 : 0.08;
+    const mat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity: hz.layer === 'L2' ? 0.24 : 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+
+    let geo;
+    const group = new THREE.Group();
+    if (hz.shape === 'CAPSULE_BEAM' && hz.endPoint) {
+      const len = Math.max(0.5, Math.hypot(hz.endPoint.x - hz.origin.x, hz.endPoint.z - hz.origin.z));
+      geo = new THREE.PlaneGeometry(len, hz.widthMeters || 1.6);
+      const plane = new THREE.Mesh(geo, mat);
+      plane.rotation.x = -Math.PI / 2;
+      plane.rotation.z = -Math.atan2(hz.endPoint.z - hz.origin.z, hz.endPoint.x - hz.origin.x);
+      plane.position.set(
+        (hz.origin.x + hz.endPoint.x) * 0.5,
+        (hz.origin.y ?? 0) + yOff,
+        (hz.origin.z + hz.endPoint.z) * 0.5
+      );
+      group.add(plane);
+    } else if (hz.shape === 'CONE_ARC') {
+      const arcRad = ((hz.arcDeg || 60) * Math.PI) / 180;
+      const aimRad = ((hz.aimAngleDeg || 0) * Math.PI) / 180;
+      geo = new THREE.CircleGeometry(hz.radiusMeters || 3.5, 18, -aimRad - arcRad * 0.5, arcRad);
+      const sector = new THREE.Mesh(geo, mat);
+      sector.rotation.x = -Math.PI / 2;
+      sector.position.set(hz.origin.x, (hz.origin.y ?? 0) + yOff, hz.origin.z);
+      group.add(sector);
+    } else {
+      geo = new THREE.CircleGeometry(hz.radiusMeters || 2.6, 24);
+      const disc = new THREE.Mesh(geo, mat);
+      disc.rotation.x = -Math.PI / 2;
+      disc.position.set(hz.origin.x, (hz.origin.y ?? 0) + yOff, hz.origin.z);
+      group.add(disc);
+    }
+
+    this.grid.vfxGroup.add(group);
+    hz._mesh = group;
+    hz._geo = geo;
+    hz._mat = mat;
+    return group;
+  }
+
+  async spawnHazardZone(spec = {}) {
+    if (!this.hazardZones) this.hazardZones = [];
+    const hz = createHazardZoneContract(spec);
+    const sourceUnit = hz.sourceUnitId ? this.units.find((u) => u.id === hz.sourceUnitId) : null;
+
+    // Evaluate continuous L0/L2 reactions & accumulate Volatility
+    for (let i = this.hazardZones.length - 1; i >= 0; i--) {
+      const ex = this.hazardZones[i];
+      if (!ex || !doHazardZonesOverlap(hz, ex)) continue;
+      const a = hz.element;
+      const b = ex.element;
+      const pair = new Set([a, b]);
+      const isFire = pair.has('FIRE') || pair.has('WILDFIRE') || pair.has('MOLTEN_SLAG');
+
+      if (isFire && (pair.has('OIL') || pair.has('GAS'))) {
+        ex.element = 'WILDFIRE';
+        ex.volatility = (ex.volatility || 0) + 45;
+        ex.turnsRemaining = Math.max(3, ex.turnsRemaining);
+        hz.volatility = Math.max(hz.volatility, ex.volatility);
+        sourceUnit?.gainOverdrive?.(20);
+        if (ex.sourceUnitId && ex.sourceUnitId !== sourceUnit?.id) {
+          this.units.find((u) => u.id === ex.sourceUnitId)?.gainOverdrive?.(10);
+        }
+        this._log('WILDFIRE ignites across overlapping Oil/Gas (+45 Volatility)!', 'rift');
+      } else if (pair.has('LIGHTNING') && (pair.has('WATER') || pair.has('STEAM'))) {
+        ex.element = 'ELECTRIFIED';
+        ex.volatility = (ex.volatility || 0) + 35;
+        hz.volatility = Math.max(hz.volatility, ex.volatility);
+        sourceUnit?.gainOverdrive?.(20);
+        this._log('Storm surge ELECTRIFIES Water/Steam zone (+35 Volatility)!', 'rift');
+      } else if (isFire && pair.has('WATER')) {
+        hz.element = 'STEAM';
+        hz.layer = 'L2';
+        hz.volatility = (ex.volatility || 0) + (hz.volatility || 0) + 25;
+        sourceUnit?.gainOverdrive?.(20);
+        this._log('Boiling STEAM cloud obscures sightlines (+25 Volatility)!', 'rift');
+      } else if (pair.has('ICE') && pair.has('WATER')) {
+        ex.element = 'BLACK_ICE';
+        ex.layer = 'L0';
+        ex.volatility = (ex.volatility || 0) + 20;
+        sourceUnit?.gainOverdrive?.(20);
+      } else if (a !== 'SCORCHED_EARTH' && b !== 'SCORCHED_EARTH') {
+        hz.volatility = Math.max(hz.volatility, (ex.volatility || 0) + (spec.volatility || 20));
+      }
+
+      if ((ex.volatility || 0) >= 100 || hz.volatility >= 100) {
+        const rupture = await this.triggerVolatilityRupture(hz.origin, sourceUnit, hz.element);
+        return { hazard: rupture.scorchedHazard || hz, ruptured: true };
+      }
+    }
+
+    if (hz.volatility >= 100) {
+      const rupture = await this.triggerVolatilityRupture(hz.origin, sourceUnit, hz.element);
+      return { hazard: rupture.scorchedHazard || hz, ruptured: true };
+    }
+
+    this._createHazardZoneVisual(hz);
+    this.hazardZones.push(hz);
+    if (this.grid) this.grid.combatHazardZones = this.hazardZones;
+    return { hazard: hz, ruptured: false };
+  }
+
+  async triggerVolatilityRupture(centerWorld, sourceUnit = null, element = 'FIRE') {
+    const center = { x: centerWorld?.x ?? 0, y: centerWorld?.y ?? 0, z: centerWorld?.z ?? 0 };
+    if (this.vfx?.spawnVolatilityRupture) {
+      this.vfx.spawnVolatilityRupture(center, 5.5);
+    } else if (this.vfx) {
+      this.vfx.spawnShockwave(new THREE.Vector3(center.x, center.y + 0.1, center.z), 0xf43f5e, 5.0, 0.6);
+    }
+    if (this.onShake) this.onShake(0.25, 160);
+
+    sourceUnit?.gainOverdrive?.(20);
+    const victims = queryContinuousCircleTargets(center, 5.5, this.units);
+    for (const v of victims) {
+      if (v.isDead()) continue;
+      const dmg = v.takeDamage(12, true, true);
+      const pRes = v.takePostureDamage ? v.takePostureDamage(50) : v.takePoiseDamage(2);
+      if (pRes.broke) sourceUnit?.gainOverdrive?.(25);
+      if (v.mesh) this._emitFloat(v.mesh.position.clone(), `RUPTURE -${dmg}`, 'crit');
+    }
+
+    // Break LOW cover and weaken HIGH cover near rupture core
+    const ts = this.grid?.tileSize || 2;
+    const gx0 = Math.floor(center.x / ts);
+    const gy0 = Math.floor(center.z / ts);
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dy = -2; dy <= 2; dy++) {
+        const tx = gx0 + dx;
+        const ty = gy0 + dy;
+        if (!this.grid?.inBounds?.(tx, ty)) continue;
+        if (Math.hypot(dx * ts, dy * ts) > 4.2) continue;
+        const c = this.grid.cells[tx][ty];
+        if (c.cover === CoverType.HALF) this.grid.destroyCoverAt(tx, ty);
+        else if (c.cover === CoverType.FULL) this.grid.shatterCoverAt(tx, ty);
+      }
+    }
+    this.syncCoverAnchors();
+
+    // Clear overlapping hazards on the rupture core
+    for (let i = (this.hazardZones?.length || 0) - 1; i >= 0; i--) {
+      const hz = this.hazardZones[i];
+      if (!hz) continue;
+      const dist = Math.hypot((hz.origin?.x ?? 0) - center.x, (hz.origin?.z ?? 0) - center.z);
+      if (dist <= 4.5 + (hz.radiusMeters || 0) * 0.5) {
+        this._disposeHazardZoneVisual(hz);
+        this.hazardZones.splice(i, 1);
+      }
+    }
+
+    const scorchedHazard = createHazardZoneContract({
+      shape: 'CIRCLE',
+      layer: 'L0',
+      element: 'SCORCHED_EARTH',
+      origin: center,
+      radiusMeters: 3.8,
+      volatility: 0,
+      turnsRemaining: 3,
+      sourceUnitId: sourceUnit?.id ?? null
+    });
+    this._createHazardZoneVisual(scorchedHazard);
+    this.hazardZones.push(scorchedHazard);
+    if (this.grid) this.grid.combatHazardZones = this.hazardZones;
+
+    this._log(`VOLATILITY RUPTURE (100+) detonates (${element}) — Cover shattered & Scorched Earth left!`, 'rift');
+    this._onElementalReactionOrRupture(sourceUnit);
+    return { ruptured: true, scorchedHazard };
+  }
+
   spawnLingeringZone({
     cells = [],
     turnsRemaining = 2,
@@ -4094,7 +4750,7 @@ export class CombatManager {
     destroysCoverOnCast = false
   }) {
     if (!cells.length) return;
-    // Sunken Basin (y = -1) Hazard Pooling: flood connected sunken tiles up to 6 extra tiles
+    // Sunken Basin Hazard Pooling: flood connected sunken tiles up to 6 extra tiles
     const seenKeys = new Set(cells.map((c) => `${c.x},${c.y}`));
     const poolQueue = [];
     for (const c of cells) {
@@ -4178,6 +4834,7 @@ export class CombatManager {
         soundManager.playBridgeCollapse();
         this._log('Fragile bridge collapses!', 'enemy');
       }
+      this.syncCoverAnchors();
     }
 
     const overlapResult = this._resolveZoneOverlaps(kind, cells, ownerId);
@@ -4217,6 +4874,35 @@ export class CombatManager {
       applyStatus,
       ...visual
     });
+
+    // Mirror continuous HazardZoneContract for debug overlay & L2 smoke occlusion
+    if (this.hazardZones && cells.length > 0 && kind !== 'WARD' && kind !== 'CONSECRATED') {
+      const ts = this.grid?.tileSize || 2;
+      let sx = 0, sz = 0;
+      for (const c of cells) {
+        sx += (c.x + 0.5) * ts;
+        sz += (c.y + 0.5) * ts;
+      }
+      const ox = sx / cells.length;
+      const oz = sz / cells.length;
+      let maxR = 1.6;
+      for (const c of cells) {
+        maxR = Math.max(maxR, Math.hypot((c.x + 0.5) * ts - ox, (c.y + 0.5) * ts - oz) + ts * 0.5);
+      }
+      const elemMap = { SMOKE_CLOUD: 'SMOKE', TOXIC_MIRE: 'POISON', MOLTEN_SLAG: 'FIRE' };
+      const mappedElem = elemMap[kind] || kind;
+      this.hazardZones.push(createHazardZoneContract({
+        shape: 'CIRCLE',
+        layer: (mappedElem === 'SMOKE' || mappedElem === 'STEAM') ? 'L2' : 'L0',
+        element: mappedElem,
+        origin: { x: ox, y: this.grid?.getElevationY?.(cells[0].x, cells[0].y) || 0, z: oz },
+        radiusMeters: Math.min(5.0, maxR),
+        volatility: kind === 'SCORCHED_EARTH' ? 0 : 25,
+        turnsRemaining,
+        sourceUnitId: ownerId
+      }));
+      if (this.grid) this.grid.combatHazardZones = this.hazardZones;
+    }
   }
 
   _createLingeringZoneVisual(kind, cells, colorHex = null) {
@@ -4422,6 +5108,39 @@ export class CombatManager {
         }
       }
     }
+
+    // Continuous L0 / L2 HazardZoneContract ticks
+    const unitWorld = unit.mesh?.position;
+    for (let i = (this.hazardZones?.length || 0) - 1; i >= 0; i--) {
+      const hz = this.hazardZones[i];
+      if (!hz) continue;
+      if (unitWorld && !unit.isDead() && isPointInHazardZone(unitWorld, hz)) {
+        if (['WILDFIRE', 'FIRE', 'MOLTEN_SLAG'].includes(hz.element)) {
+          const d = unit.takeDamage(3, false, true);
+          unit.addStatus(StatusType.BURNING, 1, 2, null);
+          if (d > 0) this._emitFloat(unitWorld.clone(), `-${d} FIRE`, 'crit');
+        } else if (hz.element === 'ELECTRIFIED') {
+          const d = unit.takeDamage(3, false, true);
+          unit.addStatus(StatusType.SHOCKED, 1, 0, null);
+          if (d > 0) this._emitFloat(unitWorld.clone(), `-${d} SHOCK`, 'crit');
+        } else if (hz.element === 'POISON' || hz.element === 'TOXIC_MIRE') {
+          const d = unit.takeDamage(2, true, false);
+          unit.addStatus(StatusType.POISONED, 2, 0, null);
+          if (d > 0) this._emitFloat(unitWorld.clone(), `-${d} POISON`, 'crit');
+        } else if (hz.element === 'BLACK_ICE') {
+          unit.addStatus(StatusType.CHILLED, 1, 0, null);
+        }
+      }
+      const ownerAlive = hz.sourceUnitId && this.units.some((u) => u.id === hz.sourceUnitId && !u.isDead());
+      const shouldTick = ownerAlive ? hz.sourceUnitId === unit.id : unit.data.faction === Faction.RADIANT;
+      if (shouldTick) {
+        hz.turnsRemaining -= 1;
+        if (hz.turnsRemaining <= 0) {
+          this._disposeHazardZoneVisual(hz);
+          this.hazardZones.splice(i, 1);
+        }
+      }
+    }
   }
 
   clearLingeringZones() {
@@ -4429,6 +5148,15 @@ export class CombatManager {
       this._disposeLingeringZoneVisual(z);
     }
     this.lingeringZones.length = 0;
+    for (const hz of this.hazardZones || []) {
+      this._disposeHazardZoneVisual(hz);
+    }
+    this.hazardZones = [];
+    if (this.grid) this.grid.combatHazardZones = this.hazardZones;
+  }
+
+  getGameStateContract(roam = null, debugOverlayEnabled = false) {
+    return buildGameStateContract(this, roam, debugOverlayEnabled);
   }
 
   completeDungeonFloor() {
@@ -4495,6 +5223,8 @@ export class CombatManager {
         activeFloorFaction: this.activeFloorFaction,
         extractionMode: this.extractionMode,
         adjacentCaches: this.activeUnit ? this.getAdjacentLootCaches(this.activeUnit) : [],
+        coverAnchors: this.coverAnchors || [],
+        hazardZones: this.hazardZones || [],
         ...extra
       });
     }

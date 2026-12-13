@@ -431,6 +431,230 @@ export class VfxManager {
     return effect;
   }
 
+  _pushTemporaryGroup(durationSec, setupFn) {
+    if (!this.group) return;
+    const holder = new THREE.Group();
+    const geos = [];
+    const mats = [];
+    const trackGeo = (g) => { geos.push(g); return g; };
+    const trackMat = (m) => { mats.push(m); return m; };
+    const onUpdate = setupFn(holder, trackGeo, trackMat) || (() => {});
+    this.group.add(holder);
+    this.active.push({
+      age: 0,
+      duration: Math.max(0.12, durationSec),
+      update: (t, dt) => onUpdate(t, dt, holder),
+      cleanup: () => {
+        this.group.remove(holder);
+        geos.forEach((g) => g.dispose?.());
+        mats.forEach((m) => m.dispose?.());
+      }
+    });
+  }
+
+  spawnAstralSwordSwing(origin, aimAngleDeg = 0, mode = 'HORIZONTAL') {
+    if (!origin) return;
+    const rad = (aimAngleDeg * Math.PI) / 180;
+    this._pushTemporaryGroup(0.65, (holder, g, m) => {
+      holder.position.set(origin.x, origin.y ?? 1.0, origin.z);
+      holder.rotation.y = -rad;
+      const mat = m(new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        emissive: 0xf59e0b,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide
+      }));
+      const blade = new THREE.Mesh(
+        g(new THREE.BoxGeometry(mode === 'VERTICAL' ? 10.0 : 8.0, 0.28, mode === 'VERTICAL' ? 1.2 : 0.7)),
+        mat
+      );
+      blade.position.set(mode === 'VERTICAL' ? 5.0 : 4.2, 2.2, 0);
+      holder.add(blade);
+      return (t) => {
+        if (mode === 'VERTICAL') {
+          blade.position.y = Math.max(0.3, 4.5 * (1 - t * 1.4));
+        } else {
+          holder.rotation.y = -rad + (t - 0.5) * 2.1;
+          blade.position.y = 1.0;
+        }
+        mat.opacity = Math.max(0, 1 - t);
+      };
+    });
+  }
+
+  spawnBijuuDama(origin, targetPos, blastRadius = 4.0) {
+    if (!origin || !targetPos) return;
+    this._pushTemporaryGroup(0.75, (holder, g, m) => {
+      const orbMat = m(new THREE.MeshBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.95 }));
+      const coreMat = m(new THREE.MeshBasicMaterial({ color: 0x3b0764 }));
+      const orb = new THREE.Mesh(g(new THREE.SphereGeometry(0.65, 14, 12)), coreMat);
+      const aura = new THREE.Mesh(g(new THREE.SphereGeometry(0.95, 14, 12)), orbMat);
+      orb.add(aura);
+      holder.add(orb);
+
+      const ringMat = m(new THREE.MeshBasicMaterial({ color: 0xfb923c, transparent: true, opacity: 0, side: THREE.DoubleSide }));
+      const blastRing = new THREE.Mesh(g(new THREE.RingGeometry(0.5, blastRadius, 28)), ringMat);
+      blastRing.rotation.x = -Math.PI / 2;
+      blastRing.position.set(targetPos.x, (targetPos.y ?? 0.2) + 0.12, targetPos.z);
+      holder.add(blastRing);
+
+      return (t) => {
+        if (t < 0.55) {
+          const p = t / 0.55;
+          orb.position.set(
+            origin.x + (targetPos.x - origin.x) * p,
+            (origin.y ?? 1.2) + ((targetPos.y ?? 1.2) - (origin.y ?? 1.2)) * p + Math.sin(p * Math.PI) * 1.4,
+            origin.z + (targetPos.z - origin.z) * p
+          );
+          orb.scale.setScalar(1 + p * 0.5);
+        } else {
+          const b = (t - 0.55) / 0.45;
+          orb.visible = false;
+          blastRing.scale.setScalar(0.35 + b * 0.85);
+          ringMat.opacity = Math.max(0, (1 - b) * 0.85);
+        }
+      };
+    });
+  }
+
+  spawnStormBeam(origin, endPoint, width = 2.0) {
+    if (!origin || !endPoint) return;
+    const dx = endPoint.x - origin.x;
+    const dz = endPoint.z - origin.z;
+    const len = Math.max(0.5, Math.hypot(dx, dz));
+    this._pushTemporaryGroup(0.6, (holder, g, m) => {
+      const mat = m(new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9 }));
+      const coreMat = m(new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95 }));
+      const outer = new THREE.Mesh(g(new THREE.CylinderGeometry(width * 0.42, width * 0.42, len, 12, 1, true)), mat);
+      outer.rotation.z = Math.PI / 2;
+      const inner = new THREE.Mesh(g(new THREE.CylinderGeometry(width * 0.18, width * 0.18, len, 10)), coreMat);
+      inner.rotation.z = Math.PI / 2;
+      holder.add(outer, inner);
+      holder.position.set((origin.x + endPoint.x) * 0.5, (origin.y ?? 1.0) + 0.25, (origin.z + endPoint.z) * 0.5);
+      holder.rotation.y = -Math.atan2(dz, dx);
+      return (t) => {
+        const pulse = 1 + Math.sin(t * 28) * 0.14;
+        outer.scale.set(pulse, 1, pulse);
+        mat.opacity = Math.max(0, (1 - t) * 0.9);
+        coreMat.opacity = Math.max(0, 1 - t);
+      };
+    });
+  }
+
+  spawnSeismicSunder(origin, aimAngleDeg = 0, radius = 7.0, fissureLen = 10.0) {
+    if (!origin) return;
+    const rad = (aimAngleDeg * Math.PI) / 180;
+    this._pushTemporaryGroup(0.7, (holder, g, m) => {
+      holder.position.set(origin.x, Math.max(0.08, (origin.y ?? 0.9) - 0.78), origin.z);
+      const ringMat = m(new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
+      const ring = new THREE.Mesh(g(new THREE.RingGeometry(0.6, 1.35, 32)), ringMat);
+      ring.rotation.x = -Math.PI / 2;
+      const crackMat = m(new THREE.MeshBasicMaterial({ color: 0xea580c, transparent: true, opacity: 0.9 }));
+      const fissure = new THREE.Mesh(g(new THREE.BoxGeometry(fissureLen, 0.12, 1.4)), crackMat);
+      fissure.rotation.y = -rad;
+      fissure.position.set(Math.cos(rad) * fissureLen * 0.5, 0.04, Math.sin(rad) * fissureLen * 0.5);
+      holder.add(ring, fissure);
+      return (t) => {
+        ring.scale.setScalar(0.5 + t * (radius / 1.35));
+        ringMat.opacity = Math.max(0, 0.9 * (1 - t));
+        crackMat.opacity = Math.max(0, 0.9 * (1 - t * 0.85));
+      };
+    });
+  }
+
+  spawnSingularityPull(centerPos, radius = 5.0) {
+    if (!centerPos) return;
+    this._pushTemporaryGroup(0.7, (holder, g, m) => {
+      holder.position.set(centerPos.x, centerPos.y ?? 1.1, centerPos.z);
+      const orbMat = m(new THREE.MeshBasicMaterial({ color: 0x9333ea, transparent: true, opacity: 0.9 }));
+      const ringMat = m(new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+      const orb = new THREE.Mesh(g(new THREE.SphereGeometry(0.8, 16, 14)), orbMat);
+      const pullRing = new THREE.Mesh(g(new THREE.RingGeometry(radius * 0.82, radius, 32)), ringMat);
+      pullRing.rotation.x = -Math.PI / 2;
+      pullRing.position.y = -0.8;
+      holder.add(orb, pullRing);
+      return (t) => {
+        if (t < 0.6) {
+          const p = t / 0.6;
+          pullRing.scale.setScalar(1 - p * 0.78);
+          orb.scale.setScalar(0.6 + p * 0.8);
+        } else {
+          const b = (t - 0.6) / 0.4;
+          pullRing.scale.setScalar(0.3 + b * 1.15);
+          ringMat.opacity = Math.max(0, 1 - b);
+          orbMat.opacity = Math.max(0, 1 - b);
+        }
+      };
+    });
+  }
+
+  spawnShieldHexFlash(targetPos) {
+    if (!targetPos) return;
+    this._pushTemporaryGroup(0.45, (holder, g, m) => {
+      holder.position.set(targetPos.x, targetPos.y ?? 1.0, targetPos.z);
+      const mat = m(new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.8, wireframe: true }));
+      const hex = new THREE.Mesh(g(new THREE.CylinderGeometry(0.85, 0.85, 1.8, 6)), mat);
+      holder.add(hex);
+      return (t) => {
+        hex.rotation.y = t * 2.4;
+        hex.scale.setScalar(1 + t * 0.35);
+        mat.opacity = Math.max(0, (1 - t) * 0.85);
+      };
+    });
+  }
+
+  spawnSlashArc(origin, aimAngleDeg = 0, radius = 3.0, colorHex = 0x38bdf8) {
+    if (!origin) return;
+    const rad = (aimAngleDeg * Math.PI) / 180;
+    this._pushTemporaryGroup(0.35, (holder, g, m) => {
+      holder.position.set(origin.x, origin.y ?? 1.0, origin.z);
+      const mat = m(new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.85, side: THREE.DoubleSide }));
+      const arc = new THREE.Mesh(g(new THREE.RingGeometry(radius * 0.55, radius, 20, 1, -rad - 0.95, 1.9)), mat);
+      arc.rotation.x = -Math.PI / 2;
+      holder.add(arc);
+      return (t) => {
+        arc.scale.setScalar(0.8 + t * 0.35);
+        mat.opacity = Math.max(0, (1 - t) * 0.9);
+      };
+    });
+  }
+
+  spawnLobbedArc(startPos, endPos, colorHex = 0xf59e0b) {
+    if (!startPos || !endPos) return;
+    this._pushTemporaryGroup(0.45, (holder, g, m) => {
+      const mat = m(new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 0.95 }));
+      const proj = new THREE.Mesh(g(new THREE.SphereGeometry(0.24, 10, 10)), mat);
+      holder.add(proj);
+      return (t) => {
+        proj.position.set(
+          startPos.x + (endPos.x - startPos.x) * t,
+          (startPos.y ?? 1.1) + ((endPos.y ?? 0.5) - (startPos.y ?? 1.1)) * t + Math.sin(t * Math.PI) * 2.2,
+          startPos.z + (endPos.z - startPos.z) * t
+        );
+      };
+    });
+  }
+
+  spawnVolatilityRupture(centerPos, radius = 5.5) {
+    if (!centerPos) return;
+    this._pushTemporaryGroup(0.8, (holder, g, m) => {
+      holder.position.set(centerPos.x, Math.max(0.12, centerPos.y ?? 0.2), centerPos.z);
+      const mat = m(new THREE.MeshBasicMaterial({ color: 0xf43f5e, transparent: true, opacity: 0.95, side: THREE.DoubleSide }));
+      const shock = new THREE.Mesh(g(new THREE.RingGeometry(0.4, 1.2, 32)), mat);
+      shock.rotation.x = -Math.PI / 2;
+      const domeMat = m(new THREE.MeshBasicMaterial({ color: 0xfb923c, transparent: true, opacity: 0.55, wireframe: true }));
+      const dome = new THREE.Mesh(g(new THREE.SphereGeometry(1.0, 14, 10)), domeMat);
+      holder.add(shock, dome);
+      return (t) => {
+        shock.scale.setScalar(0.6 + t * (radius / 1.1));
+        dome.scale.setScalar(0.5 + t * radius);
+        mat.opacity = Math.max(0, (1 - t) * 0.95);
+        domeMat.opacity = Math.max(0, (1 - t) * 0.65);
+      };
+    });
+  }
+
   update(delta) {
     for (const effect of this._groundEffects) effect.update(delta);
     for (let i = this.active.length - 1; i >= 0; i--) {

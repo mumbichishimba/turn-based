@@ -1,6 +1,16 @@
 import * as THREE from 'three';
 import { CoverType, VisibilityState } from '../../battle/gridManager.js';
 import { STOREY_HEIGHT } from '../navigation/surfaceRegistry.js';
+import {
+  ENV_MATS,
+  getTextureForKind,
+  createBrazierProp,
+  createAetherCrystalProp,
+  createRuinedArchwayProp,
+  createHeraldicBannerProp,
+  createRisingMistField,
+  createWaterfallRibbonProp
+} from '../../scene/proceduralMaterials.js';
 
 export const FIXED_SHELL_SIZE = 36;
 
@@ -13,16 +23,22 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
   const matCache = new Map();
 
   const getMat = (colorHex, options = {}, forceFresh = false) => {
-    const key = `${colorHex}_${options.roughness ?? 0.78}_${options.metalness ?? 0.14}_${options.emissive ?? 0}_${options.emissiveIntensity ?? 0}_${options.transparent ? 1 : 0}_${options.opacity ?? 1}`;
+    const texKind = options.textureKind ?? null;
+    const key = `${colorHex}_${texKind || 'flat'}_${options.roughness ?? 0.8}_${options.metalness ?? 0.12}_${options.emissive ?? 0}_${options.emissiveIntensity ?? 0}_${options.transparent ? 1 : 0}_${options.opacity ?? 1}_${options.side ?? 0}`;
     if (!forceFresh && matCache.has(key)) return matCache.get(key);
+    const tex = texKind ? getTextureForKind(texKind) : null;
     const mat = new THREE.MeshStandardMaterial({
       color: colorHex,
-      roughness: options.roughness ?? 0.78,
-      metalness: options.metalness ?? 0.14,
+      map: options.map ?? tex ?? null,
+      bumpMap: options.bumpMap ?? tex ?? null,
+      bumpScale: tex ? (options.bumpScale ?? (texKind === 'wall' ? 0.16 : 0.12)) : 0,
+      roughness: options.roughness ?? 0.8,
+      metalness: options.metalness ?? 0.12,
       emissive: options.emissive ?? 0x000000,
       emissiveIntensity: options.emissiveIntensity ?? 0,
       transparent: Boolean(options.transparent),
-      opacity: options.opacity ?? 1
+      opacity: options.opacity ?? 1,
+      side: options.side ?? THREE.FrontSide
     });
     if (!forceFresh) matCache.set(key, mat);
     return mat;
@@ -32,9 +48,11 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
 
   const toWorld = (lx, ly, yOffset = 0, surfaceId = 'surface_0') => {
     const { x, y } = toGrid(lx, ly);
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
     const baseY =
       surfaceId === 'surface_0'
-        ? (grid.inBounds(x, y) ? grid.getElevationY(x, y, 'surface_0') : 0)
+        ? (grid.inBounds(ix, iy) ? grid.getElevationY(ix, iy, 'surface_0') : 0)
         : (reg.getSurface(surfaceId)?.worldY ?? 0);
     return new THREE.Vector3((x + 0.5) * ts, baseY + yOffset, (y + 0.5) * ts);
   };
@@ -67,6 +85,9 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
         if (patch.terrain !== undefined) c.terrain = patch.terrain;
         if (patch.visual !== undefined) c.visual = patch.visual;
         if (patch.isBrazier !== undefined) c.isBrazier = patch.isBrazier;
+        if (patch.isBridge !== undefined) c.isBridge = patch.isBridge;
+        if (patch.isFragileBridge !== undefined) c.isFragileBridge = patch.isFragileBridge;
+        if (patch.bridgeIntact !== undefined) c.bridgeIntact = patch.bridgeIntact;
         c.roomId = roomId;
       }
     }
@@ -96,9 +117,10 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     elevation,
     rect,
     {
-      color = 0x334155,
+      color = 0x6b778d,
       edgeColor = 0x94a3b8,
       surfaceType = 'floor',
+      textureKind = 'flagstone',
       pillars = false,
       pillarBaseY = 0,
       thickness = 0.28,
@@ -111,7 +133,7 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     const bounds = { x: gx, y: gy, w: rect.w, h: rect.h };
     const worldY = elevation * STOREY_HEIGHT;
 
-    const mat = getMat(color, { roughness: 0.78, metalness: 0.14 }, cutaway);
+    const mat = getMat(color, { textureKind: textureKind ?? (surfaceType === 'bridge' ? 'wood' : 'flagstone'), roughness: 0.82, metalness: 0.1 }, cutaway);
     const surf = reg.registerSurface({
       id,
       roomId,
@@ -167,7 +189,7 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
         [rect.w - 0.55, rect.h - 0.55]
       ];
       for (const [ox, oy] of offsets) {
-        addBox(grid.geometryGroup, rect.x + ox, rect.y + oy, 0.35, h, 0.35, pillarBaseY, 0x2a2f3d, { roughness: 0.85 });
+        addBox(grid.geometryGroup, rect.x + ox, rect.y + oy, 0.35, h, 0.35, pillarBaseY, 0x5c667a, { textureKind: 'wall', roughness: 0.85 });
       }
     }
 
@@ -176,9 +198,6 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
 
   /**
    * Builds a bidirectional staircase between `fromSurf` and `toSurf`.
-   * `steps` is an ordered array of coordinate arrays from `fromSurf` edge to `toSurf` edge,
-   * where intermediate step slices create walkable ramp tiles so Free Roam & combat A* both climb smoothly.
-   * Minimal call: `fromCells` (walkable on fromSurf), `midSlices` (array of tile arrays across rise), `toCells` (walkable on toSurf).
    */
   const addStaircase = (
     localId,
@@ -187,7 +206,7 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     fromCells,
     toCells,
     midSlices = [],
-    { color = 0x64748b, blockLowerUnder = true } = {}
+    { color = 0x7b8698, blockLowerUnder = true } = {}
   ) => {
     const e1 = fromSurf === 'surface_0' ? 0 : (reg.getSurface(fromSurf)?.elevation ?? 0);
     const e2 = toSurf === 'surface_0' ? 0 : (reg.getSurface(toSurf)?.elevation ?? 1);
@@ -219,7 +238,7 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
         if (c.x > maxX) maxX = c.x;
         if (c.y > maxY) maxY = c.y;
       }
-      const stairMat = getMat(color, { roughness: 0.72, metalness: 0.16 });
+      const stairMat = getMat(color, { textureKind: 'sandstone', roughness: 0.78, metalness: 0.12 });
       const midElev = (e1 + e2) * 0.5;
       const stairSurf = reg.registerSurface({
         id: stairSurfId,
@@ -286,7 +305,6 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
         });
       }
 
-      // Clickable sloped mesh matching the staircase footprint
       const firstAvg = fromCells.reduce((acc, c) => ({ x: acc.x + c.x, y: acc.y + c.y }), { x: 0, y: 0 });
       firstAvg.x /= fromCells.length;
       firstAvg.y /= fromCells.length;
@@ -312,9 +330,8 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
       stairSurf.mesh = rampMesh;
       stairSurf.material = stairMat;
 
-      // Subtle step tread bars for visual readability
-      const treadSteps = Math.max(4, Math.round(horizDelta * 1.1));
-      const treadMat = getMat(0x94a3b8, { roughness: 0.8 });
+      const treadSteps = Math.max(5, Math.round(horizDelta * 1.2));
+      const treadMat = getMat(0xb8b2a6, { textureKind: 'flagstone', roughness: 0.8 });
       const treadGeo = new THREE.BoxGeometry(widthTiles * ts * 0.88, 0.08, 0.24);
       for (let s = 1; s < treadSteps; s++) {
         const t = s / treadSteps;
@@ -362,19 +379,15 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     }
   };
 
-  /**
-   * Builds wall segments on `surfaceId` (`rects = [{ x, y, w, h }, ...]`) in local coords.
-   * Marks covered cells as `CoverType.WALL` and `cell.visual = true` so instanced cover doesn't double-draw.
-   * When `cutaway` is true, creates fade-able meshes registered with `grid.registerCutawayGroup(...)`.
-   */
   const addWalls = (
     surfaceId,
     elevation,
     rects,
     {
-      color = 0x475569,
-      trimColor = 0x64748b,
-      height = 2.05,
+      color = 0x627085,
+      trimColor = 0x94a3b8,
+      textureKind = 'wall',
+      height = 2.85,
       cutaway = false,
       cutawayBounds = null,
       cutawayElevation = elevation + 0.1
@@ -391,9 +404,9 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
           setCoverCell(surfaceId, r.x + dx, r.y + dy, CoverType.WALL, true);
         }
       }
-      addBox(group, r.x + 0.04, r.y + 0.04, r.w - 0.08, height, r.h - 0.08, baseY, color, { roughness: 0.84 }, cutaway, matBucket);
+      addBox(group, r.x + 0.04, r.y + 0.04, r.w - 0.08, height, r.h - 0.08, baseY, color, { textureKind, roughness: 0.86 }, cutaway, matBucket);
       if (trimColor !== null) {
-        addBox(group, r.x, r.y, r.w, 0.18, r.h, baseY + height, trimColor, { roughness: 0.72 }, cutaway, matBucket);
+        addBox(group, r.x, r.y, r.w, 0.18, r.h, baseY + height, trimColor, { textureKind: 'sandstone', roughness: 0.72 }, cutaway, matBucket);
       }
       minX = Math.min(minX, originX + r.x);
       minY = Math.min(minY, originY + r.y);
@@ -424,10 +437,10 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     const baseY = roofElevation * STOREY_HEIGHT;
     const roofHelpers = {
       addRoofBox: (lx, ly, w, h, d, yOff, color, opts = {}) =>
-        addBox(group, lx, ly, w, h, d, baseY + yOff, color, opts, true, materials),
+        addBox(group, lx, ly, w, h, d, baseY + yOff, color, { textureKind: 'wood', ...opts }, true, materials),
       addRoofSlope: (lx, ly, w, d, height, yOff, color, opts = {}) => {
         const { x, y } = toGrid(lx, ly);
-        const mat = getMat(color, { roughness: 0.8, ...opts }, true);
+        const mat = getMat(color, { textureKind: 'wood', roughness: 0.82, ...opts }, true);
         materials.push(mat);
         const geo = new THREE.ConeGeometry(Math.SQRT1_2, height, 4);
         geo.rotateY(Math.PI / 4);
@@ -453,12 +466,12 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     return group;
   };
 
-  const addPillar = (surfaceId, lx, ly, height = 2.1, color = 0x64748b, radius = 0.42, markFullCover = true) => {
+  const addPillar = (surfaceId, lx, ly, height = 2.8, color = 0x7a8599, radius = 0.44, markFullCover = true) => {
     if (markFullCover) setCoverCell(surfaceId, lx, ly, CoverType.FULL, true);
     const wp = toWorld(lx, ly, 0, surfaceId);
     const col = new THREE.Mesh(
       new THREE.CylinderGeometry(radius * 0.9, radius * 1.05, height, 8),
-      getMat(color, { roughness: 0.78 })
+      getMat(color, { textureKind: 'wall', roughness: 0.78 })
     );
     col.position.set(wp.x, wp.y + height * 0.5, wp.z);
     col.castShadow = true;
@@ -467,21 +480,70 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     return col;
   };
 
-  const addBrazier = (surfaceId, lx, ly, markHalfCover = true) => {
+  const addBrazier = (surfaceId, lx, ly, markHalfCover = true, withLight = false) => {
     if (markHalfCover) setCoverCell(surfaceId, lx, ly, CoverType.HALF, true);
     const wp = toWorld(lx, ly, 0, surfaceId);
-    const bowl = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.42, 0.28, 0.65, 8),
-      getMat(0x334155, { roughness: 0.65, metalness: 0.4 })
+    const prop = createBrazierProp(wp.x, wp.y, wp.z, { withLight, animatedProps: grid.animatedProps });
+    grid.geometryGroup.add(prop);
+    return prop;
+  };
+
+  const addCrystalCluster = (surfaceId, lx, ly, scale = 1.1, violet = false, markHalfCover = true, withLight = false) => {
+    if (markHalfCover) setCoverCell(surfaceId, lx, ly, CoverType.HALF, true);
+    const wp = toWorld(lx, ly, 0, surfaceId);
+    const prop = createAetherCrystalProp(wp.x, wp.y, wp.z, { scale, violet, withLight, animatedProps: grid.animatedProps });
+    grid.geometryGroup.add(prop);
+    return prop;
+  };
+
+  const addArchway = (surfaceId, lx, ly, rotY = 0, span = 5.4, height = 4.4) => {
+    const wp = toWorld(lx, ly, 0, surfaceId);
+    const arch = createRuinedArchwayProp(wp.x, wp.y, wp.z, rotY, span, height);
+    grid.geometryGroup.add(arch);
+    return arch;
+  };
+
+  const addBanner = (surfaceId, lx, ly, rotY = 0, isBlue = false, yOffset = 2.6) => {
+    const wp = toWorld(lx, ly, yOffset, surfaceId);
+    const banner = createHeraldicBannerProp(wp.x, wp.y, wp.z, rotY, isBlue);
+    grid.geometryGroup.add(banner);
+    return banner;
+  };
+
+  const addWaterfall = (lx, ly, yTopWorld, dropHeight = 6.0, width = 2.6, rotY = 0) => {
+    const gp = toGrid(lx, ly);
+    const wf = createWaterfallRibbonProp((gp.x + 0.5) * ts, yTopWorld, (gp.y + 0.5) * ts, dropHeight, width, rotY, grid.animatedProps);
+    grid.geometryGroup.add(wf);
+    return wf;
+  };
+
+  const addRiftVein = (lx, ly, wTiles, dTiles, yWorld = -2.95) => {
+    const gp = toGrid(lx, ly);
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(wTiles * ts, 0.25, dTiles * ts),
+      ENV_MATS.riftViolet
     );
-    bowl.position.set(wp.x, wp.y + 0.32, wp.z);
-    bowl.castShadow = true;
-    const flame = new THREE.Mesh(
-      new THREE.OctahedronGeometry(0.28, 0),
-      getMat(0xf97316, { emissive: 0xf97316, emissiveIntensity: 0.9, roughness: 0.3 })
-    );
-    flame.position.set(wp.x, wp.y + 0.85, wp.z);
-    grid.geometryGroup.add(bowl, flame);
+    m.position.set((gp.x + wTiles * 0.5) * ts, yWorld, (gp.y + dTiles * 0.5) * ts);
+    grid.geometryGroup.add(m);
+    return m;
+  };
+
+  const addRisingMist = (lx1, ly1, lx2, ly2, yMin = -2.5, yMax = 2.0, count = 80, colorHex = 0x67e8f9) => {
+    const g1 = toGrid(lx1, ly1);
+    const g2 = toGrid(lx2, ly2);
+    const pts = createRisingMistField({
+      xMin: g1.x * ts,
+      xMax: (g2.x + 1) * ts,
+      zMin: g1.y * ts,
+      zMax: (g2.y + 1) * ts,
+      yMin,
+      yMax,
+      count,
+      colorHex,
+      animatedProps: grid.animatedProps
+    });
+    grid.geometryGroup.add(pts);
+    return pts;
   };
 
   const addRelicAltar = (surfaceId, lx, ly) => {
@@ -501,6 +563,7 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     cliffside,
     ts,
     prefix,
+    ENV_MATS,
     getMat,
     toGrid,
     toWorld,
@@ -515,6 +578,12 @@ export function createStructureBuildContext(grid, originX, originY, shellSize = 
     addCutawayRoof,
     addPillar,
     addBrazier,
+    addCrystalCluster,
+    addArchway,
+    addBanner,
+    addWaterfall,
+    addRiftVein,
+    addRisingMist,
     addRelicAltar,
     mapSpawn
   };

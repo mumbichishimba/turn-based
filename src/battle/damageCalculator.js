@@ -606,3 +606,52 @@ export function resolveAttack(attacker, defender, skill = null, context = {}, rn
   };
 }
 
+/**
+ * Guaranteed-Hit / Variable-Block preview used by live 360° Free-Aim attacks & arts.
+ * Miss and Graze rolls are bypassed (guaranteedHit = true, hitChance = 100, grazeChance = 0).
+ */
+export function calculateDirectionalAttackPreview(attacker, defender, grid, options = {}) {
+  const {
+    skill = null,
+    blockPct = 0,
+    arc = 'FRONT',
+    deltaDeg = 0,
+    postureDamage = null,
+    focusFrictionOnFullBlock = false
+  } = options;
+
+  const basePreview = calculateAttackPreview(attacker, defender, skill || {
+    baseDamage: attacker?.data?.baseDamage ?? 6,
+    poiseDamage: 1,
+    scalingStat: attacker?.data?.scalingStat || 'str'
+  }, grid, { isFlank: arc === 'REAR' || arc === 'FLANK', ...(options.previewOpts || {}) });
+
+  const rawDamage = Math.max(1, basePreview.normalDamage || attacker?.data?.baseDamage || 6);
+  const clampedBlock = Math.max(0, Math.min(1, Number(blockPct ?? 0)));
+  const finalDamage = Math.max(0, Math.round(rawDamage * (1 - clampedBlock)));
+  const resolvedStats = attacker?.getResolvedStats?.() || {};
+  const strBonus = (resolvedStats.attributes?.str ?? attacker?.attributes?.str ?? 0) * 4;
+  const computedPostureDamage = Math.max(
+    10,
+    Math.round(postureDamage ?? ((skill?.poiseDamage ?? 1) * 25 + strBonus))
+  );
+  const fullBlocked = clampedBlock >= 0.999;
+
+  return {
+    guaranteedHit: true,
+    hitChance: 100,
+    grazeChance: 0,
+    arc,
+    deltaDeg,
+    blockPct: clampedBlock,
+    rawDamage,
+    finalDamage,
+    postureDamage: computedPostureDamage,
+    critChance: basePreview.critChance,
+    triggersCounter: fullBlocked && (defender?.reactionCharges ?? 0) > 0 && Boolean(defender?.coverState?.isBraced || defender?.hasStatus?.(StatusType.BRACED)),
+    triggersFocusFriction: fullBlocked && Boolean(focusFrictionOnFullBlock),
+    basePreview
+  };
+}
+
+

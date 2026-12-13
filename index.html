@@ -43,6 +43,7 @@
           <button id="btn-speed" class="top-btn" type="button" title="Toggle Combat Speed">1× Speed</button>
           <button id="btn-room-viewer" class="top-btn top-btn-lab top-hide-xs" type="button" title="Open the 3D Room Type Viewer">Room Viewer</button>
           <button id="btn-damage-lab" class="top-btn top-btn-lab" type="button" title="Open 1-Room Dynamic Damage Testing Widget">Damage Lab</button>
+          <button id="btn-f1-debug" class="top-btn" type="button" title="Toggle Gridless Debug Overlay & Drawer [F1]">[F1] Debug</button>
           <button id="btn-hud-menu" class="top-btn top-btn-menu" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="hud-menu-drawer" title="Mission, Rooms, Academy & Settings">
             <span class="menu-bars" aria-hidden="true"><span></span><span></span><span></span></span>
             <span class="menu-label">Menu</span>
@@ -61,7 +62,7 @@
           <button id="btn-fow-toggle" class="drawer-btn" type="button" title="Toggle Fog of War [G]">FoW: On</button>
           <button id="btn-sfx-toggle" class="drawer-btn" type="button" title="Toggle Procedural SFX">SFX: On</button>
         </div>
-        <div class="drawer-hotkeys">Q/E Rotate · L Layer · G FoW · F9 Debug</div>
+        <div class="drawer-hotkeys">Q/E Rotate · L Layer · G FoW · F1 Overlay · F9 Debug</div>
       </aside>
 
       <!-- Zone B: Left-Edge Vertical Trails-Style AT-Bar -->
@@ -84,6 +85,31 @@
 
       <!-- Debug Panel (F9 / ?debug=1) -->
       <aside id="hud-debug-panel" class="hud-debug-panel" hidden></aside>
+
+      <!-- Stealth Exploration & Suspicion Bar (Free Explore) -->
+      <section id="hud-stealth-bar" class="hud-stealth-bar" aria-label="Stealth Recon Controls" hidden>
+        <div id="stealth-scout-pills" class="stealth-scout-pills" role="group" aria-label="Active Scout Swap (1-4)"></div>
+        <button id="btn-stealth-stance" class="stealth-stance-btn" type="button" title="Toggle Crouch / Walk / Sprint [C]">CROUCH [C]</button>
+        <div class="stealth-suspicion-wrap" aria-live="polite">
+          <span class="stealth-susp-title">SUSPICION</span>
+          <div class="stealth-susp-track">
+            <div id="stealth-suspicion-fill" class="stealth-susp-fill" style="width:0%"></div>
+          </div>
+          <span id="stealth-suspicion-pct" class="stealth-susp-pct">0% UNAWARE</span>
+        </div>
+      </section>
+
+      <!-- Overwatch Ambush Bar -->
+      <section id="hud-overwatch-bar" class="hud-overwatch-bar" aria-label="Overwatch Ambush Deployment" hidden>
+        <div class="overwatch-copy">
+          <strong>OVERWATCH AMBUSH</strong>
+          <span id="overwatch-ambush-hint">Squad deployed · Aim cones with mouse, click unit to select, Space to trigger</span>
+        </div>
+        <button id="btn-launch-ambush" class="action-btn is-primary" type="button">Launch Ambush [Space]</button>
+      </section>
+
+      <!-- Live Mouse Pointer Readout Pill -->
+      <div id="live-pointer-pill" class="live-pointer-pill" aria-live="polite" hidden></div>
 
       <!-- Hover tactical tooltip -->
       <div id="hud-hover-tip" class="hud-hover-tip" hidden></div>

@@ -1,4 +1,4 @@
-export const STOREY_HEIGHT = 2.2;
+export const STOREY_HEIGHT = 3.0;
 
 export function surfaceCellKey(surfaceId, x, y) {
   return `${surfaceId}:${x},${y}`;
@@ -90,7 +90,7 @@ export class SurfaceRegistry {
     const footY = worldPos.y - 0.9;
     if (preferredSurfaceId) {
       const pref = list.find((s) => s.id === preferredSurfaceId);
-      if (pref && Math.abs(pref.worldY - footY) < 1.35) return pref;
+      if (pref && Math.abs(pref.worldY - footY) < 1.65) return pref;
     }
 
     let best = list[0];

@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { CoverType } from '../battle/gridManager.js';
+import { STOREY_HEIGHT } from '../dungeon/navigation/surfaceRegistry.js';
+import { ENV_TEXTURES, getTextureForKind } from './proceduralMaterials.js';
 
 export const HUB_SIZE = 72;
 export const TOWN_BOUNDS = { minX: 2, maxX: 69, minY: 2, maxY: 69 };
 
-const STAIR_STONE_COLOR = 0xb8aa90;
+const STAIR_STONE_COLOR = 0xcbb89d;
 
 const CANAL_BRIDGES = [
   { minX: 15, maxX: 18 },
@@ -62,12 +64,17 @@ function setCoverRect(grid, x1, y1, x2, y2, cover = CoverType.WALL) {
 function createMaterialLibrary() {
   const cache = new Map();
   return (color, options = {}) => {
-    const key = `${color}_${options.roughness ?? 0.78}_${options.metalness ?? 0.05}_${options.emissive ?? 0}_${options.emissiveIntensity ?? 0}_${options.transparent ? 1 : 0}_${options.opacity ?? 1}`;
+    const texKind = options.textureKind ?? null;
+    const key = `${color}_${texKind || 'flat'}_${options.roughness ?? 0.78}_${options.metalness ?? 0.05}_${options.emissive ?? 0}_${options.emissiveIntensity ?? 0}_${options.transparent ? 1 : 0}_${options.opacity ?? 1}`;
     if (!cache.has(key)) {
+      const tex = texKind ? getTextureForKind(texKind) : null;
       cache.set(
         key,
         new THREE.MeshStandardMaterial({
           color,
+          map: tex ?? null,
+          bumpMap: tex ?? null,
+          bumpScale: tex ? (options.bumpScale ?? 0.1) : 0,
           roughness: options.roughness ?? 0.78,
           metalness: options.metalness ?? 0.05,
           emissive: options.emissive ?? 0x000000,
@@ -120,14 +127,14 @@ function addBuilding(group, grid, getMat, bounds, colors, opts = {}) {
   const roofH = opts.roofH ?? 2.4;
 
   // Stone plinth foundation + walls + timber trim cornice
-  addBox(group, getMat, cx, baseY + 0.2, cz, width + 0.25, 0.4, depth + 0.25, colors.trim ?? 0x706556);
-  addBox(group, getMat, cx, baseY + wallH * 0.5, cz, width, wallH, depth, colors.wall);
-  addBox(group, getMat, cx, baseY + wallH + 0.14, cz, width + 0.35, 0.28, depth + 0.35, colors.trim ?? 0x5c4b39);
+  addBox(group, getMat, cx, baseY + 0.2, cz, width + 0.25, 0.4, depth + 0.25, colors.trim ?? 0x706556, { textureKind: 'sandstone' });
+  addBox(group, getMat, cx, baseY + wallH * 0.5, cz, width, wallH, depth, colors.wall, { textureKind: 'wall' });
+  addBox(group, getMat, cx, baseY + wallH + 0.14, cz, width + 0.35, 0.28, depth + 0.35, colors.trim ?? 0x5c4b39, { textureKind: 'wood' });
 
   if (opts.hipRoof !== false) {
     const roofGeo = new THREE.ConeGeometry(Math.SQRT1_2, roofH, 4);
     roofGeo.rotateY(Math.PI / 4);
-    const roofMesh = new THREE.Mesh(roofGeo, getMat(colors.roof, { roughness: 0.82 }));
+    const roofMesh = new THREE.Mesh(roofGeo, getMat(colors.roof, { textureKind: 'wood', roughness: 0.82 }));
     roofMesh.scale.set(width + 0.7, 1, depth + 0.7);
     roofMesh.position.set(cx, baseY + wallH + roofH * 0.5 + 0.2, cz);
     roofMesh.castShadow = true;
@@ -433,6 +440,18 @@ export function buildTownHub(grid) {
 
   // 4. Build Instanced Floor + Platforms (disable FoW, hide raw dungeon cover boxes)
   grid.buildThemedFloor('default');
+  if (grid.floorInstanced?.material) {
+    grid.floorInstanced.material.map = ENV_TEXTURES.cobble;
+    grid.floorInstanced.material.bumpMap = ENV_TEXTURES.cobble;
+    grid.floorInstanced.material.bumpScale = 0.08;
+    grid.floorInstanced.material.needsUpdate = true;
+  }
+  if (grid.platformInstanced?.material) {
+    grid.platformInstanced.material.map = ENV_TEXTURES.sandstone;
+    grid.platformInstanced.material.bumpMap = ENV_TEXTURES.sandstone;
+    grid.platformInstanced.material.bumpScale = 0.09;
+    grid.platformInstanced.material.needsUpdate = true;
+  }
   grid.setFogEnabled(false);
   paintTownFloor(grid);
   if (grid.abyssPlane) grid.abyssPlane.visible = false;
@@ -457,7 +476,7 @@ export function buildTownHub(grid) {
   // 6. Sunlit 3D Architecture, Waterways, Bridges, Outer Valley & Landmarks
   const group = grid.geometryGroup;
   const ts = grid.tileSize;
-  const elevY = 2.2;
+  const elevY = STOREY_HEIGHT;
   const getMat = createMaterialLibrary();
 
   // Expansive outer valley grass horizon (340 x 340 world units)

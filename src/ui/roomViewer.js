@@ -100,42 +100,49 @@ export class RoomViewer {
     this.renderer.setSize(w, h, false);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.22;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x070b14);
+    this.scene.background = new THREE.Color(0x0b101d);
+    this.scene.fog = new THREE.FogExp2(0x0b101d, 0.0055);
 
-    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 260);
+    this.camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 320);
     this.camera.position.set(34, 28, 34);
 
     this.controls = new OrbitControls(this.camera, this.canvasEl);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 12;
-    this.controls.maxDistance = 140;
+    this.controls.maxDistance = 160;
     this.controls.maxPolarAngle = Math.PI * 0.46;
 
-    const ambient = new THREE.AmbientLight(0xb8c7e0, 0.9);
-    const dir = new THREE.DirectionalLight(0xfff1d6, 1.35);
-    dir.position.set(22, 34, 18);
+    const hemi = new THREE.HemisphereLight(0xeef6ff, 0x283548, 0.95);
+    const ambient = new THREE.AmbientLight(0xdbeafe, 0.42);
+    const dir = new THREE.DirectionalLight(0xfff7e6, 1.55);
+    dir.position.set(32, 54, 28);
     dir.castShadow = true;
     dir.shadow.mapSize.set(1024, 1024);
-    const fill = new THREE.DirectionalLight(0x38bdf8, 0.45);
-    fill.position.set(-18, 16, -18);
-    this.scene.add(ambient, dir, fill);
+    const fill = new THREE.DirectionalLight(0x7dd3fc, 0.65);
+    fill.position.set(-28, 22, -26);
+    this.scene.add(hemi, ambient, dir, fill);
 
     this.grid = new GridManager(this.scene, 2);
     this.propsGroup = new THREE.Group();
     this.scene.add(this.propsGroup);
+    this._startTime = performance.now();
   }
 
   _startLoop() {
     if (this._rafId !== null) return;
-    const tick = () => {
+    const tick = (now = performance.now()) => {
       if (!this.isOpen()) {
         this._rafId = null;
         return;
       }
       this.controls?.update();
+      const elapsed = (now - (this._startTime || now)) * 0.001;
+      this.grid?.updateVfx?.(elapsed);
       if (this.renderer && this.scene && this.camera) {
         this.renderer.render(this.scene, this.camera);
       }

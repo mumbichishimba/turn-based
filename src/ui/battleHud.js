@@ -103,7 +103,19 @@ export class BattleHUD {
     this.combatLogEl = document.getElementById('hud-combat-log');
     this.logCountEl = document.getElementById('hud-log-count');
     this.btnToggleLog = document.getElementById('btn-toggle-log');
+    this.btnF1Debug = document.getElementById('btn-f1-debug');
     this.hoverTipEl = document.getElementById('hud-hover-tip');
+
+    this.stealthBarEl = document.getElementById('hud-stealth-bar');
+    this.stealthScoutPillsEl = document.getElementById('stealth-scout-pills');
+    this.btnStealthStance = document.getElementById('btn-stealth-stance');
+    this.stealthSuspicionFillEl = document.getElementById('stealth-suspicion-fill');
+    this.stealthSuspicionPctEl = document.getElementById('stealth-suspicion-pct');
+
+    this.overwatchBarEl = document.getElementById('hud-overwatch-bar');
+    this.overwatchAmbushHintEl = document.getElementById('overwatch-ambush-hint');
+    this.btnLaunchAmbush = document.getElementById('btn-launch-ambush');
+    this.livePointerPillEl = document.getElementById('live-pointer-pill');
 
     this.btnHudMenu = document.getElementById('btn-hud-menu');
     this.menuDrawerEl = document.getElementById('hud-menu-drawer');
@@ -171,6 +183,7 @@ export class BattleHUD {
     this.workshopToast = '';
     this.resetConfirmArmed = false;
     this.inputMode = 'move';
+    this.paladinUltimateMode = 'VERTICAL';
     this.stagedAction = null;
     this.latestPayload = null;
     this.meleeDirection = null;
@@ -187,13 +200,22 @@ export class BattleHUD {
     if (this.selectRoomType) {
       this.selectRoomType.innerHTML = `${DUNGEON_FLOOR_TYPES.map(
         (type) => `<option value="${type.id}"${type.id === 'standard_patrol' ? ' selected' : ''}>${type.name}</option>`
-      ).join('')}<option value="fixed_structure">Fixed Landmark Room (Swappable)</option><option value="ancient_fortress">Ancient Fortress (Multi-Level)</option>`;
+      ).join('')}<option value="ruined_courtyard">Ruined Courtyard (Stealth Sandbox)</option><option value="fixed_structure">Fixed Landmark Room (Swappable)</option><option value="ancient_fortress">Ancient Fortress (Multi-Level)</option>`;
     }
 
     if (this.selectLiveStructure) {
       this.selectLiveStructure.innerHTML = LANDMARK_STRUCTURES.map(
         (s) => `<option value="${s.id}">Building: ${esc(s.shortName)}</option>`
       ).join('');
+    }
+
+    const optLandmark = document.getElementById('opt-landmark-structure');
+    if (optLandmark) {
+      const prev = optLandmark.value || 'auto';
+      optLandmark.innerHTML = `<option value="auto">Auto / Rotate Landmarks</option>${LANDMARK_STRUCTURES.map(
+        (s) => `<option value="${s.id}">${esc(s.name)}</option>`
+      ).join('')}`;
+      if ([...optLandmark.options].some((o) => o.value === prev)) optLandmark.value = prev;
     }
 
     if (this.missionRoomGridEl) {
@@ -205,9 +227,14 @@ export class BattleHUD {
           </button>`
       );
       floorCards.push(`
+        <button class="mission-card" data-room="ruined_courtyard" type="button">
+          <strong>Ruined Courtyard (Stealth Sandbox)</strong>
+          <span>Vertical-slice 36×36 courtyard with chasm bridge, ramparts, banners, crystals, and stealth hazards.</span>
+        </button>`);
+      floorCards.push(`
         <button class="mission-card" data-room="fixed_structure" type="button">
           <strong>Fixed Landmark Room</strong>
-          <span>36×36 swappable mega-building shell (Ziggurat, Temple, Watchtower, Garrison, Settlement).</span>
+          <span>36×36 swappable mega-building shell (${LANDMARK_STRUCTURES.length} landmarks: Sanctums, Observatories, Aqueducts, Keeps & more).</span>
         </button>`);
       floorCards.push(`
         <button class="mission-card" data-room="ancient_fortress" type="button">
@@ -532,6 +559,9 @@ export class BattleHUD {
 
   renderTownHub(leader, units = [], stations = [], onFastTravel = null) {
     this.latestPayload = null;
+    this.updateStealthBar({ visible: false });
+    this.updateOverwatchAmbushBar({ visible: false });
+    this.updatePointerTooltip(null);
     this.setFloorReadout('UPPER CITADEL', 'GUILD HALL');
     this.atBarEl.hidden = true;
     this.combatLogWrapEl.hidden = true;
@@ -651,6 +681,65 @@ export class BattleHUD {
     const ready = Boolean(targetUnit);
     btn.classList.toggle('is-ready', ready);
     lbl.textContent = ready ? `Strike ${targetUnit.data.name}` : 'Field Strike';
+  }
+
+  setF1DebugActive(active) {
+    this.btnF1Debug?.classList.toggle('is-active', Boolean(active));
+  }
+
+  updateStealthBar({ visible = false, units = [], activeScoutId = null, stance = 'WALK', suspicionPct = 0, alertState = 'UNAWARE' } = {}) {
+    if (!this.stealthBarEl) return;
+    this.stealthBarEl.hidden = !visible;
+    if (!visible) return;
+    const clampedSusp = Math.max(0, Math.min(100, Math.round(suspicionPct)));
+    const lockedBySusp = clampedSusp >= 100;
+    if (this.stealthScoutPillsEl) {
+      const signature = `${activeScoutId}|${lockedBySusp ? 1 : 0}|${units.map((u) => `${u.id}:${u.isDead() ? 0 : 1}`).join(',')}`;
+      if (this._lastStealthSig !== signature) {
+        this._lastStealthSig = signature;
+        this.stealthScoutPillsEl.innerHTML = units.map((u, idx) => {
+          const isActive = u.id === activeScoutId;
+          const disabled = u.isDead() || (lockedBySusp && !isActive);
+          return `<button type="button" class="scout-swap-btn${isActive ? ' is-active' : ''}" data-scout-idx="${idx}" title="${lockedBySusp ? 'Combat alert reached 100% — scout swap locked' : `Swap scout [${idx + 1}]`}" ${disabled ? 'disabled' : ''}>[${idx + 1}] ${esc(u.data.name.split(' ')[0])}</button>`;
+        }).join('');
+        this.stealthScoutPillsEl.querySelectorAll('[data-scout-idx]').forEach((btn) => {
+          btn.addEventListener('click', () => this.onSwapScout?.(Number(btn.dataset.scoutIdx)));
+        });
+      }
+    }
+    if (this.btnStealthStance) {
+      this.btnStealthStance.textContent = `${stance} [C]`;
+      this.btnStealthStance.classList.toggle('is-sprint', stance === 'SPRINT');
+    }
+    if (this.stealthSuspicionFillEl) {
+      this.stealthSuspicionFillEl.style.width = `${clampedSusp}%`;
+    }
+    if (this.stealthSuspicionPctEl) {
+      this.stealthSuspicionPctEl.textContent = `${clampedSusp}% ${alertState}`;
+    }
+  }
+
+  updateOverwatchAmbushBar({ visible = false, unitCount = 0, selectedName = '' } = {}) {
+    if (!this.overwatchBarEl) return;
+    this.overwatchBarEl.hidden = !visible;
+    if (!visible) return;
+    if (this.overwatchAmbushHintEl) {
+      this.overwatchAmbushHintEl.textContent = `${unitCount} operatives deployed${selectedName ? ` · Aiming: ${selectedName}` : ''} · Aim cones with mouse, Space to launch`;
+    }
+  }
+
+  updatePointerTooltip(info = null) {
+    if (!this.livePointerPillEl) return;
+    if (!info || !info.summary) {
+      this.livePointerPillEl.hidden = true;
+      return;
+    }
+    this.livePointerPillEl.hidden = false;
+    const arcCls = info.arc === 'REAR' ? 'is-rear' : info.arc === 'FLANK' ? 'is-flank' : info.arc === 'FRONT' ? 'is-front' : '';
+    const arcHtml = info.arc ? `<span class="pill-tag ${arcCls}">${esc(info.arc)}${info.blockPct != null ? ` ${Math.round(info.blockPct * 100)}% BLK` : ''}</span>` : '';
+    const hazHtml = info.hazardSummary ? `<span class="pill-tag">${esc(info.hazardSummary)}</span>` : '';
+    const covHtml = info.coverSummary ? `<span class="pill-tag">${esc(info.coverSummary)}</span>` : '';
+    this.livePointerPillEl.innerHTML = `${arcHtml}${covHtml}${hazHtml}<span>${esc(info.summary)}</span>`;
   }
 
   showEncounterBanner(opening) {
@@ -910,6 +999,8 @@ export class BattleHUD {
 
   render(payload) {
     this.latestPayload = payload;
+    this.updateStealthBar({ visible: false });
+    this.updateOverwatchAmbushBar({ visible: false });
     if (payload.pouchSummary) this.updatePouchPill(payload.pouchSummary);
     this.atBarEl.classList.remove('is-compact');
     if (payload.damageLabMode) {
@@ -1259,6 +1350,7 @@ export class BattleHUD {
     const watchBlocked = pinned || panicked;
     const freeLabel = unit.hasZeroApAvailable ? 'FREE' : null;
     const moveRng = unit.getEffectiveMoveRange();
+    const moveMeters = unit.getMaxMoveMeters ? unit.getMaxMoveMeters() : Number(unit.maxMoveMeters ?? moveRng * 2);
 
     const projIcon = getSkillIcon(proj);
     const meleeIcon = getSkillIcon(melee);
@@ -1269,15 +1361,15 @@ export class BattleHUD {
       const cd = unit.cooldowns.get(`directional_${tier.toLowerCase()}`) ?? 0;
       const canUse = unit.canUseDirectionalArt(tier);
       return `
-        <button class="action-card ${this.inputMode === `directional:${tier}` ? 'is-active' : ''} tone-cyan" data-act="directional:${tier}" title="Free-aim 360° line attack · Range ${cost.range} · ${cost.focusCost} Focus · Cooldown ${cost.cooldown} turns" ${!canUse ? 'disabled' : ''}>
+        <button class="action-card ${this.inputMode === `directional:${tier}` ? 'is-active' : ''} tone-cyan" data-act="directional:${tier}" title="360° Free-Aim Directional Art · ${(cost.range * 2).toFixed(0)}m · ${cost.focusCost} Focus · ${cost.cooldown}T CD" ${!canUse ? 'disabled' : ''}>
           <span class="card-top-row"><span class="card-key">AIM</span><span class="card-cost ${cd > 0 ? 'is-cd' : ''}">${cd > 0 ? `CD ${cd}` : `${cost.apCost}AP`}</span></span>
           <span class="card-icon-wrap">${getHudIcon('action')}</span>
           <span class="card-title">${tier} Directional</span>
-          <span class="card-sub">R${cost.range} · ${cost.focusCost} FOC</span>
+          <span class="card-sub">${(cost.range * 2).toFixed(0)}m · ${cost.focusCost} FOC</span>
         </button>`;
     }).join('');
     const ultimate = CLASS_ULTIMATES[unit.data.archetype];
-    const maxUltUses = this.latestPayload?.maxUltimateUses ?? 1;
+    const maxUltUses = this.latestPayload?.maxUltimateUses ?? Infinity;
     const ultimateModes = unit.data.archetype === 'knight'
       ? [['VERTICAL', 'Vertical Cleave'], ['HORIZONTAL', 'Horizontal Sweep']]
       : [['', ultimate?.name || 'Class Ultimate']];
@@ -1286,9 +1378,11 @@ export class BattleHUD {
       const canUse = unit.canUseUltimate(maxUltUses);
       const focusCost = unit.hasParagonUltimateCapstone?.() ? 0 : 2;
       const act = mode ? `ultimate:${mode}` : 'ultimate';
+      const isModeActive = this.inputMode === act || (this.inputMode === 'ultimate' && mode && this.paladinUltimateMode === mode);
+      const keyTag = mode === 'VERTICAL' ? 'ULT·V' : mode === 'HORIZONTAL' ? 'ULT·H' : 'ULT';
       return `
-        <button class="action-card ${this.inputMode === `ultimate:${mode}` ? 'is-active' : ''} tone-amber" data-act="${act}" title="${esc(ultimate.name)} · 100% Overdrive · 2 AP · ${focusCost} Focus · 4-turn cooldown · ${maxUltUses} use${maxUltUses === 1 ? '' : 's'} per encounter" ${!canUse ? 'disabled' : ''}>
-          <span class="card-top-row"><span class="card-key">ULT</span><span class="card-cost ${cd > 0 ? 'is-cd' : ''}">${cd > 0 ? `CD ${cd}` : '2AP'}</span></span>
+        <button class="action-card ${isModeActive ? 'is-active' : ''} tone-amber" data-act="${act}" title="${esc(ultimate.name)} · 100% Overdrive · 2 AP · ${focusCost} Focus · 4-turn cooldown · 1T Burnout" ${!canUse ? 'disabled' : ''}>
+          <span class="card-top-row"><span class="card-key">${keyTag}</span><span class="card-cost ${cd > 0 ? 'is-cd' : ''}">${cd > 0 ? `CD ${cd}` : '2AP'}</span></span>
           <span class="card-icon-wrap">${getHudIcon('action')}</span>
           <span class="card-title">${esc(label)}</span>
           <span class="card-sub">${Math.floor(unit.overdrive)}% OD · ${focusCost} FOC</span>
@@ -1329,34 +1423,36 @@ export class BattleHUD {
       })
       .join('');
 
+    const canMoveThisTurn = unit.canMove && !unit.hasMovedThisTurn && !unit.hasStatus(StatusType.IMMOBILIZED);
+
     this.actionBarEl.innerHTML = `
       <div class="action-utility-grid">
-        <button class="util-btn ${this.inputMode === 'move' ? 'is-active' : ''}" data-act="move" title="Move or Sprint" ${!unit.canMove || unit.hasStatus(StatusType.IMMOBILIZED) ? 'disabled' : ''}>
+        <button class="util-btn ${this.inputMode === 'move' ? 'is-active' : ''}" data-act="move" title="0 AP Movement up to ${moveMeters.toFixed(1)}m this turn" ${!canMoveThisTurn ? 'disabled' : ''}>
           <span class="util-icon tone-cyan">${getHudIcon('move')}</span>
           <span class="util-copy">
             <span class="util-title">Move <kbd>1</kbd></span>
-            <span class="util-meta">${unit.canMove && unit.canAct ? `${moveRng}/${moveRng * 2}t` : `${moveRng}t`}</span>
+            <span class="util-meta">0 AP · ${moveMeters.toFixed(1)}m</span>
           </span>
         </button>
-        <button class="util-btn ${this.inputMode === 'face' ? 'is-active' : ''}" data-act="face" title="Rotate facing direction (0 AP · Frontal Shield Block ±45°)">
+        <button class="util-btn ${this.inputMode === 'face' ? 'is-active' : ''}" data-act="face" title="Rotate facing direction (0 AP · Frontal Shield Block ±60°)">
           <span class="util-icon tone-cyan">${getHudIcon('face')}</span>
           <span class="util-copy">
             <span class="util-title">Face <kbd>R</kbd></span>
-            <span class="util-meta">0 AP · ±45°</span>
+            <span class="util-meta">0 AP · ±60°</span>
           </span>
         </button>
-        <button class="util-btn" data-act="overwatch" title="${panicked ? 'Blocked while Panicked' : pinned ? 'Blocked while Pinned' : 'Reaction fire on enemy movement (Ends Turn)'}" ${!unit.canAct || watchBlocked ? 'disabled' : ''}>
+        <button class="util-btn" data-act="overwatch" title="${panicked ? 'Blocked while Panicked' : pinned ? 'Blocked while Pinned' : 'Reaction fire on enemy movement (1 AP)'}" ${!unit.canAct || watchBlocked ? 'disabled' : ''}>
           <span class="util-icon tone-amber">${getHudIcon('overwatch')}</span>
           <span class="util-copy">
             <span class="util-title">Watch <kbd>4</kbd></span>
-            <span class="util-meta">${panicked ? 'PANIC' : pinned ? 'PINNED' : 'End Turn'}</span>
+            <span class="util-meta">${panicked ? 'PANIC' : pinned ? 'PINNED' : '1 AP'}</span>
           </span>
         </button>
-        <button class="util-btn" data-act="hunker" title="Doubles active cover defense + status resistance" ${!unit.canAct ? 'disabled' : ''}>
+        <button class="util-btn" data-act="take_cover" title="Snap & Brace to nearest CoverAnchorNode within 2.5m (1 AP)" ${!unit.canAct ? 'disabled' : ''}>
           <span class="util-icon tone-amber">${getHudIcon('hunker')}</span>
           <span class="util-copy">
-            <span class="util-title">Hunker <kbd>H</kbd></span>
-            <span class="util-meta">2× Cover</span>
+            <span class="util-title">Take Cover <kbd>H</kbd></span>
+            <span class="util-meta">1 AP · Snap</span>
           </span>
         </button>
         <button class="util-btn" data-act="wait" title="End turn early (+15 AT)">
@@ -1431,13 +1527,21 @@ export class BattleHUD {
 
     const resolved = unit.getResolvedStats ? unit.getResolvedStats() : null;
     const aim = unit.getEffectiveAim ? unit.getEffectiveAim() : (resolved?.aim ?? 75);
-    const mov = unit.getEffectiveMoveRange ? unit.getEffectiveMoveRange() : (resolved?.moveRange ?? 4);
+    const moveMeters = unit.getMaxMoveMeters ? unit.getMaxMoveMeters() : Number(unit.maxMoveMeters ?? ((unit.getEffectiveMoveRange ? unit.getEffectiveMoveRange() : (resolved?.moveRange ?? 4)) * 2));
     const eva = unit.getEffectiveEvasion ? unit.getEffectiveEvasion() : (resolved?.evasion ?? 5);
     const crt = resolved?.critChance ?? 10;
+    const postureCur = Math.round(unit.posture ?? 0);
+    const postureMax = Math.max(25, Math.round(unit.maxPosture ?? (unit.maxPoise ?? 4) * 25));
+    const posturePct = Math.max(0, Math.min(100, (postureCur / postureMax) * 100));
+    const focusCur = Math.max(0, Math.min(5, Math.round(unit.focus ?? 0)));
+    const focusPips = '●'.repeat(focusCur) + '○'.repeat(5 - focusCur);
+    const rxnCur = unit.reactionCharges ?? 1;
+    const odPct = Math.max(0, Math.min(100, Math.floor(unit.overdrive ?? 0)));
+    const staggeredBadge = unit.isStaggered ? '<span class="staggered-badge">STAGGERED (0% BLK)</span>' : '';
 
     const attrChips = resolved
       ? isEnemy || isDummy
-        ? `<span class="unit-attr-tag">${esc(unit.data.enemyCategory || 'AI')} · Poise ${unit.poise ?? 6}/${unit.maxPoise ?? 6}</span>`
+        ? `<span class="unit-attr-tag">${esc(unit.data.enemyCategory || 'AI')} · Facing ${Math.round(unit.facingAngleDeg ?? unit.facingDeg ?? 0)}°</span>`
         : `<span class="unit-attr-tag">STR ${resolved.str} · DEX ${resolved.dex} · INT ${resolved.int} · FAI ${resolved.fai}</span>`
       : '';
 
@@ -1473,6 +1577,7 @@ export class BattleHUD {
           <div class="unit-card-head">
             <span class="unit-card-name">${esc(unit.data.name)}</span>
             ${rankPill}
+            ${staggeredBadge}
             <span class="unit-elev-pill">${fmtElev(elev)}</span>
           </div>
           <div class="unit-bars-stack">
@@ -1486,19 +1591,25 @@ export class BattleHUD {
               <div class="vital-track"><div class="vital-fill shield" style="width:${shdPct.toFixed(0)}%"></div></div>
               <span class="vital-val">SHD ${shield} · ARM ${armor}</span>
             </div>
+            <div class="posture-bar-row" title="Posture accumulates upward; hitting max triggers Stagger (0% Block)">
+              <span>POSTURE</span>
+              <div class="posture-bar"><div class="posture-bar-fill" style="width:${posturePct.toFixed(0)}%"></div></div>
+              <span>${postureCur}/${postureMax}</span>
+            </div>
           </div>
         </div>
       </div>
       <div class="unit-telemetry-row">
-        <span>AIM <strong>${aim}%</strong></span>
-        <span>EVA <strong>${eva}%</strong></span>
-        <span>CRT <strong>${crt}%</strong></span>
-        <span>MOV <strong>${mov}</strong></span>
-        <span>SPD <strong>${unit.spd}</strong></span>
+        <span>AP <strong>${unit.ap ?? 2}/2</strong></span>
+        <span>MOVE <strong>${moveMeters.toFixed(1)}m</strong> (0AP)</span>
+        <span>FOC <strong title="${focusCur}/5 Focus">${focusPips}</strong></span>
+        <span>RXN <strong>${rxnCur}/1</strong></span>
+        <span>OD <strong>${odPct}%</strong></span>
       </div>
       ${gearLine}
       <div class="unit-card-footer">
         ${attrChips}
+        <span class="unit-attr-tag">AIM ${aim}% · EVA ${eva}% · CRT ${crt}%</span>
         ${statusTags}
       </div>
     `;
@@ -1582,6 +1693,8 @@ export class BattleHUD {
     }
 
     const apPct = Math.max(0, Math.min(100, ((unit.ap || 0) / 2) * 100));
+    const moveMeters = unit.getMaxMoveMeters ? unit.getMaxMoveMeters() : Number(unit.maxMoveMeters ?? (unit.getEffectiveMoveRange() * 2));
+    const canMoveFree = Boolean(unit.canMove && !unit.hasMovedThisTurn);
     const bonusChip = unit.hasAtCritBonus
       ? '<span class="econ-bonus">AT CRIT</span>'
       : unit.hasZeroApAvailable
@@ -1591,27 +1704,27 @@ export class BattleHUD {
     this.economyCardEl.innerHTML = `
       <div class="hud-pod-tab">TURN ECONOMY</div>
       <div class="econ-tiles">
-        <div class="econ-tile ${unit.canMove ? 'is-move' : 'is-spent'}">
+        <div class="econ-tile ${canMoveFree ? 'is-move' : 'is-spent'}">
           <span class="econ-top">
             <span class="econ-icon">${getHudIcon('move')}</span>
-            <span class="econ-num">${unit.canMove ? '1' : '0'}</span>
+            <span class="econ-num">${canMoveFree ? `${moveMeters.toFixed(0)}m` : '0m'}</span>
           </span>
-          <span class="econ-lbl">MOVE</span>
-          <span class="econ-sub">${unit.getEffectiveMoveRange()} tiles</span>
+          <span class="econ-lbl">MOVE (0 AP)</span>
+          <span class="econ-sub">${canMoveFree ? `${moveMeters.toFixed(1)}m READY` : 'MOVED'}</span>
         </div>
-        <div class="econ-tile ${unit.canAct ? 'is-action' : 'is-spent'}">
+        <div class="econ-tile ${unit.ap > 0 ? 'is-action' : 'is-spent'}">
           <span class="econ-top">
             <span class="econ-icon">${getHudIcon('action')}</span>
-            <span class="econ-num">${unit.canAct ? '1' : '0'}</span>
+            <span class="econ-num">${unit.ap ?? 2}</span>
           </span>
-          <span class="econ-lbl">ACTION</span>
-          <span class="econ-sub">${unit.hasZeroApAvailable ? 'FREE' : unit.canAct ? 'READY' : 'USED'}</span>
+          <span class="econ-lbl">PURE AP</span>
+          <span class="econ-sub">${unit.hasZeroApAvailable ? 'FREE' : unit.ap > 0 ? `${unit.ap}/2 AP` : 'SPENT'}</span>
         </div>
       </div>
       <div class="econ-gauge-row">
         <span class="econ-gauge-lbl">AP</span>
         <div class="econ-gauge-track"><div class="econ-gauge-fill" style="width:${apPct.toFixed(0)}%"></div></div>
-        <span class="econ-gauge-val">${unit.ap}/2</span>
+        <span class="econ-gauge-val">${unit.ap ?? 2}/2</span>
         ${bonusChip}
       </div>
       <div class="econ-gauge-row">
@@ -1620,8 +1733,8 @@ export class BattleHUD {
         <span class="econ-gauge-val">${Math.floor(unit.overdrive ?? 0)}%</span>
       </div>
       <div class="econ-gauge-row">
-        <span class="econ-gauge-lbl">FOCUS</span>
-        <span class="econ-gauge-val">${unit.focus ?? 0}/4</span>
+        <span class="econ-gauge-lbl">FOC / RXN</span>
+        <span class="econ-gauge-val">${unit.focus ?? 0}/5 · RXN ${unit.reactionCharges ?? 1}/1</span>
         ${unit.overdriveExhaustionTurns > 0 ? '<span class="econ-bonus">BURNOUT</span>' : ''}
       </div>
     `;
@@ -1761,6 +1874,18 @@ export class BattleHUD {
   }
 
   _bindEvents() {
+    this.btnF1Debug?.addEventListener('click', () => {
+      this.onToggleDebug?.();
+    });
+
+    this.btnStealthStance?.addEventListener('click', () => {
+      this.onCycleStealthStance?.();
+    });
+
+    this.btnLaunchAmbush?.addEventListener('click', () => {
+      this.onLaunchAmbush?.();
+    });
+
     this.btnHudMenu?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.toggleMenuDrawer();
@@ -2322,9 +2447,9 @@ export class BattleHUD {
           </div>
           <div class="ws-panel-box">
             <h4 style="margin:0;color:var(--accent-cyan)">Combat Controls & Mechanics</h4>
-            <div class="ws-op-sub">1–8: Move / Basic Attacks / 4 Weapon Arts · T: Boss Trophy Tome · C: Belt Satchel</div>
-            <div class="ws-op-sub">H: Hunker (2× Cover) · Space: Confirm / Wait · Q/E: Camera 90° · F9: Debug</div>
-            <div class="ws-op-sub">Posture Break -> STAGGERED (2.25× DMG Cap) · Tile Volatility 100 -> 3×3 Rupture Burst</div>
+            <div class="ws-op-sub">1–8: Move (0 AP Meters) / Attacks / Arts · T: Boss Trophy Tome · C: Belt Satchel</div>
+            <div class="ws-op-sub">H: Take Cover (1 AP Snap Brace) · Space: Confirm / Wait · Q/E: Camera 90° · F1: Overlay · F9: Debug</div>
+            <div class="ws-op-sub">Posture Break -> STAGGERED (0% Block) · Hazard Volatility 100 -> Rupture Burst</div>
           </div>
         </div>
       `;

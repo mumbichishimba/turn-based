@@ -3571,3 +3571,372 @@ body {
   background: rgba(180, 83, 9, 0.28);
   color: #fde68a;
 }
+
+/* --- Gridless Stealth / Overwatch / Live Pointer / F1 Debug Overlay --- */
+.hud-stealth-bar,
+.hud-overwatch-bar {
+  position: fixed;
+  top: calc(var(--top-bar-h) + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 22;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(10, 15, 25, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  box-shadow: var(--inner-highlight), 0 10px 26px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(10px);
+  pointer-events: auto;
+  max-width: min(92vw, 760px);
+}
+
+.hud-stealth-bar[hidden],
+.hud-overwatch-bar[hidden],
+.live-pointer-pill[hidden],
+.f1-debug-drawer[hidden] {
+  display: none !important;
+}
+
+.stealth-scout-pills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.scout-swap-btn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.scout-swap-btn:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.75);
+  color: var(--ink-primary);
+}
+
+.scout-swap-btn.is-active {
+  border-color: #38bdf8;
+  background: rgba(14, 116, 144, 0.38);
+  color: #e0f2fe;
+}
+
+.scout-swap-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.stealth-stance-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(16, 185, 129, 0.5);
+  background: rgba(6, 78, 59, 0.35);
+  color: #a7f3d0;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.stealth-stance-btn.is-sprint {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(120, 53, 15, 0.35);
+  color: #fde68a;
+}
+
+.stealth-suspicion-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 0.69rem;
+}
+
+.stealth-susp-title {
+  color: var(--ink-muted);
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.stealth-susp-track {
+  width: 84px;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  overflow: hidden;
+}
+
+.stealth-susp-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #22c55e, #eab308 55%, #ef4444);
+  transition: width 0.12s linear;
+}
+
+.stealth-susp-pct {
+  min-width: 96px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.hud-overwatch-bar {
+  border-color: rgba(251, 146, 60, 0.7);
+  background: rgba(23, 14, 12, 0.92);
+}
+
+.overwatch-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 0.74rem;
+}
+
+.overwatch-copy strong {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: #fdba74;
+  letter-spacing: 0.05em;
+}
+
+.overwatch-copy span {
+  font-size: 0.7rem;
+  color: var(--ink-secondary);
+}
+
+.live-pointer-pill {
+  position: fixed;
+  bottom: calc(var(--dock-height) + 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 26;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(9, 14, 24, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.65);
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+}
+
+.live-pointer-pill .pill-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-weight: 700;
+  font-size: 0.66rem;
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+}
+
+.live-pointer-pill .pill-tag.is-front {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+}
+
+.live-pointer-pill .pill-tag.is-flank {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+}
+
+.live-pointer-pill .pill-tag.is-rear {
+  background: rgba(239, 68, 68, 0.24);
+  color: #fca5a5;
+}
+
+/* --- F1 Gridless Debug Drawer --- */
+.f1-debug-drawer {
+  position: fixed;
+  top: calc(var(--top-bar-h) + 10px);
+  right: 170px;
+  z-index: 28;
+  width: 274px;
+  max-height: calc(100vh - var(--top-bar-h) - var(--dock-height) - 24px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: rgba(9, 13, 22, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  box-shadow: var(--inner-highlight), 0 12px 32px rgba(0, 0, 0, 0.6);
+  backdrop-filter: blur(10px);
+  overflow: hidden;
+  font-family: var(--font-mono);
+  color: #e2e8f0;
+}
+
+.f1-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  background: rgba(14, 116, 144, 0.28);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.35);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #7dd3fc;
+  letter-spacing: 0.04em;
+}
+
+.f1-drawer-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.f1-drawer-actions button {
+  width: 22px;
+  height: 20px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 42, 0.8);
+  color: #cbd5e1;
+  font-size: 0.7rem;
+  cursor: pointer;
+}
+
+.f1-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  overflow-y: auto;
+  font-size: 0.68rem;
+}
+
+.f1-drawer-body label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.f1-drawer-body input[type="checkbox"] {
+  accent-color: #38bdf8;
+}
+
+.f1-telemetry {
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  color: #93c5fd;
+  font-size: 0.66rem;
+  line-height: 1.35;
+}
+
+.f1-section-title {
+  margin-top: 5px;
+  font-size: 0.63rem;
+  font-weight: 700;
+  color: #f59e0b;
+  letter-spacing: 0.06em;
+}
+
+.f1-btn-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.f1-btn-grid button {
+  padding: 5px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(15, 23, 42, 0.88);
+  color: #e0f2fe;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  cursor: pointer;
+  text-align: center;
+}
+
+.f1-btn-grid button:hover {
+  border-color: #38bdf8;
+  background: rgba(14, 116, 144, 0.35);
+}
+
+/* --- Posture / Stagger / Focus Pips / Paladin Ultimate Mode --- */
+.posture-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.65rem;
+  color: #fde68a;
+}
+
+.posture-bar {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.95);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  overflow: hidden;
+}
+
+.posture-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #f59e0b, #ef4444);
+  transition: width 0.15s ease-out;
+}
+
+.staggered-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(239, 68, 68, 0.25);
+  border: 1px solid #ef4444;
+  color: #fecaca;
+  font-family: var(--font-mono);
+  font-size: 0.63rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.paladin-mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+}
+
+.paladin-mode-btn {
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  background: rgba(15, 23, 42, 0.85);
+  color: #cbd5e1;
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  cursor: pointer;
+}
+
+.paladin-mode-btn.is-active {
+  border-color: #fbbf24;
+  background: rgba(180, 83, 9, 0.42);
+  color: #fef3c7;
+  font-weight: 700;
+}
+

@@ -41,6 +41,15 @@ export function mountStructureInShell(grid, originX, originY, structureId = 'zig
     }
   }
 
+  const initialHazards = Array.isArray(built.initialHazards)
+    ? built.initialHazards.map((h) => ({
+        ...h,
+        x: originX + (h.lx ?? 0),
+        y: originY + (h.ly ?? 0),
+        surfaceId: h.surfaceId || 'surface_0'
+      }))
+    : [];
+
   grid._rebuildCoverInstances();
   return {
     structure,
@@ -50,7 +59,8 @@ export function mountStructureInShell(grid, originX, originY, structureId = 'zig
       w: FIXED_SHELL_SIZE,
       h: FIXED_SHELL_SIZE
     },
-    ...built
+    ...built,
+    initialHazards
   };
 }
 

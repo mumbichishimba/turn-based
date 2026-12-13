@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { disposeGroup, sharedAssets } from '../scene/assetCache.js';
-import { SurfaceRegistry, surfaceCellKey } from '../dungeon/navigation/surfaceRegistry.js';
+import { ENV_TEXTURES, ENV_MATS, createRisingMistField } from '../scene/proceduralMaterials.js';
+import { SurfaceRegistry, surfaceCellKey, STOREY_HEIGHT } from '../dungeon/navigation/surfaceRegistry.js';
 
 export const CoverType = Object.freeze({
   NONE: 0,
@@ -18,7 +19,7 @@ const ALL_DIRS = [
   { x: -1, y: -1 }, { x: 1, y: -1 }, { x: -1, y: 1 }, { x: 1, y: 1 }
 ];
 
-export const ELEVATION_HEIGHT = 2.2;
+export const ELEVATION_HEIGHT = STOREY_HEIGHT;
 
 export const VisibilityState = Object.freeze({
   UNSEEN: 0,
@@ -156,14 +157,17 @@ export class GridManager {
   }
 
   getElevationY(x, y, surfaceId = null) {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
     if (surfaceId && surfaceId !== 'surface_0') {
-      const cell = this.surfaceRegistry.getCell(x, y, surfaceId);
+      const cell = this.surfaceRegistry.getCell(ix, iy, surfaceId);
       if (!cell) return 0;
       if (cell.isStair) return cell.worldY + ELEVATION_HEIGHT * 0.5;
       return cell.worldY;
     }
-    if (!this.inBounds(x, y)) return 0;
-    const cell = this.cells[x][y];
+    if (!this.inBounds(ix, iy)) return 0;
+    const cell = this.cells[ix]?.[iy];
+    if (!cell) return 0;
     if (cell.isStair) return (cell.elevation + 0.5) * ELEVATION_HEIGHT;
     return cell.elevation * ELEVATION_HEIGHT;
   }
@@ -968,8 +972,13 @@ export class GridManager {
         if (fill?.material) fill.material.opacity = pulse;
       }
     }
+    this.updateAnimatedProps(elapsed);
+  }
+
+  updateAnimatedProps(elapsed) {
     for (const prop of this.animatedProps) {
-      prop.update(elapsed);
+      if (typeof prop === 'function') prop(elapsed);
+      else prop?.update?.(elapsed);
     }
   }
 
@@ -1010,34 +1019,34 @@ export class GridManager {
     if (this.abyssMistPlane) this.geometryGroup.remove(this.abyssMistPlane);
 
     const floorColors = {
-      default: 0x222630,
-      cliffside: 0x2b2d30,
-      orrery: 0x1e2936,
-      sanctum: 0x242030
+      default: 0x6f7c91,
+      cliffside: 0x7b8494,
+      orrery: 0x627c92,
+      sanctum: 0x766c8a
     };
     const biomeTints = {
-      ruins: 0xd8dee9,
-      cliffside: 0xe2e8f0,
-      orrery: 0xbae6fd,
-      sanctum: 0xe9d5ff
+      ruins: 0xe2e8f0,
+      cliffside: 0xe6edf6,
+      orrery: 0xbfe7fe,
+      sanctum: 0xeed9ff
     };
     const abyssColors = {
-      default: 0x0b0f17,
-      cliffside: 0x07131a,
+      default: 0x160f29,
+      cliffside: 0x091622,
       orrery: 0x083344,
-      sanctum: 0x1e1030
+      sanctum: 0x221236
     };
 
     // Thematic abyss / water plane beneath chasms and sunken basins
     const abyssGeo = new THREE.PlaneGeometry(this.width * this.tileSize * 1.8, this.height * this.tileSize * 1.8);
     const abyssMat = new THREE.MeshBasicMaterial({
-      color: this.cliffsideMode ? 0x061018 : (abyssColors[theme] ?? abyssColors.default)
+      color: this.cliffsideMode ? 0x09131e : (abyssColors[theme] ?? abyssColors.default)
     });
     const abyss = new THREE.Mesh(abyssGeo, abyssMat);
     abyss.rotation.x = -Math.PI / 2;
     abyss.position.set(
       this.width * this.tileSize * 0.5,
-      this.cliffsideMode ? -8.8 : -3.2,
+      this.cliffsideMode ? -8.8 : -3.4,
       this.height * this.tileSize * 0.5
     );
     this.abyssPlane = abyss;
@@ -1056,6 +1065,19 @@ export class GridManager {
       mist.position.set(this.width * this.tileSize * 0.5, -5.4, this.height * this.tileSize * 0.5);
       this.abyssMistPlane = mist;
       this.geometryGroup.add(mist);
+
+      const mistPts = createRisingMistField({
+        xMin: 0,
+        xMax: this.width * this.tileSize,
+        zMin: 0,
+        zMax: this.height * this.tileSize,
+        yMin: -6.0,
+        yMax: 0.8,
+        count: 90,
+        colorHex: 0x67e8f9,
+        animatedProps: this.animatedProps
+      });
+      this.geometryGroup.add(mistPts);
     } else {
       this.abyssMistPlane = null;
     }
@@ -1069,11 +1091,14 @@ export class GridManager {
       }
     }
 
-    const tileGeo = new THREE.BoxGeometry(this.tileSize * 0.98, 0.24, this.tileSize * 0.98);
+    const tileGeo = new THREE.BoxGeometry(this.tileSize * 0.99, 0.24, this.tileSize * 0.99);
     const tileMat = new THREE.MeshStandardMaterial({
       color: floorColors[theme] ?? floorColors.default,
-      roughness: 0.86,
-      metalness: 0.12
+      map: ENV_TEXTURES.flagstone,
+      bumpMap: ENV_TEXTURES.flagstone,
+      bumpScale: 0.14,
+      roughness: 0.84,
+      metalness: 0.1
     });
     const inst = new THREE.InstancedMesh(tileGeo, tileMat, nonVoid.length);
     inst.receiveShadow = true;
@@ -1090,7 +1115,7 @@ export class GridManager {
       const rid = cell.roomId;
       const biome = roomBiomes && rid >= 0 ? roomBiomes.get(rid) : null;
       if (cell.elevation === -1) {
-        tintColor.setHex(0x64748b);
+        tintColor.setHex(0x6e7d94);
       } else {
         tintColor.setHex(biomeTints[biome] ?? 0xffffff);
       }
@@ -1149,7 +1174,14 @@ export class GridManager {
     const maxCells = this.width * this.height;
 
     const platGeo = new THREE.BoxGeometry(this.tileSize * 0.99, ELEVATION_HEIGHT, this.tileSize * 0.99);
-    const platMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.8, metalness: 0.16 });
+    const platMat = new THREE.MeshStandardMaterial({
+      color: 0xdbe3ee,
+      map: ENV_TEXTURES.flagstone,
+      bumpMap: ENV_TEXTURES.flagstone,
+      bumpScale: 0.14,
+      roughness: 0.82,
+      metalness: 0.12
+    });
     const platInst = new THREE.InstancedMesh(platGeo, platMat, maxCells);
     platInst.castShadow = true;
     platInst.receiveShadow = true;
@@ -1160,7 +1192,14 @@ export class GridManager {
     this.geometryGroup.add(platInst);
 
     const bridgeGeo = new THREE.BoxGeometry(this.tileSize * 0.98, 0.28, this.tileSize * 0.98);
-    const bridgeMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65, metalness: 0.28 });
+    const bridgeMat = new THREE.MeshStandardMaterial({
+      color: 0xc2956a,
+      map: ENV_TEXTURES.wood,
+      bumpMap: ENV_TEXTURES.wood,
+      bumpScale: 0.08,
+      roughness: 0.78,
+      metalness: 0.08
+    });
     const bridgeInst = new THREE.InstancedMesh(bridgeGeo, bridgeMat, maxCells);
     bridgeInst.castShadow = true;
     bridgeInst.receiveShadow = true;
@@ -1171,7 +1210,12 @@ export class GridManager {
     this.geometryGroup.add(bridgeInst);
 
     const cliffRockGeo = new THREE.DodecahedronGeometry(this.tileSize * 0.46, 0);
-    const cliffRockMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.08 });
+    const cliffRockMat = new THREE.MeshStandardMaterial({
+      color: 0x9aa4b4,
+      map: ENV_TEXTURES.wall,
+      roughness: 0.9,
+      metalness: 0.06
+    });
     const cliffRockInst = new THREE.InstancedMesh(cliffRockGeo, cliffRockMat, maxCells * 2);
     cliffRockInst.castShadow = true;
     cliffRockInst.receiveShadow = true;
@@ -1181,7 +1225,14 @@ export class GridManager {
     this.geometryGroup.add(cliffRockInst);
 
     const pierGeo = new THREE.BoxGeometry(this.tileSize * 0.38, 1, this.tileSize * 0.38);
-    const pierMat = new THREE.MeshStandardMaterial({ color: 0x525c6b, roughness: 0.78, metalness: 0.16 });
+    const pierMat = new THREE.MeshStandardMaterial({
+      color: 0x727d8e,
+      map: ENV_TEXTURES.wall,
+      bumpMap: ENV_TEXTURES.wall,
+      bumpScale: 0.14,
+      roughness: 0.8,
+      metalness: 0.12
+    });
     const pierInst = new THREE.InstancedMesh(pierGeo, pierMat, maxCells);
     pierInst.castShadow = true;
     pierInst.receiveShadow = true;
@@ -1190,22 +1241,43 @@ export class GridManager {
     this.bridgePierInstanced = pierInst;
     this.geometryGroup.add(pierInst);
 
-    const halfGeo = new THREE.BoxGeometry(this.tileSize * 0.86, 0.82, this.tileSize * 0.34);
-    const halfMat = new THREE.MeshStandardMaterial({ color: 0x8c8573, roughness: 0.78, metalness: 0.08 });
+    const halfGeo = new THREE.BoxGeometry(this.tileSize * 0.86, 0.88, this.tileSize * 0.42);
+    const halfMat = new THREE.MeshStandardMaterial({
+      color: 0x9b7a58,
+      map: ENV_TEXTURES.wood,
+      bumpMap: ENV_TEXTURES.wood,
+      bumpScale: 0.08,
+      roughness: 0.82,
+      metalness: 0.06
+    });
     const halfInst = new THREE.InstancedMesh(halfGeo, halfMat, maxCells);
     halfInst.castShadow = true;
     halfInst.receiveShadow = true;
     halfInst.count = 0;
 
-    const fullGeo = new THREE.BoxGeometry(this.tileSize * 0.56, 2.05, this.tileSize * 0.56);
-    const fullMat = new THREE.MeshStandardMaterial({ color: 0x5c5852, roughness: 0.72, metalness: 0.12 });
+    const fullGeo = new THREE.BoxGeometry(this.tileSize * 0.62, 2.35, this.tileSize * 0.62);
+    const fullMat = new THREE.MeshStandardMaterial({
+      color: 0x7c8697,
+      map: ENV_TEXTURES.wall,
+      bumpMap: ENV_TEXTURES.wall,
+      bumpScale: 0.16,
+      roughness: 0.82,
+      metalness: 0.1
+    });
     const fullInst = new THREE.InstancedMesh(fullGeo, fullMat, maxCells);
     fullInst.castShadow = true;
     fullInst.receiveShadow = true;
     fullInst.count = 0;
 
-    const wallGeo = new THREE.BoxGeometry(this.tileSize * 1.16, 2.35, this.tileSize * 0.22);
-    const wallMat = new THREE.MeshStandardMaterial({ color: 0x3b4150, roughness: 0.8, metalness: 0.16 });
+    const wallGeo = new THREE.BoxGeometry(this.tileSize * 1.16, 2.75, this.tileSize * 0.24);
+    const wallMat = new THREE.MeshStandardMaterial({
+      color: 0x677488,
+      map: ENV_TEXTURES.wall,
+      bumpMap: ENV_TEXTURES.wall,
+      bumpScale: 0.18,
+      roughness: 0.85,
+      metalness: 0.12
+    });
     const wallInst = new THREE.InstancedMesh(wallGeo, wallMat, maxCells * 4);
     wallInst.castShadow = true;
     wallInst.receiveShadow = true;
@@ -1395,11 +1467,11 @@ export class GridManager {
         _dummy.scale.set(1, 1, 1);
 
         if (cell.cover === CoverType.HALF) {
-          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.41, (y + 0.5) * this.tileSize);
+          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 0.44, (y + 0.5) * this.tileSize);
           _dummy.updateMatrix();
           half.setMatrixAt(cHalf++, _dummy.matrix);
         } else if (cell.cover === CoverType.FULL) {
-          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 1.025, (y + 0.5) * this.tileSize);
+          _dummy.position.set((x + 0.5) * this.tileSize, elevY + 1.175, (y + 0.5) * this.tileSize);
           _dummy.updateMatrix();
           full.setMatrixAt(cFull++, _dummy.matrix);
         } else if (cell.cover === CoverType.WALL) {
@@ -1420,7 +1492,7 @@ export class GridManager {
             const ny = y + e.dy;
             if (this.inBounds(nx, ny) && this.cells[nx][ny].cover !== CoverType.WALL) {
               const nElevY = this.getElevationY(nx, ny);
-              _dummy.position.set(cx + e.ox, nElevY + 1.175, cz + e.oz);
+              _dummy.position.set(cx + e.ox, nElevY + 1.375, cz + e.oz);
               _dummy.rotation.set(0, e.ry, 0);
               _dummy.scale.set(1, 1, 1);
               _dummy.updateMatrix();
@@ -1438,7 +1510,7 @@ export class GridManager {
               const ny = y + d.dy;
               if (this.inBounds(nx, ny) && this.cells[nx][ny].cover !== CoverType.WALL) {
                 const nElevY = this.getElevationY(nx, ny);
-                _dummy.position.set(cx + d.dx * 0.42 * ts, nElevY + 1.175, cz + d.dy * 0.42 * ts);
+                _dummy.position.set(cx + d.dx * 0.42 * ts, nElevY + 1.375, cz + d.dy * 0.42 * ts);
                 _dummy.rotation.set(0, 0, 0);
                 _dummy.scale.set(0.22, 1, 1.1);
                 _dummy.updateMatrix();
@@ -1459,11 +1531,11 @@ export class GridManager {
         _dummy.rotation.set(0, 0, 0);
         _dummy.scale.set(1, 1, 1);
         if (cell.cover === CoverType.HALF) {
-          _dummy.position.set((cell.x + 0.5) * this.tileSize, elevY + 0.41, (cell.y + 0.5) * this.tileSize);
+          _dummy.position.set((cell.x + 0.5) * this.tileSize, elevY + 0.44, (cell.y + 0.5) * this.tileSize);
           _dummy.updateMatrix();
           half.setMatrixAt(cHalf++, _dummy.matrix);
         } else if (cell.cover === CoverType.FULL) {
-          _dummy.position.set((cell.x + 0.5) * this.tileSize, elevY + 1.025, (cell.y + 0.5) * this.tileSize);
+          _dummy.position.set((cell.x + 0.5) * this.tileSize, elevY + 1.175, (cell.y + 0.5) * this.tileSize);
           _dummy.updateMatrix();
           full.setMatrixAt(cFull++, _dummy.matrix);
         }

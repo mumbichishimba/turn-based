@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { FORMATIONS, updateSmoothHeading, updateFormationFollowers } from '../battle/formationHelper.js';
+import { GameMode, resolveContinuousUnitCollision } from '../battle/contracts.js';
 
 const _fwd = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
@@ -17,6 +18,10 @@ export class FreeRoamController {
     this.onTriggerCombat = onTriggerCombat;
 
     this.active = false;
+    this.mode = GameMode.FREE_EXPLORE;
+    this.singleScoutEnabled = false;
+    this.roamStance = 'WALK';
+    this.overwatchAmbush = null;
     this.leaderIndex = 0;
     this.moveSpeed = 5.5;
     this.isSprinting = false;
@@ -77,14 +82,125 @@ export class FreeRoamController {
     return this.units[this.leaderIndex];
   }
 
+  get activeScout() {
+    return this.leader;
+  }
+
   setUnits(units) {
     this.units = units;
     this.leaderIndex = 0;
   }
 
-  enterFreeRoam() {
+  configureSingleScoutMode(enabled = true) {
+    this.singleScoutEnabled = Boolean(enabled);
+    const scout = this.leader;
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (!u) continue;
+      if (this.singleScoutEnabled) {
+        const isActive = u === scout && !u.isDead();
+        u.isHiddenInReserve = !isActive;
+        if (u.mesh) u.mesh.visible = isActive;
+      } else {
+        u.isHiddenInReserve = false;
+        if (u.mesh) u.mesh.visible = !u.isDead();
+      }
+    }
+    this._syncLeaderHighlight();
+  }
+
+  setStance(stance = 'WALK') {
+    const s = ['CROUCH', 'WALK', 'SPRINT'].includes(stance) ? stance : 'WALK';
+    this.roamStance = s;
+    this.isSprinting = s === 'SPRINT';
+    for (const u of this.units) {
+      if (u) u.roamStance = s;
+    }
+    return s;
+  }
+
+  swapActiveScout(slotIndex, maxSuspicionPct = 0) {
+    if (!this.active || this.mode !== GameMode.FREE_EXPLORE) return false;
+    if (Number(maxSuspicionPct) >= 100) return false;
+    if (slotIndex < 0 || slotIndex >= this.units.length) return false;
+    const nextScout = this.units[slotIndex];
+    if (!nextScout || nextScout.isDead()) return false;
+    const curScout = this.leader;
+    if (nextScout === curScout) return true;
+
+    if (curScout?.mesh?.position && nextScout.mesh?.position) {
+      nextScout.mesh.position.copy(curScout.mesh.position);
+      nextScout.gridPos = { ...(curScout.gridPos || { x: 0, y: 0 }) };
+      nextScout.surfaceId = curScout.surfaceId || 'surface_0';
+      nextScout.setFacingAngle?.(curScout.facingAngleDeg ?? 0, false);
+      nextScout.roamStance = this.roamStance;
+    }
+    this.leaderIndex = slotIndex;
+    this.configureSingleScoutMode(this.singleScoutEnabled);
+    if (nextScout.mesh?.position && this.vfx) {
+      this.vfx.spawnShockwave(nextScout.mesh.position.clone(), 0x38bdf8, 1.4, 0.3);
+    }
+    return true;
+  }
+
+  materializeSquadAroundScout(grid = this.grid) {
+    const scout = this.leader;
+    if (!scout || !scout.mesh?.position) return [];
+    const sPos = scout.mesh.position;
+    const sSurf = scout.surfaceId || 'surface_0';
+    const ts = grid?.tileSize || 2;
+    const offsets = [
+      { dx: -1.8, dz: -1.3 },
+      { dx: 1.8, dz: -1.3 },
+      { dx: 0.0, dz: -2.2 },
+      { dx: -1.8, dz: 1.3 },
+      { dx: 1.8, dz: 1.3 }
+    ];
+    const placed = [scout];
+    let slot = 0;
+
+    for (const u of this.units) {
+      if (!u || u === scout || u.isDead()) continue;
+      u.isHiddenInReserve = false;
+      if (u.mesh) u.mesh.visible = true;
+
+      let chosenPos = null;
+      for (let attempt = 0; attempt < offsets.length; attempt++) {
+        const off = offsets[(slot + attempt) % offsets.length];
+        const cand = { x: sPos.x + off.dx, y: sPos.y, z: sPos.z + off.dz };
+        const gx = Math.floor(cand.x / ts);
+        const gy = Math.floor(cand.z / ts);
+        const cell = grid?.getCell?.(gx, gy, sSurf);
+        if (cell && !cell.isVoid && (cell.cover ?? 0) === 0) {
+          chosenPos = resolveContinuousUnitCollision(cand, u.bodyRadius ?? 0.45, placed, grid, sSurf);
+          break;
+        }
+      }
+      if (!chosenPos) {
+        chosenPos = resolveContinuousUnitCollision(
+          { x: sPos.x + (slot + 1) * 0.9, y: sPos.y, z: sPos.z },
+          u.bodyRadius ?? 0.45,
+          placed,
+          grid,
+          sSurf
+        );
+      }
+
+      u.mesh.position.set(chosenPos.x, sPos.y, chosenPos.z);
+      u.surfaceId = sSurf;
+      u.gridPos = grid?.worldToGrid?.(chosenPos) || { x: Math.floor(chosenPos.x / ts), y: Math.floor(chosenPos.z / ts) };
+      u.setFacingAngle?.(scout.facingAngleDeg ?? 0, false);
+      placed.push(u);
+      slot += 1;
+    }
+    return placed;
+  }
+
+  enterFreeRoam(options = {}) {
     this.active = true;
-    this.isSprinting = false;
+    this.overwatchAmbush = null;
+    this.mode = options.isTownHub ? GameMode.TOWN_HUB : GameMode.FREE_EXPLORE;
+    this.setStance('WALK');
     this.strikeTarget = null;
     this.clickWaypoints = [];
     this.destMarker.visible = false;
@@ -93,12 +209,13 @@ export class FreeRoamController {
     if (this.leader) {
       this.breadcrumbs = [{ pos: this.leader.mesh.position.clone(), surfaceId: this.leader.surfaceId || 'surface_0' }];
     }
-    this._syncLeaderHighlight();
+    this.configureSingleScoutMode(options.singleScout ?? !options.isTownHub);
   }
 
   exitFreeRoam() {
     this.active = false;
     this.ambushSetup = null;
+    this.overwatchAmbush = null;
     this.isSprinting = false;
     this.strikeTarget = null;
     this.clickWaypoints = [];
@@ -106,6 +223,66 @@ export class FreeRoamController {
     this.targetReticle.visible = false;
     this.visualGroup.visible = false;
     this._syncLeaderHighlight();
+  }
+
+  beginOverwatchAmbush(encounterPayload) {
+    if (!encounterPayload) return false;
+    this.mode = GameMode.OVERWATCH_AMBUSH;
+    this.active = false;
+    this.clickWaypoints = [];
+    this.destMarker.visible = false;
+    this.targetReticle.visible = false;
+    this.materializeSquadAroundScout();
+
+    const firstEnemy = encounterPayload.pod?.units?.find((e) => !e.isDead()) || null;
+    for (const u of this.units) {
+      if (!u || u.isDead()) continue;
+      let aim = u.facingAngleDeg ?? 0;
+      if (firstEnemy?.mesh?.position && u.mesh?.position) {
+        aim = ((Math.atan2(firstEnemy.mesh.position.z - u.mesh.position.z, firstEnemy.mesh.position.x - u.mesh.position.x) * 180) / Math.PI + 360) % 360;
+      }
+      u.setFacingAngle?.(aim, false);
+      u.overwatchCone = {
+        origin: { x: u.mesh.position.x, y: u.mesh.position.y, z: u.mesh.position.z },
+        aimAngleDeg: aim,
+        halfAngleDeg: 38,
+        rangeMeters: 11.0
+      };
+      u.isOverwatching = true;
+    }
+
+    this.overwatchAmbush = {
+      ...encounterPayload,
+      aimIndex: 0
+    };
+    return this.overwatchAmbush;
+  }
+
+  setAmbushUnitOverwatch(unitOrIndex, aimAngleDeg) {
+    const unit = typeof unitOrIndex === 'number' ? this.units[unitOrIndex] : unitOrIndex;
+    if (!unit || unit.isDead()) return false;
+    const norm = ((aimAngleDeg % 360) + 360) % 360;
+    unit.setFacingAngle?.(norm, false);
+    unit.isOverwatching = true;
+    unit.overwatchCone = {
+      origin: unit.mesh?.position
+        ? { x: unit.mesh.position.x, y: unit.mesh.position.y, z: unit.mesh.position.z }
+        : { x: 0, y: 0, z: 0 },
+      aimAngleDeg: norm,
+      halfAngleDeg: 38,
+      rangeMeters: 11.0
+    };
+    return true;
+  }
+
+  commitOverwatchAmbush() {
+    if (!this.overwatchAmbush) return null;
+    const payload = { ...this.overwatchAmbush, opening: this.overwatchAmbush.opening || 'PREEMPTIVE' };
+    this.mode = GameMode.TACTICAL_COMBAT;
+    this.overwatchAmbush = null;
+    this.exitFreeRoam();
+    this.onTriggerCombat?.(payload);
+    return payload;
   }
 
   beginAmbushSetup() {
@@ -319,15 +496,21 @@ export class FreeRoamController {
     const moveDir = this._getCameraRelativeWASD(keysPressed);
     let moving = false;
 
+    if (shiftHeld) {
+      this.roamStance = 'SPRINT';
+    } else if (this.roamStance === 'SPRINT') {
+      this.roamStance = 'WALK';
+    }
+    const speedMult = this.roamStance === 'CROUCH' ? 0.55 : (this.roamStance === 'SPRINT' || shiftHeld ? 1.5 : 1.0);
+    this.isSprinting = this.roamStance === 'SPRINT' || shiftHeld;
+
     if (moveDir.lengthSq() > 0.001) {
       this.clickWaypoints = [];
       this.destMarker.visible = false;
-      this.isSprinting = shiftHeld;
-      this._moveLeaderContinuous(moveDir, dt, this.isSprinting ? 1.5 : 1.0);
+      this._moveLeaderContinuous(moveDir, dt, speedMult);
       moving = true;
     } else if (this.clickWaypoints.length > 0) {
-      this.isSprinting = shiftHeld;
-      this._followClickWaypoints(dt, this.isSprinting ? 1.5 : 1.0);
+      this._followClickWaypoints(dt, speedMult);
       moving = true;
     } else {
       this.isSprinting = false;
@@ -515,6 +698,7 @@ export class FreeRoamController {
   }
 
   _updateFollowers(dt) {
+    if (this.singleScoutEnabled) return;
     const followers = [];
     let slot = 1;
     const speedMult = this.isSprinting ? 1.5 : 1.0;

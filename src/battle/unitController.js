@@ -10,6 +10,7 @@ import gsap from 'gsap';
 import { gsapDuration, gsapPromise } from '../utils/gsapAnimation.js';
 import { SHARED_GEOS, SHARED_MATS, SHARED_TEXTURES } from '../scene/assetCache.js';
 import { DIRECTIONAL_ART_TIERS, CLASS_ULTIMATES } from './directionalCombat.js';
+import { isPointInHazardZone } from './contracts.js';
 
 export class UnitController {
   constructor(id, blueprint, startCell, grid, scene) {
@@ -54,9 +55,14 @@ export class UnitController {
     this.armor = blueprint.armor ?? 0;
     this.maxPoise = blueprint.maxPoise ?? 6;
     this.poise = this.maxPoise;
+    this.maxPosture = Math.max(40, this.maxPoise * 25);
+    this.posture = 0;
+    this.isStaggered = false;
     this.spd = blueprint.spd;
     this.ap = 2;
+    this.maxAp = 2;
     this.canMove = true;
+    this.hasMovedThisTurn = false;
     this.canAct = true;
     this.reactionCharges = 1;
     this.focus = 0;
@@ -73,6 +79,22 @@ export class UnitController {
     this.miracleConduitUsed = false;
     this.triggeredMiracleLastHit = false;
 
+    // Gridless Stealth & Combat Contract Fields
+    const isArchon = blueprint.archetype === 'archon_vessel';
+    this.bodyRadius = isArchon ? 0.52 : 0.45;
+    this.isHiddenInReserve = false;
+    this.alertState = 'UNAWARE';
+    this.suspicionPct = 0;
+    this.visionCone = {
+      rangeMeters: isArchon ? 13.0 : 11.0,
+      halfAngleDeg: 50,
+      blockedByHighCover: true
+    };
+    this.coverState = { inCover: false, coverType: 'NONE', anchorId: null, isBraced: false };
+    this.overwatchCone = null;
+    this._isMovingAnim = false;
+    this._animPhase = (String(id).length * 1.73) % (Math.PI * 2);
+
     // Trails AT-Bar state
     this.at = Math.round(1000 / this.spd);
     this.turnActionDelay = 0;
@@ -85,8 +107,9 @@ export class UnitController {
     this.isOverwatching = false;
     this.suppressingTarget = null;
     this.cooldowns = new Map(); // skillId -> turnsRemaining
+    this.remainingMoveMeters = this.getMaxMoveMeters();
 
-    // Three.js Greybox Capsule + Faction Base Ring
+    // Three.js Articulated Humanoid Rig + Faction/Arc/Collision Rings
     this.mesh = this._createCapsuleMesh(blueprint.color, blueprint.faction);
     this.mesh.position.copy(grid.gridToWorld(startCell.x, startCell.y, 0.9, this.surfaceId));
     this.scene.add(this.mesh);
@@ -236,6 +259,28 @@ export class UnitController {
     return Math.max(1, resolved.moveRange - pinnedPenalty - chilledPenalty - panickedPenalty - pronePenalty + hastedBonus + quickStepBonus);
   }
 
+  getMaxMoveMeters(hazardZones = null) {
+    if (this.hasStatus?.(StatusType.IMMOBILIZED)) return 0;
+    const tileRange = this.getEffectiveMoveRange();
+    let meters = Math.max(4.0, Math.min(14.0, tileRange * 2.0));
+    const zones = hazardZones ?? this.grid?.combatHazardZones ?? null;
+    if (Array.isArray(zones) && zones.length > 0 && this.mesh?.position) {
+      const pos = this.mesh.position;
+      for (const hz of zones) {
+        if (!hz || !isPointInHazardZone(pos, hz)) continue;
+        if (hz.element === 'MUD' || hz.element === 'ROUGH_TERRAIN') {
+          meters = Math.max(2.0, meters * 0.6);
+          break;
+        }
+        if (hz.element === 'BLACK_ICE') {
+          meters = Math.max(2.5, meters * 0.75);
+          break;
+        }
+      }
+    }
+    return Math.round(meters * 10) / 10;
+  }
+
   getEffectiveArmor() {
     const bonus = this.getStatus(StatusType.IRON_ARMOR)?.magnitude ?? 0;
     const acidPenalty = this.hasStatus(StatusType.ACID_CORRODED) ? 2 : 0;
@@ -287,7 +332,7 @@ export class UnitController {
 
   gainFocus(amount = 1) {
     if (!Number.isFinite(amount) || amount <= 0) return 0;
-    const gained = Math.min(Math.floor(amount), 4 - this.focus);
+    const gained = Math.min(Math.floor(amount), Math.max(0, 5 - this.focus));
     this.focus += gained;
     return gained;
   }
@@ -297,6 +342,7 @@ export class UnitController {
     return Boolean(
       cost &&
       !this.isDead() &&
+      !this.isStaggered &&
       !this.hasStatus(StatusType.STAGGERED) &&
       !this.hasStatus(StatusType.INCAPACITATED) &&
       this.ap >= cost.apCost &&
@@ -305,15 +351,17 @@ export class UnitController {
     );
   }
 
-  canUseUltimate(maxUses = 1) {
+  canUseUltimate(maxUses = Infinity) {
     const ultimate = CLASS_ULTIMATES[this.data.archetype];
     const focusCost = this.hasParagonUltimateCapstone() ? 0 : 2;
     return Boolean(
       ultimate &&
       !this.isDead() &&
+      !this.isStaggered &&
       !this.hasStatus(StatusType.STAGGERED) &&
       !this.hasStatus(StatusType.SILENCED) &&
       !this.hasStatus(StatusType.INCAPACITATED) &&
+      (this.overdriveExhaustionTurns || 0) === 0 &&
       this.overdrive >= 100 &&
       this.ap >= 2 &&
       this.focus >= focusCost &&
@@ -524,15 +572,21 @@ export class UnitController {
   // --- Turn Lifecycle (Trails AT-Bar) ---
   onTurnStart() {
     this.ap = 2;
+    this.maxAp = 2;
     this.canMove = true;
+    this.hasMovedThisTurn = false;
     this.canAct = true;
     this.turnActionDelay = 0;
     this.hasAtCritBonus = false;
     this.hasZeroApAvailable = false;
     this.isOverwatching = false;
+    this.overwatchCone = null;
     this.reactionCharges = 1;
     this.quickStepUsedThisTurn = false;
     this.coatingUsedThisTurn = false;
+    if (this.coverState) this.coverState.isBraced = false;
+    this.remainingMoveMeters = this.getMaxMoveMeters();
+
     if (this.activeWeaponCoating) {
       this.activeWeaponCoating.usedThisTurn = false;
       if (this.activeWeaponCoating.remainingTurns !== undefined) {
@@ -549,14 +603,14 @@ export class UnitController {
     }
     if (this.nextTurnApPenalty > 0) {
       this.nextTurnApPenalty -= 1;
-      this.canMove = false;
-      this.ap = 1;
+      this.ap = Math.max(0, this.ap - 1);
+      this.canAct = this.ap > 0;
     }
     const fatiguedStatus = this.getStatus(StatusType.FATIGUED);
     if (fatiguedStatus && !fatiguedStatus._turnPenaltyApplied) {
       fatiguedStatus._turnPenaltyApplied = true;
-      this.canMove = false;
-      this.ap = 1;
+      this.ap = Math.max(0, this.ap - 1);
+      this.canAct = this.ap > 0;
       this.turnActionDelay += 15;
     }
 
@@ -581,38 +635,37 @@ export class UnitController {
         statusExpired = true;
       }
     }
+    this.isStaggered = this.hasStatus(StatusType.STAGGERED);
+    if (!this.isStaggered && (this.posture ?? 0) >= (this.maxPosture ?? 100)) {
+      this.posture = 0;
+      this.poise = this.maxPoise;
+    }
     if (statusExpired) this._syncStatusRing();
     return dotDamage;
   }
 
   computeNextATDelay() {
-    // 2C: Action-Summed Delay with minimum floor of 15
+    // Action-Summed Delay with minimum floor of 15
     return Math.round(Math.max(15, this.turnActionDelay) * (100 / this.spd));
   }
 
-  spendMove(atDelay = 15, isSprint = false) {
+  spendMove(atDelay = 10, _isSprint = false) {
+    // Movement in meters costs 0 AP (pure-action AP economy)
+    this.hasMovedThisTurn = true;
     this.canMove = false;
-    if (isSprint) this.canAct = false;
-    this.ap = Number(this.canMove) + Number(this.canAct);
+    this.remainingMoveMeters = 0;
     this.turnActionDelay += atDelay;
   }
 
-  spendAction(atDelay = 20, endsTurn = true) {
-    this.canAct = false;
-    if (endsTurn) this.canMove = false;
-    this.ap = Number(this.canMove) + Number(this.canAct);
-    this.turnActionDelay += atDelay;
+  spendAction(atDelay = 20, endsTurn = false) {
+    const cost = endsTurn ? Math.max(1, this.ap) : 1;
+    this.spendAp(cost, atDelay);
   }
 
   spendAp(cost, atDelay = 15) {
-    if (cost >= 2) {
-      this.canMove = false;
-      this.canAct = false;
-    } else if (cost === 1) {
-      if (this.canAct) this.canAct = false;
-      else this.canMove = false;
-    }
-    this.ap = Number(this.canMove) + Number(this.canAct);
+    const c = Math.max(0, Number(cost) || 0);
+    this.ap = Math.max(0, this.ap - c);
+    this.canAct = this.ap > 0;
     this.turnActionDelay += atDelay;
   }
 
@@ -719,17 +772,50 @@ export class UnitController {
     return totalApplied;
   }
 
+  takePostureDamage(postureAmt) {
+    if (this.isDead() || postureAmt <= 0) {
+      return {
+        broke: false,
+        posture: this.posture ?? 0,
+        maxPosture: this.maxPosture ?? 100,
+        remaining: this.poise,
+        maxPoise: this.maxPoise
+      };
+    }
+    const maxP = Math.max(25, this.maxPosture || (this.maxPoise || 4) * 25);
+    this.maxPosture = maxP;
+    if (this.isStaggered) {
+      this.posture = maxP;
+      return { broke: false, posture: this.posture, maxPosture: maxP, remaining: 0, maxPoise: this.maxPoise };
+    }
+    this.posture = Math.min(maxP, (this.posture || 0) + postureAmt);
+    this.poise = Math.max(0, Math.ceil(this.maxPoise * (1 - this.posture / maxP)));
+    if (this.posture >= maxP) {
+      this.poise = this.maxPoise;
+      this.isStaggered = true;
+      this.overwatchCone = null;
+      this.isOverwatching = false;
+      if (this.coverState) this.coverState.isBraced = false;
+      this.removeStatus(StatusType.BRACED);
+      this.addStatus(StatusType.STAGGERED, 2);
+      return { broke: true, posture: this.posture, maxPosture: maxP, remaining: this.poise, maxPoise: this.maxPoise };
+    }
+    return { broke: false, posture: this.posture, maxPosture: maxP, remaining: this.poise, maxPoise: this.maxPoise };
+  }
+
   takePoiseDamage(amount) {
     if (this.isDead() || amount <= 0) {
-      return { broke: false, remaining: this.poise, maxPoise: this.maxPoise };
+      return {
+        broke: false,
+        posture: this.posture ?? 0,
+        maxPosture: this.maxPosture ?? 100,
+        remaining: this.poise,
+        maxPoise: this.maxPoise
+      };
     }
-    this.poise = Math.max(0, this.poise - amount);
-    if (this.poise <= 0) {
-      this.poise = this.maxPoise;
-      this.addStatus(StatusType.STAGGERED, 2);
-      return { broke: true, remaining: this.poise, maxPoise: this.maxPoise };
-    }
-    return { broke: false, remaining: this.poise, maxPoise: this.maxPoise };
+    const step = (this.maxPosture || Math.max(25, (this.maxPoise || 4) * 25)) / Math.max(1, this.maxPoise || 4);
+    const postureDelta = Math.ceil(amount * step - 1e-6);
+    return this.takePostureDamage(postureDelta);
   }
 
   heal(amount) {
@@ -765,6 +851,14 @@ export class UnitController {
     }
     this.removeStatus(type);
     this.statuses.push(new StatusEffect(type, duration, magnitude, sourceUnit));
+    if (type === StatusType.STAGGERED) {
+      this.isStaggered = true;
+      this.overwatchCone = null;
+      this.isOverwatching = false;
+      if (this.coverState) this.coverState.isBraced = false;
+    } else if (type === StatusType.BRACED && this.coverState) {
+      this.coverState.isBraced = true;
+    }
     this._syncStatusRing();
     return true;
   }
@@ -773,7 +867,14 @@ export class UnitController {
     const before = this.statuses.length;
     this.statuses = this.statuses.filter((s) => !NEGATIVE_STATUSES.has(s.type));
     const removed = before - this.statuses.length;
-    if (removed > 0) this._syncStatusRing();
+    if (removed > 0) {
+      if (!this.hasStatus(StatusType.STAGGERED) && this.isStaggered) {
+        this.isStaggered = false;
+        this.posture = 0;
+        this.poise = this.maxPoise;
+      }
+      this._syncStatusRing();
+    }
     return removed;
   }
 
@@ -788,12 +889,25 @@ export class UnitController {
   removeStatus(type) {
     const before = this.statuses.length;
     this.statuses = this.statuses.filter((s) => s.type !== type);
-    if (this.statuses.length !== before) this._syncStatusRing();
+    if (this.statuses.length !== before) {
+      if (type === StatusType.STAGGERED) {
+        this.isStaggered = false;
+        this.posture = 0;
+        this.poise = this.maxPoise;
+      } else if (type === StatusType.BRACED && this.coverState) {
+        this.coverState.isBraced = false;
+      }
+      this._syncStatusRing();
+    }
   }
 
   clearStatuses() {
     if (this.statuses.length === 0) return;
     this.statuses = [];
+    this.isStaggered = false;
+    this.posture = 0;
+    this.poise = this.maxPoise;
+    if (this.coverState) this.coverState.isBraced = false;
     this._syncStatusRing();
   }
 
@@ -870,12 +984,64 @@ export class UnitController {
     const surfId = cell.surfaceId || this.surfaceId;
     this.surfaceId = surfId;
     const end = this.grid.gridToWorld(cell.x, cell.y, 0.9, surfId);
+    this._isMovingAnim = true;
     return gsapPromise(this.mesh.position, {
       x: end.x,
       y: end.y,
       z: end.z,
       ease: 'power2.inOut'
-    }, durationMs);
+    }, durationMs).finally(() => {
+      this._isMovingAnim = false;
+    });
+  }
+
+  moveToWorldPosition(worldPos, surfaceId = null, grid = this.grid) {
+    if (!worldPos) return Promise.resolve();
+    const targetSurface = surfaceId || this.surfaceId || 'surface_0';
+    const ts = grid?.tileSize || 2;
+    const gx = Math.max(0, Math.min((grid?.width || 16) - 1, Math.floor((worldPos.x ?? 0) / ts)));
+    const gy = Math.max(0, Math.min((grid?.height || 16) - 1, Math.floor((worldPos.z ?? 0) / ts)));
+    const targetCell = grid?.getCell?.(gx, gy, targetSurface);
+    const cellElev = targetCell ? (targetCell.elevation ?? 0) * 3.0 : (worldPos.y ?? 0);
+    const destY = (typeof worldPos.y === 'number' && worldPos.y > 0.5) ? worldPos.y : cellElev + 0.9;
+
+    const curPos = this.mesh?.position;
+    if (curPos) {
+      const dx = worldPos.x - curPos.x;
+      const dz = worldPos.z - curPos.z;
+      if (dx * dx + dz * dz > 1e-4) {
+        this.faceWorldDirection(dx, dz, false);
+      }
+    }
+
+    if (grid && this.gridPos) {
+      grid.setOccupant?.(this.gridPos.x, this.gridPos.y, null, this.surfaceId);
+      this.surfaceId = targetSurface;
+      this.gridPos = { x: gx, y: gy };
+      grid.setOccupant?.(gx, gy, this, this.surfaceId);
+    } else {
+      this.surfaceId = targetSurface;
+      this.gridPos = { x: gx, y: gy };
+    }
+
+    if (!this.mesh) return Promise.resolve();
+    if (typeof requestAnimationFrame === 'undefined') {
+      this.mesh.position.set(worldPos.x, destY, worldPos.z);
+      this._isMovingAnim = false;
+      return Promise.resolve();
+    }
+
+    this._isMovingAnim = true;
+    const dist = Math.hypot((worldPos.x ?? 0) - this.mesh.position.x, (worldPos.z ?? 0) - this.mesh.position.z);
+    const dur = Math.max(120, Math.min(480, Math.round(dist * 45)));
+    return gsapPromise(this.mesh.position, {
+      x: worldPos.x,
+      y: destY,
+      z: worldPos.z,
+      ease: 'power2.out'
+    }, dur).finally(() => {
+      this._isMovingAnim = false;
+    });
   }
 
   setFacingAngle(angleDeg, animate = false) {
@@ -1139,11 +1305,12 @@ export class UnitController {
     const group = new THREE.Group();
     const isEnemy = faction === Faction.MAGITECH_AI;
     const isArchon = this.data.archetype === 'archon_vessel';
-    const geo = isArchon ? SHARED_GEOS.unitCapsuleArchon : SHARED_GEOS.unitCapsuleStandard;
+    const arch = this.data.archetype;
+    const scaleMult = isArchon ? 1.18 : 1.0;
 
     let stripeTex = null;
     if (isEnemy) {
-      if (this.data.archetype === 'aether_fusilier') {
+      if (arch === 'aether_fusilier') {
         stripeTex = SHARED_TEXTURES.enemyStripeHorizontal;
       } else if (isArchon) {
         stripeTex = SHARED_TEXTURES.enemyStripeChevron;
@@ -1152,49 +1319,247 @@ export class UnitController {
       }
     }
 
-    this._baseEmissiveIntensity = isEnemy ? 0.24 : 0;
-    const mat = new THREE.MeshStandardMaterial({
+    this._baseEmissiveIntensity = isEnemy ? 0.24 : 0.06;
+    const primaryMat = new THREE.MeshStandardMaterial({
       color: colorHex,
       map: stripeTex,
       emissive: isEnemy ? colorHex : 0x000000,
       emissiveMap: stripeTex,
       emissiveIntensity: this._baseEmissiveIntensity,
       roughness: isEnemy ? 0.36 : 0.42,
-      metalness: isEnemy ? 0.45 : 0.2
+      metalness: isEnemy ? 0.48 : 0.25
     });
-    const body = new THREE.Mesh(geo, mat);
-    body.castShadow = true;
-    body.receiveShadow = true;
-    body.userData.unitId = this.id;
-    this._bodyMat = mat;
-    group.add(body);
+    this._bodyMat = primaryMat;
 
-    const faceGroup = this._createFaceRig(isEnemy, isArchon);
-    this._faceGroup = faceGroup;
-    group.add(faceGroup);
+    const armorMat = new THREE.MeshStandardMaterial({
+      color: isEnemy ? 0x1e293b : 0x334155,
+      roughness: 0.48,
+      metalness: 0.45
+    });
+    const limbMat = new THREE.MeshStandardMaterial({
+      color: isEnemy ? 0x263142 : 0x1e293b,
+      roughness: 0.56,
+      metalness: 0.28
+    });
+    const metalMat = new THREE.MeshStandardMaterial({
+      color: isEnemy ? 0x94a3b8 : 0xe2e8f0,
+      roughness: 0.28,
+      metalness: 0.82
+    });
+    const accentColor =
+      isArchon ? 0xfacc15
+      : arch === 'knight' ? 0xf5c976
+      : arch === 'pyromancer' ? 0xf97316
+      : arch === 'lithomancer' ? 0xf59e0b
+      : arch === 'illusionist' ? 0xc084fc
+      : arch === 'ranger' ? 0x34d399
+      : arch === 'stormcaller' ? 0x38bdf8
+      : 0xef4444;
+    const accentMat = new THREE.MeshStandardMaterial({
+      color: accentColor,
+      emissive: accentColor,
+      emissiveIntensity: 0.55,
+      roughness: 0.3,
+      metalness: 0.4
+    });
 
-    // Floating dark-metallic hexagonal crown halo for Archon-Vessel elites
-    if (isArchon) {
-      const crown = new THREE.Mesh(SHARED_GEOS.archonCrownRing, SHARED_MATS.archonCrown);
-      crown.rotation.x = Math.PI / 2;
-      crown.position.y = 1.24;
-      group.add(crown);
+    if (this.isDummy) {
+      // Wooden & padded iron training post (flush with y=-0.88 ground)
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 1.38, 10), armorMat);
+      post.position.y = -0.18;
+      post.castShadow = true;
+      const body = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.24, 0.72, 12), primaryMat);
+      body.position.y = 0.06;
+      body.castShadow = true;
+      body.userData.unitId = this.id;
+      const cross = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.14, 0.14), armorMat);
+      cross.position.y = 0.25;
+      const headCore = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), primaryMat);
+      headCore.position.y = 0.54;
+      group.add(post, body, cross, headCore);
+
+      const faceGroup = this._createFaceRig(isEnemy, isArchon);
+      faceGroup.scale.setScalar(0.68);
+      faceGroup.position.set(0, 0.54, 0.02);
+      this._faceGroup = faceGroup;
+      group.add(faceGroup);
+    } else {
+      // Articulated Humanoid Rig (pelvis sits near y=-0.12, feet at y=-0.86)
+      const rigRoot = new THREE.Group();
+      rigRoot.scale.setScalar(scaleMult);
+      this._rigRoot = rigRoot;
+      group.add(rigRoot);
+
+      const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.24), armorMat);
+      pelvis.position.set(0, -0.14, 0);
+      pelvis.castShadow = true;
+      rigRoot.add(pelvis);
+
+      const makeLeg = (side) => {
+        const hipPivot = new THREE.Group();
+        hipPivot.position.set(side * 0.12, -0.16, 0);
+        const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.072, 0.34, 8), limbMat);
+        thigh.position.y = -0.17;
+        thigh.castShadow = true;
+        const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.062, 0.34, 8), armorMat);
+        shin.position.y = -0.49;
+        shin.castShadow = true;
+        const boot = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.1, 0.2), armorMat);
+        boot.position.set(0, -0.66, 0.03);
+        boot.castShadow = true;
+        hipPivot.add(thigh, shin, boot);
+        return hipPivot;
+      };
+      this._leftLeg = makeLeg(-1);
+      this._rightLeg = makeLeg(1);
+      rigRoot.add(this._leftLeg, this._rightLeg);
+
+      const torsoPivot = new THREE.Group();
+      torsoPivot.position.set(0, -0.06, 0);
+      this._torso = torsoPivot;
+      rigRoot.add(torsoPivot);
+
+      const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.18, 0.48, 10), primaryMat);
+      chest.position.y = 0.24;
+      chest.castShadow = true;
+      chest.receiveShadow = true;
+      chest.userData.unitId = this.id;
+      torsoPivot.add(chest);
+
+      const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.195, 0.195, 0.08, 10), accentMat);
+      belt.position.y = 0.04;
+      torsoPivot.add(belt);
+
+      // Shoulders / Pauldrons
+      for (const side of [-1, 1]) {
+        const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.125, 10, 8), isEnemy ? armorMat : primaryMat);
+        pauldron.scale.set(1.1, 0.85, 1.0);
+        pauldron.position.set(side * 0.27, 0.42, 0);
+        pauldron.castShadow = true;
+        torsoPivot.add(pauldron);
+      }
+
+      // Sculpted Head + Neck
+      const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.09, 0.1, 8), limbMat);
+      neck.position.y = 0.51;
+      torsoPivot.add(neck);
+
+      const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 14, 12), armorMat);
+      head.position.set(0, 0.66, 0);
+      head.castShadow = true;
+      this._head = head;
+      torsoPivot.add(head);
+
+      // Attach preserved _faceGroup directly on group so children lookup & traverse both succeed cleanly
+      const faceGroup = this._createFaceRig(isEnemy, isArchon);
+      faceGroup.scale.setScalar(0.56 * scaleMult);
+      const faceY = (-0.06 + 0.66) * scaleMult;
+      faceGroup.position.set(0, faceY, 0.02 * scaleMult);
+      this._faceBaseY = faceY;
+      this._faceGroup = faceGroup;
+      group.add(faceGroup);
+
+      // Articulated Arms + Class Weapons & Energy Shield
+      const makeArm = (side) => {
+        const shoulder = new THREE.Group();
+        shoulder.position.set(side * 0.28, 0.41, 0);
+        const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.056, 0.26, 8), limbMat);
+        upper.position.y = -0.13;
+        upper.castShadow = true;
+        const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.048, 0.24, 8), armorMat);
+        forearm.position.set(0, -0.34, 0.04);
+        forearm.rotation.x = -0.3;
+        forearm.castShadow = true;
+        shoulder.add(upper, forearm);
+        return shoulder;
+      };
+      this._leftArm = makeArm(-1);
+      this._rightArm = makeArm(1);
+      torsoPivot.add(this._leftArm, this._rightArm);
+
+      // Class-specific Right-Hand Weapon & Left-Hand Focus/Shield
+      if (arch === 'knight') {
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.85, 0.12), metalMat);
+        blade.position.set(0, -0.35, 0.35);
+        blade.rotation.x = Math.PI / 2 - 0.35;
+        const hilt = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.05, 0.06), accentMat);
+        hilt.position.set(0, -0.38, 0.06);
+        this._rightArm.add(blade, hilt);
+
+        const shieldMat = new THREE.MeshStandardMaterial({
+          color: 0x38bdf8,
+          emissive: 0x0284c7,
+          emissiveIntensity: 0.45,
+          transparent: true,
+          opacity: 0.72,
+          roughness: 0.2,
+          metalness: 0.5
+        });
+        const shield = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.28, 0.05, 6), shieldMat);
+        shield.rotation.x = Math.PI / 2;
+        shield.position.set(-0.08, -0.28, 0.22);
+        this._shieldMesh = shield;
+        this._leftArm.add(shield);
+      } else if (arch === 'pyromancer' || arch === 'stormcaller') {
+        const staff = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 1.35, 8), armorMat);
+        staff.position.set(0, -0.15, 0.18);
+        staff.rotation.x = 0.2;
+        const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.12, 0), accentMat);
+        orb.position.set(0, 0.56, 0.04);
+        this._rightArm.add(staff, orb);
+      } else if (arch === 'lithomancer') {
+        const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.05, 8), limbMat);
+        haft.position.set(0, -0.25, 0.25);
+        haft.rotation.x = Math.PI / 2 - 0.5;
+        const hammerHead = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.32, 0.22), accentMat);
+        hammerHead.position.set(0, -0.02, 0.52);
+        this._rightArm.add(haft, hammerHead);
+      } else if (arch === 'ranger') {
+        const bow = new THREE.Mesh(new THREE.TorusGeometry(0.36, 0.028, 6, 16, Math.PI * 1.1), metalMat);
+        bow.rotation.z = -Math.PI * 0.55;
+        bow.position.set(0.05, -0.32, 0.22);
+        this._leftArm.add(bow);
+      } else if (arch === 'illusionist') {
+        const focusOrb = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 1), accentMat);
+        focusOrb.position.set(0, -0.34, 0.22);
+        const dagger = new THREE.Mesh(new THREE.ConeGeometry(0.045, 0.42, 6), metalMat);
+        dagger.rotation.x = Math.PI / 2;
+        dagger.position.set(0, -0.36, 0.26);
+        this._leftArm.add(focusOrb);
+        this._rightArm.add(dagger);
+      } else {
+        // Enemy Magitech Carbine / Halberd
+        const rifle = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 0.72), metalMat);
+        rifle.position.set(0, -0.34, 0.28);
+        const barrelGlow = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 0.24), accentMat);
+        barrelGlow.position.set(0, -0.32, 0.56);
+        this._rightArm.add(rifle, barrelGlow);
+      }
+
+      // Floating Archon halo
+      if (isArchon) {
+        const crown = new THREE.Mesh(SHARED_GEOS.archonCrownRing, SHARED_MATS.archonCrown);
+        crown.rotation.x = Math.PI / 2;
+        crown.position.y = 1.05;
+        rigRoot.add(crown);
+      }
+
+      // Subtle X-ray torso silhouette so units remain legible behind tall buildings
+      const silMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.16,
+        depthTest: false,
+        depthWrite: false
+      });
+      const sil = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.2, 0.9, 10), silMat);
+      sil.position.y = 0.04;
+      sil.renderOrder = 2;
+      this._silMat = silMat;
+      rigRoot.add(sil);
     }
 
-    // Subtle x-ray silhouette so units remain readable behind y=2..3 towers
-    const silMat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.2,
-      depthTest: false,
-      depthWrite: false
-    });
-    const sil = new THREE.Mesh(geo, silMat);
-    sil.scale.setScalar(0.94);
-    sil.renderOrder = 2;
-    this._silMat = silMat;
-    group.add(sil);
-
+    // Faction base ring & directional chevron
     const ringGeo = isEnemy ? SHARED_GEOS.enemyBaseRing : SHARED_GEOS.unitBaseRing;
     const ringMat = isEnemy ? SHARED_MATS.enemyRing : SHARED_MATS.radiantRing;
     const ring = new THREE.Mesh(ringGeo, ringMat);
@@ -1210,6 +1575,56 @@ export class UnitController {
     chevron.name = 'facingChevron';
     this._facingChevron = chevron;
     group.add(chevron);
+
+    // Solid collision bodyRadius debug ring (r = this.bodyRadius)
+    const bodyRingMat = new THREE.MeshBasicMaterial({
+      color: isEnemy ? 0xf87171 : 0x38bdf8,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const bodyRing = new THREE.Mesh(
+      new THREE.RingGeometry(Math.max(0.1, this.bodyRadius - 0.04), this.bodyRadius, 28),
+      bodyRingMat
+    );
+    bodyRing.rotation.x = -Math.PI / 2;
+    bodyRing.position.y = -0.835;
+    bodyRing.visible = false;
+    this._bodyRadiusRing = bodyRing;
+    group.add(bodyRing);
+
+    // Enemy 3-Zone Block Arc Indicator (Front <=60 deg Green, Flank 60-135 Amber, Rear >135 Red)
+    if (isEnemy && !this.isDummy) {
+      const arcGroup = new THREE.Group();
+      arcGroup.position.y = -0.838;
+      // Note: rotation.x = -PI/2 maps theta = -PI/2 to local +Z (unit forward)
+      const degToRad = (d) => (d * Math.PI) / 180;
+      const forwardTheta = -Math.PI / 2;
+      const makeArcSector = (startDegOffset, lengthDeg, hex, opacity = 0.34) => {
+        const seg = new THREE.Mesh(
+          new THREE.RingGeometry(0.56, 0.86, 20, 1, forwardTheta + degToRad(startDegOffset), degToRad(lengthDeg)),
+          new THREE.MeshBasicMaterial({
+            color: hex,
+            transparent: true,
+            opacity,
+            side: THREE.DoubleSide,
+            depthWrite: false
+          })
+        );
+        seg.rotation.x = -Math.PI / 2;
+        return seg;
+      };
+      arcGroup.add(
+        makeArcSector(-60, 120, 0x22c55e, 0.36),  // Front <= 60°
+        makeArcSector(60, 75, 0xf59e0b, 0.3),    // Flank +60°..+135°
+        makeArcSector(-135, 75, 0xf59e0b, 0.3),  // Flank -135°..-60°
+        makeArcSector(135, 90, 0xef4444, 0.34)   // Rear > 135°
+      );
+      arcGroup.visible = false;
+      this._blockArcRing = arcGroup;
+      group.add(arcGroup);
+    }
 
     const activeRing = new THREE.Mesh(SHARED_GEOS.unitActiveRing, SHARED_MATS.activeRing);
     activeRing.rotation.x = -Math.PI / 2;
@@ -1235,6 +1650,62 @@ export class UnitController {
 
     group.userData.unitId = this.id;
     return group;
+  }
+
+  setBlockArcVisible(visible) {
+    if (this._blockArcRing) this._blockArcRing.visible = Boolean(visible);
+  }
+
+  setDebugRingsVisible(visible) {
+    if (this._bodyRadiusRing) this._bodyRadiusRing.visible = Boolean(visible);
+    if (this._blockArcRing) this._blockArcRing.visible = Boolean(visible);
+  }
+
+  updateRigAnimation(dt = 0.016, nowSec = 0) {
+    if (!this._rigRoot || this.isDead()) return;
+    const t = (nowSec || 0) + (this._animPhase || 0);
+    const braced = Boolean(this.coverState?.isBraced || this.hasStatus?.(StatusType.BRACED));
+    const staggered = Boolean(this.isStaggered || this.hasStatus?.(StatusType.STAGGERED));
+    const crouched = Boolean(this.hasStatus?.(StatusType.CROUCH) || this.roamStance === 'CROUCH');
+
+    if (this._isMovingAnim) {
+      const stride = Math.sin(t * 11) * 0.65;
+      if (this._leftLeg) this._leftLeg.rotation.x = stride;
+      if (this._rightLeg) this._rightLeg.rotation.x = -stride;
+      if (this._leftArm) this._leftArm.rotation.x = -stride * 0.6;
+      if (this._rightArm) this._rightArm.rotation.x = stride * 0.6;
+      if (this._torso) this._torso.position.y = -0.06 + Math.abs(Math.cos(t * 11)) * 0.04;
+    } else if (staggered) {
+      if (this._torso) {
+        this._torso.rotation.x = 0.34;
+        this._torso.rotation.z = Math.sin(t * 4.5) * 0.09;
+      }
+      if (this._leftArm) this._leftArm.rotation.x = 0.35;
+      if (this._rightArm) this._rightArm.rotation.x = 0.25;
+      if (this._leftLeg) this._leftLeg.rotation.x = 0;
+      if (this._rightLeg) this._rightLeg.rotation.x = 0;
+    } else {
+      const breathe = Math.sin(t * 2.4) * 0.025;
+      if (this._torso) {
+        this._torso.rotation.x = crouched ? 0.2 : 0;
+        this._torso.rotation.z = 0;
+        this._torso.position.y = (crouched ? -0.14 : -0.06) + breathe;
+      }
+      if (this._leftLeg) this._leftLeg.rotation.x = crouched ? -0.25 : 0;
+      if (this._rightLeg) this._rightLeg.rotation.x = crouched ? 0.25 : 0;
+      if (this._leftArm) {
+        this._leftArm.rotation.x = braced ? -0.85 : breathe * 1.4;
+        this._leftArm.rotation.z = braced ? 0.25 : 0;
+      }
+      if (this._rightArm) this._rightArm.rotation.x = -breathe * 1.4;
+      if (this._shieldMesh) {
+        this._shieldMesh.scale.setScalar(braced ? 1.18 : 1.0);
+      }
+    }
+
+    if (this._faceGroup && this._faceBaseY !== undefined && this._torso) {
+      this._faceGroup.position.y = this._faceBaseY + (this._torso.position.y + 0.06) * 0.75;
+    }
   }
 
   _flashDamage() {
