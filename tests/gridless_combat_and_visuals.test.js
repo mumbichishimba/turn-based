@@ -528,5 +528,58 @@ describe('Pure Gridless NavWorld3D Stitched Floor Combat, AI & Bridge Collapse',
     assert.ok(labRes?.dummies?.length >= 1);
     cm.exitDamageLab();
   });
+
+  it('reveals all engaged pod enemies, completes continuous NavWorld3D combat move/turn without stalling, and scales rooms 1.5x horizontally', async () => {
+    const scene = new THREE.Scene();
+    const world = new NavWorld3D(scene);
+    const cm = new CombatManager(world, new EnemyAI(), scene, () => {}, {
+      reset: () => {},
+      spawnImpact: () => {},
+      spawnBolt: () => {},
+      spawnShockwave: () => {}
+    });
+
+    const res = cm.setupRoamArena('standard_patrol', { dungeonSize: '3x3', seed: 404 }, 1);
+    assert.ok(res.floor.rooms[0].footprintRadius >= 36, `Expected 1.5x enlarged room footprintRadius >= 36, got ${res.floor.rooms[0].footprintRadius}`);
+    assert.ok(res.floor.navCoveragePct >= 90);
+
+    const pod = cm.pods[0];
+    const striker = res.playerUnits[0];
+    await cm.beginRoamEncounter({
+      pod: { id: pod.id, units: pod.enemies },
+      opening: 'PREEMPTIVE',
+      struckEnemy: pod.enemies[0],
+      striker
+    });
+
+    // All engaged pod enemies must be marked inCombat & visible in FoW
+    for (const e of pod.enemies) {
+      if (!e.isDead()) {
+        assert.equal(e.inCombat, true);
+        assert.equal(e.mesh.visible, true);
+      }
+    }
+
+    const active = cm.activeUnit;
+    assert.ok(active, 'Active unit assigned after beginRoamEncounter');
+    const foot = { x: active.mesh.position.x, y: active.mesh.position.y - 0.9, z: active.mesh.position.z };
+    const destNode = world.nodes.find((n) => {
+      const d = Math.hypot(n.x - foot.x, n.z - foot.z);
+      return d >= 2.2 && d <= 6.0 && Math.abs(n.y - foot.y) <= 1.2 && world.isStraightPathWalkable(foot, n, 0.45);
+    });
+    assert.ok(destNode, 'Found walkable NavWorld3D node for combat move');
+
+    await cm.executeAction(active, {
+      type: 'move',
+      worldDestination: { x: destNode.x, y: destNode.y, z: destNode.z },
+      surfaceId: 'nav3d',
+      apCost: 0
+    });
+    assert.equal(cm.isBusy, false, 'isBusy must clear cleanly after continuous combat move');
+    assert.equal(active.hasMovedThisTurn, true);
+
+    await cm.executeAction(active, { type: 'wait' });
+    assert.equal(cm.isBusy, false, 'isBusy must clear cleanly after Wait');
+  });
 });
 
