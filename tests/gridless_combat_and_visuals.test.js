@@ -581,5 +581,57 @@ describe('Pure Gridless NavWorld3D Stitched Floor Combat, AI & Bridge Collapse',
     await cm.executeAction(active, { type: 'wait' });
     assert.equal(cm.isBusy, false, 'isBusy must clear cleanly after Wait');
   });
+
+  it('ends turn on combat actions while allowing item usage to continue the turn', async () => {
+    const scene = new THREE.Scene();
+    const world = new NavWorld3D(scene);
+    const cm = new CombatManager(world, new EnemyAI(), scene, () => {}, {
+      reset: () => {},
+      spawnImpact: () => {},
+      spawnBolt: () => {},
+      spawnShockwave: () => {},
+      spawnSlash: () => {},
+      spawnBeam: () => {},
+      spawnProjectile: async () => {},
+      spawnHitFlash: () => {},
+      spawnShieldHexFlash: () => {}
+    });
+
+    const res = cm.setupRoamArena('standard_patrol', { dungeonSize: '3x3', seed: 405 }, 1);
+    const pod = cm.pods[0];
+    const striker = res.playerUnits[0];
+    await cm.beginRoamEncounter({
+      pod: { id: pod.id, units: pod.enemies },
+      opening: 'PREEMPTIVE',
+      struckEnemy: pod.enemies[0],
+      striker
+    });
+
+    const active = cm.activeUnit;
+    const enemy = pod.enemies.find((e) => !e.isDead());
+    assert.ok(active && enemy, 'Active player and living enemy must exist');
+    active.satchelCharges = [{ id: 'coagulant_draught', count: 2, maxStack: 2 }];
+
+    // Using an item (consumable) should NOT end the unit's turn
+    await cm.executeAction(active, {
+      type: 'consumable',
+      consumableId: 'coagulant_draught',
+      targetCell: active.gridPos,
+      targetUnit: active
+    });
+    assert.equal(cm.activeUnit, active, 'Consumable item usage must not end the turn');
+    assert.equal(active.ap, 1, 'Consumable item usage should spend 1 AP');
+    assert.equal(cm.state, CombatState.PLAYER_INPUT);
+
+    // Performing a combat action (even 1 AP) MUST end the turn
+    await cm.executeAction(active, {
+      type: 'basic_attack',
+      attackId: active.getBasicProjectileId(),
+      targetUnit: enemy,
+      targetCell: enemy.gridPos
+    });
+    assert.notEqual(cm.activeUnit, active, 'Combat action must end the active unit turn');
+  });
 });
+
 

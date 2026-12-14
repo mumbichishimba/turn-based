@@ -2219,7 +2219,24 @@ export class CombatManager {
     this._notifyHud();
     if (this._checkBattleEnd()) return;
 
-    const turnDone = unit.isDead() || (unit.ap <= 0 && (unit.hasMovedThisTurn || action.type === 'wait'));
+    const isCombatAction =
+      action.type === 'basic_attack' ||
+      action.type === 'move_and_attack' ||
+      action.type === 'skill' ||
+      action.type === 'directional' ||
+      action.type === 'ultimate' ||
+      action.type === 'overwatch' ||
+      action.type === 'take_cover' ||
+      action.type === 'TAKE_COVER' ||
+      action.type === 'hunker';
+    const isSandboxInfinite =
+      this.damageLabMode &&
+      this.damageLabConfig.sandboxInfiniteAp &&
+      unit.data.faction === Faction.RADIANT;
+    const turnDone =
+      unit.isDead() ||
+      action.type === 'wait' ||
+      (!isSandboxInfinite && (isCombatAction || (unit.ap <= 0 && unit.hasMovedThisTurn)));
 
     if (unit.data.faction !== Faction.RADIANT && !unit.isDead() && turnDone) {
       await sleep(enemyActionPauseMs(action, true));
@@ -4753,7 +4770,7 @@ export class CombatManager {
       return;
     }
     let endedTurn = false;
-    while (!unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
+    while (!unit.isDead() && unit.ap > 0 && this.activeUnit === unit && this.state !== CombatState.BATTLE_END) {
       const action = this.enemyAI.chooseAction(unit, this.units, this.grid);
       const before = {
         ap: unit.ap,
@@ -4768,6 +4785,10 @@ export class CombatManager {
         wz: unit.mesh?.position?.z ?? 0
       };
       await this.executeAction(unit, action);
+      if (this.activeUnit !== unit) {
+        endedTurn = true;
+        break;
+      }
       const madeProgress =
         unit.ap !== before.ap ||
         unit.canMove !== before.canMove ||
