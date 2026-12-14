@@ -1062,12 +1062,16 @@ export class UnitController {
           : null;
         const wy = samp ? samp.y : (pt.y ?? 0);
         const segMs = Math.max(45, Math.min(340, Math.round((dist / speedMps) * 1000)));
-        await gsapPromise(this.mesh.position, {
-          x: pt.x,
-          y: wy + 0.9,
-          z: pt.z,
-          ease: 'none'
-        }, segMs);
+        await Promise.race([
+          gsapPromise(this.mesh.position, {
+            x: pt.x,
+            y: wy + 0.9,
+            z: pt.z,
+            ease: 'none'
+          }, segMs),
+          new Promise((resolve) => setTimeout(resolve, segMs + 250))
+        ]);
+        this.mesh.position.set(pt.x, wy + 0.9, pt.z);
       }
     } finally {
       this._isMovingAnim = false;

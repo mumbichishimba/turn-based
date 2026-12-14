@@ -2747,7 +2747,14 @@ if (typeof window !== 'undefined') {
     toggleDebug: (val) => (val === undefined ? debugOverlay?.toggle() : debugOverlay?.setEnabled(Boolean(val))),
     selectActionMode: (mode) => selectMode(mode),
     startCombatNow: async (opening = 'PREEMPTIVE', skipOverwatch = true) => {
-      const pod = patrolMgr.pods.find((p) => !p.defeated && p.units?.some((u) => !u.isDead()));
+      const lp = freeRoam.leader?.mesh?.position || { x: 0, z: 0 };
+      const candidates = patrolMgr.pods.filter((p) => !p.defeated && p.units?.some((u) => !u.isDead()));
+      candidates.sort((a, b) => {
+        const ua = a.units.find((u) => !u.isDead())?.mesh?.position || lp;
+        const ub = b.units.find((u) => !u.isDead())?.mesh?.position || lp;
+        return Math.hypot(ua.x - lp.x, ua.z - lp.z) - Math.hypot(ub.x - lp.x, ub.z - lp.z);
+      });
+      const pod = candidates[0];
       if (!pod) return false;
       await triggerCombatFromRoam({
         pod,

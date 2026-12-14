@@ -1477,7 +1477,16 @@ export class CombatManager {
     this.syncCoverAnchors();
     for (const player of players) player.ultimateUsesThisEncounter = 0;
 
-    // Snap all participating units to nearest unoccupied same-elevation grid cells
+    if (this.grid?.isNavWorld3D) {
+      for (const u of [...players, ...podEnemies]) {
+        if (!u?.mesh?.position) continue;
+        const rm = this.grid.getRoomAtWorldPos?.(u.mesh.position);
+        if (rm) rm.discovered = true;
+      }
+      this.grid._syncRoomVisibilityMeshes?.();
+    }
+
+    // Snap all participating units to nearest unoccupied positions
     await this._snapUnitsToNearestFreeCells([...players, ...podEnemies]);
 
     this.timeline = [];
@@ -1524,7 +1533,8 @@ export class CombatManager {
     const shatterPenalty = anyShattered ? 20 : 0;
     sortedEnemies.forEach((e, idx) => {
       if (e.isDead()) return;
-      e.setVisibleInFoW(this.fowDisabled || this.grid.isCellVisible(e.gridPos.x, e.gridPos.y));
+      e.inCombat = true;
+      e.setVisibleInFoW(true);
       const spdTerm = Math.max(0, Math.round(1000 / e.spd) - 8);
       let at;
       if (opening === 'PREEMPTIVE') {
@@ -1544,10 +1554,61 @@ export class CombatManager {
     }
 
     this._refreshVisibility();
+    for (const e of podEnemies) {
+      if (!e.isDead()) e.setVisibleInFoW(true);
+    }
     this.advanceATBar();
   }
 
   async _scatterSquadForCover(players, striker, enemies) {
+    if (this.grid?.isNavWorld3D) {
+      const enemyPos = enemies[0]?.mesh?.position;
+      if (!enemyPos) return;
+      const anchors = (this.coverAnchors || []).filter((a) => a && !a.destroyed && a.snapPosition);
+      if (!anchors.length) return;
+
+      const moves = [];
+      const claimedIds = new Set();
+      for (const u of players) {
+        if (u.isDead() || u === striker || !u.mesh?.position) continue;
+        const maxM = Math.min(8.0, u.getMaxMoveMeters?.(this.hazardZones) ?? 8.0);
+        let bestAnchor = null;
+        let bestScore = -Infinity;
+        for (const a of anchors) {
+          if (claimedIds.has(a.id)) continue;
+          const d = Math.hypot(a.snapPosition.x - u.mesh.position.x, a.snapPosition.z - u.mesh.position.z);
+          if (d < 0.8 || d > maxM) continue;
+          if (Math.abs((a.snapPosition.y ?? 0) - (u.mesh.position.y - 0.9)) > 2.4) continue;
+          const toThreatX = enemyPos.x - a.snapPosition.x;
+          const toThreatZ = enemyPos.z - a.snapPosition.z;
+          const len = Math.hypot(toThreatX, toThreatZ) || 1;
+          const dot = ((a.outwardNormal?.x ?? 0) * toThreatX + (a.outwardNormal?.z ?? 0) * toThreatZ) / len;
+          const covBonus = a.coverType === 'HIGH' ? 12 : 8;
+          const score = covBonus + dot * 8 - d * 0.4;
+          if (score > bestScore) {
+            bestScore = score;
+            bestAnchor = a;
+          }
+        }
+        if (bestAnchor) {
+          const nav = this.grid.findNavPath(u.mesh.position, bestAnchor.snapPosition, {
+            maxMeters: maxM,
+            unitRadius: u.bodyRadius ?? 0.45
+          });
+          if (nav.reachable && nav.points.length >= 2) {
+            claimedIds.add(bestAnchor.id);
+            this._emitFloat(u.mesh.position.clone(), 'COVER!', 'shield');
+            moves.push(u.moveAlongWorldPath(nav.points));
+          }
+        }
+      }
+      if (moves.length > 0) {
+        this._log('Preemptive advantage! Squad scatters for cover.', 'player');
+        await Promise.all(moves);
+      }
+      return;
+    }
+
     const enemyAnchor = enemies[0]?.gridPos;
     if (!enemyAnchor) return;
 
@@ -1591,6 +1652,22 @@ export class CombatManager {
   }
 
   async _snapUnitsToNearestFreeCells(unitList) {
+    if (this.grid?.isNavWorld3D) {
+      const placed = [];
+      for (const u of unitList) {
+        if (u.isDead() || !u.mesh?.position) continue;
+        const cur = { x: u.mesh.position.x, y: Math.max(0, u.mesh.position.y - 0.9), z: u.mesh.position.z };
+        const sep = resolveContinuousUnitCollision(cur, u.bodyRadius ?? 0.45, placed, this.grid, 'nav3d');
+        const samp = this.grid.sampleWalkableSurface(sep.x, sep.z, cur.y, 2.5);
+        const wy = samp ? samp.y : cur.y;
+        u.mesh.position.set(sep.x, wy + 0.9, sep.z);
+        u.surfaceId = 'nav3d';
+        u.gridPos = this.grid.worldToGrid(u.mesh.position);
+        placed.push(u);
+      }
+      return;
+    }
+
     if (typeof this.grid.clearAllOccupants === 'function') {
       this.grid.clearAllOccupants();
     } else {
@@ -4627,9 +4704,11 @@ export class CombatManager {
     this.grid.recomputeVisibility(players);
     for (const u of this.units) {
       if (u.data.faction === Faction.MAGITECH_AI && !u.isDead()) {
-        const visible = this.grid.isNavWorld3D
-          ? this.grid.isWorldPosVisible(u.mesh.position)
-          : this.grid.isCellVisible(u.gridPos.x, u.gridPos.y);
+        const visible = u.inCombat || (
+          this.grid.isNavWorld3D
+            ? this.grid.isWorldPosVisible(u.mesh.position)
+            : this.grid.isCellVisible(u.gridPos.x, u.gridPos.y)
+        );
         u.setVisibleInFoW(visible);
       }
     }
@@ -4684,7 +4763,9 @@ export class CombatManager {
         turnActionDelay: unit.turnActionDelay,
         hasZeroApAvailable: unit.hasZeroApAvailable,
         x: unit.gridPos.x,
-        y: unit.gridPos.y
+        y: unit.gridPos.y,
+        wx: unit.mesh?.position?.x ?? 0,
+        wz: unit.mesh?.position?.z ?? 0
       };
       await this.executeAction(unit, action);
       const madeProgress =
@@ -4695,7 +4776,8 @@ export class CombatManager {
         unit.turnActionDelay !== before.turnActionDelay ||
         unit.hasZeroApAvailable !== before.hasZeroApAvailable ||
         unit.gridPos.x !== before.x ||
-        unit.gridPos.y !== before.y;
+        unit.gridPos.y !== before.y ||
+        Math.hypot((unit.mesh?.position?.x ?? 0) - before.wx, (unit.mesh?.position?.z ?? 0) - before.wz) >= 0.2;
       if (!madeProgress && !unit.isDead() && unit.ap > 0 && this.state !== CombatState.BATTLE_END) {
         this._log(`${unit.data.name}'s ${action.type || 'unknown'} action made no progress; ending its turn.`, 'system');
         unit.canMove = false;
