@@ -173,7 +173,7 @@ export class RoomViewer {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x26354d);
-    this.scene.fog = new THREE.FogExp2(0x26354d, 0.00085);
+    this.scene.fog = new THREE.FogExp2(0x26354d, 0.0024);
 
     this.camera = new THREE.PerspectiveCamera(42, w / h, 0.5, 1400);
     this.camera.position.set(36, 30, 36);

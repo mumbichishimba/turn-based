@@ -185,7 +185,7 @@ export class SceneController {
   setLightingPreset(mode = 'dungeon') {
     if (mode === 'town_hub') {
       this.scene.background.setHex(0xc5dde4);
-      this.scene.fog = new THREE.FogExp2(0xc5dde4, 0.00085);
+      this.scene.fog = new THREE.FogExp2(0xc5dde4, 0.0018);
       if (this.ambientLight) {
         this.ambientLight.color.setHex(0xf8fbff);
         this.ambientLight.intensity = 0.92;
@@ -212,7 +212,7 @@ export class SceneController {
       this.renderer.toneMappingExposure = 1.38;
     } else {
       this.scene.background.setHex(0x2b3f5e);
-      this.scene.fog = new THREE.FogExp2(0x2b3f5e, 0.00085);
+      this.scene.fog = new THREE.FogExp2(0x2b3f5e, 0.0038);
       if (this.ambientLight) {
         this.ambientLight.color.setHex(0xf8fbff);
         this.ambientLight.intensity = 1.15;
