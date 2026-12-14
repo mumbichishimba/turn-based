@@ -567,7 +567,8 @@ export class ShowcasePbrEngine {
       mossAmount: Number(initialOpts.mossAmount ?? 0.45),
       rockKind: initialOpts.rockKind || 'randomized',
       floorKind: initialOpts.floorKind || 'polygonal_pavers',
-      viewMode: initialOpts.viewMode || 'pbr'
+      viewMode: initialOpts.viewMode || 'pbr',
+      texturesEnabled: initialOpts.texturesEnabled !== undefined ? Boolean(initialOpts.texturesEnabled) : true
     };
 
     this.activeTextures = [];
@@ -612,12 +613,29 @@ export class ShowcasePbrEngine {
     }
   }
 
+  setTexturesEnabled(enabled) {
+    this.state.texturesEnabled = Boolean(enabled);
+    this.applyViewMode(this.state.viewMode);
+    return this.state.texturesEnabled;
+  }
+
   applyViewMode(mode = 'pbr') {
     this.state.viewMode = ['pbr', 'depth', 'normal'].includes(mode) ? mode : 'pbr';
+    const useTextures = this.state.texturesEnabled !== false;
     for (const m of this._allManagedMats()) {
       if (!m?.userData?.pbrMaps) continue;
       const pm = m.userData.pbrMaps;
-      if (this.state.viewMode === 'depth' && pm.depthMap) {
+      if (!useTextures) {
+        m.map = null;
+        m.normalMap = null;
+        m.roughnessMap = null;
+        m.color.setHex(pm.tint);
+      } else if (pm.isAuxNormalOnly) {
+        m.map = null;
+        m.normalMap = pm.normalMap ?? null;
+        m.roughnessMap = null;
+        m.color.setHex(pm.tint);
+      } else if (this.state.viewMode === 'depth' && pm.depthMap) {
         m.map = pm.depthMap;
         m.normalMap = null;
         m.roughnessMap = null;
@@ -750,6 +768,8 @@ export class ShowcasePbrEngine {
 
     const metalNorm = this._trackTex(buildNormalMapTexture(metalField.h, S, 4.2));
     for (const m of [this.mats.gold, this.mats.brass, this.mats.copper, this.mats.iron]) {
+      if (m.userData.baseTint === undefined) m.userData.baseTint = m.color.getHex();
+      m.userData.pbrMaps = { map: null, normalMap: metalNorm, depthMap: null, roughnessMap: null, tint: m.userData.baseTint, isAuxNormalOnly: true };
       m.normalMap = metalNorm;
       m.needsUpdate = true;
     }
@@ -757,6 +777,8 @@ export class ShowcasePbrEngine {
     const waterNorm = this._trackTex(buildNormalMapTexture(waterField.h, S, 3.8));
     if (waterNorm) this.scrollingNormals.push(waterNorm);
     for (const m of [this.mats.waterChannel, this.mats.waterfall, this.mats.riftViolet, this.mats.lavaGlow, this.mats.acidGreen]) {
+      if (m.userData.baseTint === undefined) m.userData.baseTint = m.color.getHex();
+      m.userData.pbrMaps = { map: null, normalMap: waterNorm, depthMap: null, roughnessMap: null, tint: m.userData.baseTint, isAuxNormalOnly: true };
       m.normalMap = waterNorm;
       m.needsUpdate = true;
     }

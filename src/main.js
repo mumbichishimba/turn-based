@@ -2284,6 +2284,23 @@ btnFowToggle?.addEventListener('click', toggleFogOfWar);
 const pbrStudioDrawer = document.getElementById('pbr-studio-drawer');
 const btnPbrStudio = document.getElementById('btn-pbr-studio');
 const btnPbrStudioDrawer = document.getElementById('btn-pbr-studio-drawer');
+const btnTexturesToggle = document.getElementById('btn-textures-toggle');
+const chkPbrTextures = document.getElementById('pbr-textures-enabled');
+let texturesEnabled = true;
+
+function setTexturesEnabled(next) {
+  texturesEnabled = Boolean(next);
+  sceneCtrl.navWorld?.pbr?.setTexturesEnabled?.(texturesEnabled);
+  roomViewer?.pbr?.setTexturesEnabled?.(texturesEnabled);
+  if (btnTexturesToggle) {
+    btnTexturesToggle.textContent = `Textures: ${texturesEnabled ? 'On' : 'Off'}`;
+    btnTexturesToggle.classList.toggle('is-active', !texturesEnabled);
+  }
+  if (chkPbrTextures) chkPbrTextures.checked = texturesEnabled;
+}
+
+btnTexturesToggle?.addEventListener('click', () => setTexturesEnabled(!texturesEnabled));
+chkPbrTextures?.addEventListener('change', (e) => setTexturesEnabled(Boolean(e.target.checked)));
 
 function syncPbrStudioFromWorld() {
   const world = sceneCtrl.navWorld;
@@ -2298,6 +2315,12 @@ function syncPbrStudioFromWorld() {
   pbrStudioDrawer.querySelectorAll('[data-pbr-view]').forEach((b) => {
     b.classList.toggle('is-active', b.dataset.pbrView === (st.viewMode || 'pbr'));
   });
+  const texOn = st.texturesEnabled !== false;
+  if (chkPbrTextures) chkPbrTextures.checked = texOn;
+  if (btnTexturesToggle) {
+    btnTexturesToggle.textContent = `Textures: ${texOn ? 'On' : 'Off'}`;
+    btnTexturesToggle.classList.toggle('is-active', !texOn);
+  }
   const setSlider = (id, valId, val, fixed = 2) => {
     const el = document.getElementById(id);
     const vEl = document.getElementById(valId);
@@ -2745,6 +2768,7 @@ if (typeof window !== 'undefined') {
       refreshFreeRoamHud();
     },
     toggleDebug: (val) => (val === undefined ? debugOverlay?.toggle() : debugOverlay?.setEnabled(Boolean(val))),
+    setTexturesEnabled: (val) => setTexturesEnabled(val === undefined ? !texturesEnabled : val),
     selectActionMode: (mode) => selectMode(mode),
     startCombatNow: async (opening = 'PREEMPTIVE', skipOverwatch = true) => {
       const lp = freeRoam.leader?.mesh?.position || { x: 0, z: 0 };

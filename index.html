@@ -63,6 +63,7 @@
           <button id="btn-new-map" class="drawer-btn" type="button">New Map</button>
           <button id="btn-fow-toggle" class="drawer-btn" type="button" title="Toggle Fog of War [G]">FoW: On</button>
           <button id="btn-sfx-toggle" class="drawer-btn" type="button" title="Toggle Procedural SFX">SFX: On</button>
+          <button id="btn-textures-toggle" class="drawer-btn" type="button" title="Toggle Surface Textures (Maintains Theme Colors)">Textures: On</button>
         </div>
         <div class="drawer-hotkeys">Q/E Rotate · L Layer · G FoW · F1 Overlay · F9 Debug</div>
       </aside>
@@ -104,6 +105,10 @@
               <button class="slice-pill" data-pbr-view="normal" type="button">Normal</button>
             </div>
           </div>
+          <label class="pbr-check-row">
+            <input id="pbr-textures-enabled" type="checkbox" checked />
+            <span>Enable Surface Textures</span>
+          </label>
           <label class="pbr-slider-row">
             <span>Normal Strength <b id="pbr-normal-val">2.0</b></span>
             <input id="pbr-normal" type="range" min="0.5" max="4.0" step="0.1" value="2.0" />

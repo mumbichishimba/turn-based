@@ -25,6 +25,42 @@ describe('ShowcasePbrEngine & Pure Gridless NavWorld3D', () => {
     assert.equal(engine.state.viewMode, 'depth');
     engine.applyViewMode('pbr');
     assert.equal(engine.state.viewMode, 'pbr');
+
+    // Texture toggle clears maps while maintaining exact material colors
+    const fakeTex = new THREE.Texture();
+    const flagColorBefore = engine.mats.flagstone.color.getHex();
+    const grassColorBefore = engine.mats.grass.color.getHex();
+    engine.mats.flagstone.userData.pbrMaps = {
+      map: fakeTex,
+      normalMap: fakeTex,
+      depthMap: fakeTex,
+      roughnessMap: fakeTex,
+      tint: flagColorBefore
+    };
+    engine.mats.grass.userData.pbrMaps = {
+      map: fakeTex,
+      normalMap: fakeTex,
+      depthMap: fakeTex,
+      roughnessMap: fakeTex,
+      tint: grassColorBefore
+    };
+
+    engine.setTexturesEnabled(false);
+    assert.equal(engine.state.texturesEnabled, false);
+    assert.equal(engine.mats.flagstone.map, null);
+    assert.equal(engine.mats.flagstone.normalMap, null);
+    assert.equal(engine.mats.flagstone.roughnessMap, null);
+    assert.equal(engine.mats.flagstone.color.getHex(), flagColorBefore);
+    assert.equal(engine.mats.grass.map, null);
+    assert.equal(engine.mats.grass.color.getHex(), grassColorBefore);
+
+    engine.setTexturesEnabled(true);
+    assert.equal(engine.state.texturesEnabled, true);
+    assert.equal(engine.mats.flagstone.map, fakeTex);
+    assert.equal(engine.mats.flagstone.normalMap, fakeTex);
+    assert.equal(engine.mats.flagstone.roughnessMap, fakeTex);
+    assert.equal(engine.mats.flagstone.color.getHex(), flagColorBefore);
+    fakeTex.dispose();
   });
 
   it('samples over-and-under decks, bridges, and stair ramps accurately with zero height conflict', () => {
