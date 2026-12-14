@@ -19,6 +19,7 @@ export function createRoomStampHelpers(world, container, ctx) {
   const pbrState = world.pbr.state;
   const boxG = world.sharedGeos.box;
   const roomId = ctx.roomIndex ?? -1;
+  const s = ctx.xzScale ?? 1.0;
 
   const reg = (m, tier = 0) => {
     container.add(m);
@@ -26,7 +27,7 @@ export function createRoomStampHelpers(world, container, ctx) {
     return m;
   };
 
-  const registerObstacle = (x, z, hw, hd, yMin, yMax, optsOrShape = 'box', mesh = null) => {
+  const _registerObstacleRaw = (x, z, hw, hd, yMin, yMax, optsOrShape = 'box', mesh = null) => {
     const baseOpts = typeof optsOrShape === 'string' ? { shape: optsOrShape } : (optsOrShape || {});
     return world.registerObstacle(x, z, hw, hd, yMin, yMax, {
       ...baseOpts,
@@ -35,6 +36,9 @@ export function createRoomStampHelpers(world, container, ctx) {
     });
   };
 
+  const registerObstacle = (x, z, hw, hd, yMin, yMax, optsOrShape = 'box', mesh = null) =>
+    _registerObstacleRaw(x * s, z * s, hw * s, hd * s, yMin, yMax, optsOrShape, mesh);
+
   const tagWalkable = (mesh, kind, bridgeId = null) => {
     mesh.userData.navSurface = { kind, roomId, bridgeId };
     world.walkableMeshes.push(mesh);
@@ -42,7 +46,8 @@ export function createRoomStampHelpers(world, container, ctx) {
 
   const addTacticalGridRuler = (size = 46, y = -3.5) => {
     if (ctx.isStamp) return;
-    const grid = new THREE.GridHelper(size, Math.round(size / 2), 0x38bdf8, 0x1e293b);
+    const sz = size * s;
+    const grid = new THREE.GridHelper(sz, Math.round(sz / 2), 0x38bdf8, 0x1e293b);
     grid.position.y = y;
     grid.material.transparent = true;
     grid.material.opacity = 0.28;
@@ -50,6 +55,10 @@ export function createRoomStampHelpers(world, container, ctx) {
   };
 
   const addDeck = (w, d, x, y, z, thickness = 1.2, withCliffSkirt = true, mat = MATS.flagstone, nav = true) => {
+    w *= s;
+    d *= s;
+    x *= s;
+    z *= s;
     const g = new THREE.Group();
     const slab = new THREE.Mesh(boxG, mat);
     slab.scale.set(w, thickness, d);
@@ -166,6 +175,7 @@ export function createRoomStampHelpers(world, container, ctx) {
   };
 
   const addParapetWall = (x1, z1, x2, z2, y, h = 1.6, crenellated = true, blocksNav = true) => {
+    x1 *= s; z1 *= s; x2 *= s; z2 *= s;
     const dx = x2 - x1;
     const dz = z2 - z1;
     const len = Math.hypot(dx, dz);
@@ -196,6 +206,7 @@ export function createRoomStampHelpers(world, container, ctx) {
   };
 
   const addArchway = (x, y, z, rotY = 0, width = 3.2, height = 3.8) => {
+    x *= s; z *= s; width *= s;
     const g = new THREE.Group();
     g.position.set(x, y, z);
     g.rotation.y = rotY;
@@ -215,13 +226,15 @@ export function createRoomStampHelpers(world, container, ctx) {
     lintel.castShadow = true;
     g.add(lintel);
     const arch = new THREE.Mesh(new THREE.TorusGeometry(width * 0.5, 0.26, 8, 16, Math.PI), MATS.trim);
-    arch.position.set(0, height - width * 0.35, 0);
+    arch.position.set(0, height - width * 0.24, 0);
     g.add(arch);
     reg(g, y + 1.5);
     return g;
   };
 
   const addStairFlight = (x1, y1, z1, x2, y2, z2, width = 2.6, steps = 8) => {
+    x1 *= s; z1 *= s; x2 *= s; z2 *= s; width *= s;
+    steps = Math.max(steps, Math.round(steps * s));
     const g = new THREE.Group();
     const dx = x2 - x1;
     const dy = y2 - y1;
@@ -249,6 +262,7 @@ export function createRoomStampHelpers(world, container, ctx) {
   };
 
   const addBridge = (x1, z1, x2, z2, y, width = 2.8, style = 'wood', opts = {}) => {
+    x1 *= s; z1 *= s; x2 *= s; z2 *= s; width *= s;
     const g = new THREE.Group();
     const dx = x2 - x1;
     const dz = z2 - z1;
@@ -329,6 +343,7 @@ export function createRoomStampHelpers(world, container, ctx) {
   };
 
   const addBrazier = (x, y, z, withLight = false) => {
+    x *= s; z *= s;
     const g = new THREE.Group();
     g.position.set(x, y, z);
     const ped = new THREE.Mesh(world.sharedGeos.brazierPed, MATS.iron);
@@ -344,12 +359,13 @@ export function createRoomStampHelpers(world, container, ctx) {
     if (withLight) {
       world.addLightAnchor(x, y + 2.0, z, 0xfb923c, 1.4, 18);
     }
-    registerObstacle(x, z, 0.8, 0.8, y, y + 2.0, { tier: 'LOW', destructible: false, mesh: g });
+    _registerObstacleRaw(x, z, 0.8, 0.8, y, y + 2.0, { tier: 'LOW', destructible: false, mesh: g });
     reg(g, y);
     return g;
   };
 
   const addCrystalCluster = (x, y, z, scale = 1.0, isViolet = false) => {
+    x *= s; z *= s;
     const g = new THREE.Group();
     g.position.set(x, y, z);
     const mat = isViolet ? MATS.crystalViolet : MATS.crystalCyan;
@@ -366,15 +382,15 @@ export function createRoomStampHelpers(world, container, ctx) {
       g.add(m);
     }
     if (y >= 0) {
-      registerObstacle(x, z, 0.9 * scale, 0.9 * scale, y, y + 2.0 * scale, { tier: 'HIGH', destructible: false, mesh: g });
+      _registerObstacleRaw(x, z, 0.9 * scale, 0.9 * scale, y, y + 2.0 * scale, { tier: 'HIGH', destructible: false, mesh: g });
     }
     reg(g, y);
     return g;
   };
 
   const addWaterfallRibbon = (x, topY, z, height = 7.5, width = 2.6, rotY = 0) => {
-    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), MATS.waterfall);
-    mesh.position.set(x, topY - height * 0.5, z);
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width * s, height), MATS.waterfall);
+    mesh.position.set(x * s, topY - height * 0.5, z * s);
     mesh.rotation.y = rotY;
     reg(mesh, Math.min(4, topY));
     world.animatedWaterfalls.push(mesh);
@@ -382,6 +398,7 @@ export function createRoomStampHelpers(world, container, ctx) {
   };
 
   const addSupplyCrateCluster = (x, y, z) => {
+    x *= s; z *= s;
     const g = new THREE.Group();
     g.position.set(x, y, z);
     const c1 = new THREE.Mesh(world.sharedGeos.crateA, MATS.wood);
@@ -395,12 +412,13 @@ export function createRoomStampHelpers(world, container, ctx) {
     const bar = new THREE.Mesh(world.sharedGeos.barrel, MATS.wood);
     bar.position.set(-0.85, 0.525, 0.5);
     g.add(bar);
-    registerObstacle(x, z, 1.4, 1.2, y, y + 1.5, { tier: 'LOW', destructible: true, mesh: g });
+    _registerObstacleRaw(x, z, 1.4, 1.2, y, y + 1.5, { tier: 'LOW', destructible: true, mesh: g });
     reg(g, y);
     return g;
   };
 
   const addGuardianStatue = (x, y, z, rotY = 0) => {
+    x *= s; z *= s;
     const g = new THREE.Group();
     g.position.set(x, y, z);
     g.rotation.y = rotY;
@@ -419,15 +437,15 @@ export function createRoomStampHelpers(world, container, ctx) {
     bl.scale.set(0.16, 2.6, 0.35);
     bl.position.set(0, 2.2, 0.65);
     g.add(bl);
-    registerObstacle(x, z, 1.0, 1.0, y, y + 4.0, { tier: 'HIGH', destructible: false, mesh: g });
+    _registerObstacleRaw(x, z, 1.0, 1.0, y, y + 4.0, { tier: 'HIGH', destructible: false, mesh: g });
     reg(g, y + 2);
     return g;
   };
 
   const box = (w, h, d, x, y, z, mat, tier = y, ry = 0, cast = true) => {
     const m = new THREE.Mesh(boxG, mat);
-    m.scale.set(w, h, d);
-    m.position.set(x, y + h / 2, z);
+    m.scale.set(w * s, h, d * s);
+    m.position.set(x * s, y + h / 2, z * s);
     m.rotation.y = ry;
     m.castShadow = cast;
     m.receiveShadow = true;
@@ -435,24 +453,24 @@ export function createRoomStampHelpers(world, container, ctx) {
   };
 
   const cyl = (rt, rb, h, x, y, z, mat, seg = 16, tier = y) => {
-    const m = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), mat);
-    m.position.set(x, y + h / 2, z);
+    const m = new THREE.Mesh(new THREE.CylinderGeometry(rt * s, rb * s, h, seg), mat);
+    m.position.set(x * s, y + h / 2, z * s);
     m.castShadow = true;
     m.receiveShadow = true;
     return reg(m, tier);
   };
 
   const cone = (r, h, x, y, z, mat, seg = 6, tier = y, ry = 0) => {
-    const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, seg), mat);
-    m.position.set(x, y + h / 2, z);
+    const m = new THREE.Mesh(new THREE.ConeGeometry(r * s, h, seg), mat);
+    m.position.set(x * s, y + h / 2, z * s);
     m.rotation.y = ry;
     m.castShadow = true;
     return reg(m, tier);
   };
 
   const beam = (x1, y1, z1, x2, y2, z2, r, mat, tier = Math.max(y1, y2)) => {
-    const a = new THREE.Vector3(x1, y1, z1);
-    const b = new THREE.Vector3(x2, y2, z2);
+    const a = new THREE.Vector3(x1 * s, y1, z1 * s);
+    const b = new THREE.Vector3(x2 * s, y2, z2 * s);
     const len = a.distanceTo(b);
     const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 6), mat);
     m.position.copy(a).add(b).multiplyScalar(0.5);
@@ -473,12 +491,12 @@ export function createRoomStampHelpers(world, container, ctx) {
 
   const registerDisc = (mesh, x, y, z, r) => {
     tagWalkable(mesh, 'disc');
-    world.discs.push({ x, y, z, r, roomId });
+    world.discs.push({ x: x * s, y, z: z * s, r: r * s, roomId });
   };
 
   const finalizeRoom = (portals, fallbackWaypoints = [], stepSize = 2.0) => {
-    ctx.portals = portals.map((p) => ({ ...p, roomId }));
-    ctx.fallbackWaypoints = fallbackWaypoints.slice();
+    ctx.portals = portals.map((p) => ({ ...p, x: p.x * s, z: p.z * s, roomId }));
+    ctx.fallbackWaypoints = fallbackWaypoints.map(([wx, wy, wz]) => [wx * s, wy, wz * s]);
     ctx.stepSize = stepSize;
   };
 
@@ -1591,6 +1609,7 @@ export const SHOWCASE_ROOM_LIST = Object.freeze(Object.values(SHOWCASE_ROOMS));
 
 export function stampRoomIntoWorld(world, roomId, ox = 0, oy = 0, oz = 0, roomIndex = 0, opts = {}) {
   const entry = SHOWCASE_ROOMS[roomId] || SHOWCASE_ROOMS.room01;
+  const xzScale = entry.id === 'room08' ? 1.0 : (opts.xzScale ?? 1.5);
   const wrapper = new THREE.Group();
   wrapper.position.set(ox, oy, oz);
   world.geometryGroup.add(wrapper);
@@ -1608,6 +1627,7 @@ export function stampRoomIntoWorld(world, roomId, ox = 0, oy = 0, oz = 0, roomIn
     ox,
     oy,
     oz,
+    xzScale,
     isStamp: Boolean(opts.isStamp),
     portals: [],
     fallbackWaypoints: [],
@@ -1670,9 +1690,10 @@ export function stampRoomIntoWorld(world, roomId, ox = 0, oy = 0, oz = 0, roomIn
 
   const localHazards = (entry.initialHazards || []).map((hz) => ({
     ...hz,
-    x: hz.x + ox,
+    x: hz.x * xzScale + ox,
     y: hz.y + oy,
-    z: hz.z + oz
+    z: hz.z * xzScale + oz,
+    radiusMeters: (hz.radiusMeters || 2.8) * Math.min(1.25, xzScale)
   }));
 
   return {
@@ -1682,7 +1703,7 @@ export function stampRoomIntoWorld(world, roomId, ox = 0, oy = 0, oz = 0, roomIn
     title: entry.title,
     desc: entry.desc,
     category: entry.category,
-    footprintRadius: entry.footprintRadius || 25,
+    footprintRadius: Math.round((entry.footprintRadius || 25) * xzScale),
     ox,
     oy,
     oz,

@@ -629,12 +629,13 @@ export function buildShowcaseDungeonFloor(world, options = {}) {
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
 
-  // Ensure sufficient spacing pitch so large rooms (e.g. Ziggurat 56m / Observatory 60m) never overlap adjacent slots
+  // Ensure sufficient spacing pitch so enlarged 1.5x rooms (e.g. Ziggurat ~86m / Observatory ~93m) never overlap adjacent slots
+  const roomScale = options.roomScale ?? 1.5;
   const chosenRoomIds = Array.from({ length: roomCount }, (_, idx) => (
     options.customOverrides?.[idx] || pool[idx % pool.length]
   ));
-  const maxFootprintR = Math.max(...chosenRoomIds.map((id) => SHOWCASE_ROOMS[id]?.footprintRadius || 25));
-  const pitch = Math.max(Number(options.pitch ?? 68), maxFootprintR * 2 + 12);
+  const maxFootprintR = Math.max(...chosenRoomIds.map((id) => Math.round((SHOWCASE_ROOMS[id]?.footprintRadius || 25) * roomScale)));
+  const pitch = Math.max(Number(options.pitch ?? 102), maxFootprintR * 2 + 16);
 
   const { slots, edges } = generateFloorTopologySlots(roomCount, topology, extraLoops, rng);
   let sumX = 0;
@@ -652,7 +653,7 @@ export function buildShowcaseDungeonFloor(world, options = {}) {
     const oy = elevVariance > 0 && idx > 0
       ? (Math.floor(rng() * 3) - 1) * (elevVariance * 0.5)
       : 0;
-    const room = stampRoomIntoWorld(world, chosenRoomIds[idx], ox, oy, oz, idx, { isStamp: true });
+    const room = stampRoomIntoWorld(world, chosenRoomIds[idx], ox, oy, oz, idx, { isStamp: true, xzScale: roomScale });
     world.rooms.push(room);
     world.roomById.set(room.id, room);
     return room;
@@ -853,13 +854,14 @@ export function buildSingleShowcaseRoomPlayable(world, roomId = 'room01', option
     : (floorType?.pbrTheme || 'classic');
   world.pbr.rebuildTextures(resolvedTheme, Math.floor(rng() * 10000) + 101);
 
-  const room = stampRoomIntoWorld(world, entry.id, 0, 0, 0, 0, { isStamp: false });
+  const roomScale = options.roomScale ?? 1.5;
+  const room = stampRoomIntoWorld(world, entry.id, 0, 0, 0, 0, { isStamp: false, xzScale: roomScale });
   room.role = 'START';
   room.discovered = true;
   world.rooms.push(room);
   world.roomById.set(0, room);
 
-  const r = (room.footprintRadius || 28) + 8;
+  const r = (room.footprintRadius || 38) + 8;
   world.worldBounds = { minX: -r, maxX: r, minZ: -r, maxZ: r };
 
   world.portals = room.portals.map((p) => ({ ...p }));

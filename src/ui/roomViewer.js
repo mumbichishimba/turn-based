@@ -354,11 +354,11 @@ export class RoomViewer {
 
     if (this.titleEl) this.titleEl.textContent = entry.title || entry.label;
     if (this.metaEl) {
-      this.metaEl.textContent = `${entry.category} · ${(entry.footprintRadius || 24) * 2}m Span · NavGraph ${res.navCoveragePct}% (${res.navNodeCount} nodes)`;
+      this.metaEl.textContent = `${entry.category} · ${Math.round((res.rooms?.[0]?.footprintRadius || entry.footprintRadius || 36) * 2)}m Span · NavGraph ${res.navCoveragePct}% (${res.navNodeCount} nodes)`;
     }
     if (this.descEl) this.descEl.textContent = entry.desc || '';
 
-    const k = entry.k || 1.0;
+    const k = (entry.k || 1.0) * (entry.id === 'room08' ? 1.0 : 1.35);
     const dist = 42 * k;
     this.controls.target.set(0, 3.0, 0);
     this.camera.position.set(dist, dist * 0.78, dist);
