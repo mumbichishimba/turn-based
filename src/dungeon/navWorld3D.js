@@ -87,11 +87,12 @@ export class NavWorld3D {
     this.routeGroup = new THREE.Group();
     this.navDebugGroup = new THREE.Group();
     this.lightPoolGroup = new THREE.Group();
+    this.fogGroup = new THREE.Group();
     this.navDebugEnabled = false;
     this.navDebugGroup.visible = false;
 
     if (this.scene?.add) {
-      this.scene.add(this.geometryGroup, this.vfxGroup, this.routeGroup, this.navDebugGroup, this.lightPoolGroup);
+      this.scene.add(this.geometryGroup, this.vfxGroup, this.routeGroup, this.navDebugGroup, this.lightPoolGroup, this.fogGroup);
     }
 
     // Shared reusable geometries (kept alive across floor rebuilds for fast stamping & low GC)
@@ -141,6 +142,7 @@ export class NavWorld3D {
     this._clearGroup(this.vfxGroup);
     this._clearGroup(this.routeGroup);
     this._clearGroup(this.navDebugGroup);
+    this._clearGroup(this.fogGroup);
 
     this.decks = [];
     this.discs = [];
@@ -1600,18 +1602,50 @@ export class NavWorld3D {
       for (const rm of this.rooms) {
         if (rm.discovered) continue;
         const dCenter = Math.hypot(up.x - rm.ox, up.z - rm.oz);
-        if (dCenter <= (rm.footprintRadius ?? 28) + 12) {
+        if (dCenter <= Math.max(12, (rm.footprintRadius ?? 28) * 0.85)) {
           rm.discovered = true;
         }
       }
     }
 
-    // Also keep 1-hop connected rooms visible as architectural silhouette neighbors while leaving `discovered` false for Fog of War gameplay
+    // Also keep 1-hop connected rooms visible as architectural silhouette neighbors while shrouding undiscovered rooms in 3D Fog of War
     this._syncRoomVisibilityMeshes();
   }
 
+  _ensureRoomFogShroud(r) {
+    if (r.fogShroudMesh) return r.fogShroudMesh;
+    const roomDecks = this.decks.filter((d) => d.roomId === r.id);
+    let minY = r.baseY ?? 0;
+    let maxY = minY + 8;
+    for (const d of roomDecks) {
+      if (d.y < minY) minY = d.y;
+      if (d.y + 8 > maxY) maxY = d.y + 8;
+    }
+    const rad = Math.max(22, (r.footprintRadius ?? 30) * 1.05);
+    const height = Math.max(12, maxY - minY + 4);
+    const midY = (minY + maxY) * 0.5;
+    const geo = new THREE.CylinderGeometry(rad * 0.94, rad * 1.04, height, 20);
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x0b1324,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide
+    });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.position.set(r.ox, midY, r.oz);
+    mesh.renderOrder = 2;
+    this.fogGroup.add(mesh);
+    r.fogShroudMesh = mesh;
+    return mesh;
+  }
+
   _syncRoomVisibilityMeshes() {
-    if (!this.rooms.length) return;
+    if (!this.rooms.length) {
+      if (this.fogGroup) this.fogGroup.visible = false;
+      return;
+    }
+    if (this.fogGroup) this.fogGroup.visible = Boolean(this.fogEnabled);
     const discoveredSet = new Set(this.rooms.filter((r) => r.discovered).map((r) => r.id));
     const neighborSet = new Set();
     for (const e of this.edges) {
@@ -1619,11 +1653,19 @@ export class NavWorld3D {
       if (discoveredSet.has(e.b)) neighborSet.add(e.a);
     }
     for (const r of this.rooms) {
-      if (!r.group) continue;
       if (!this.fogEnabled) {
-        r.group.visible = true;
+        if (r.group) r.group.visible = true;
+        if (r.fogShroudMesh) r.fogShroudMesh.visible = false;
       } else {
-        r.group.visible = r.discovered || neighborSet.has(r.id);
+        const isNeighbor = neighborSet.has(r.id);
+        if (r.group) r.group.visible = r.discovered || isNeighbor;
+        const shroud = this._ensureRoomFogShroud(r);
+        if (r.discovered) {
+          shroud.visible = false;
+        } else {
+          shroud.visible = true;
+          shroud.material.opacity = isNeighbor ? 0.68 : 0.92;
+        }
       }
     }
   }

@@ -192,9 +192,19 @@ describe('ShowcasePbrEngine & Pure Gridless NavWorld3D', () => {
     assert.equal(g2.visible, false); // 2-hop distant room culled until closer
     assert.equal(world.isWorldPosVisible({ x: 60, y: 4, z: 0 }), false);
     assert.equal(world.isWorldPosVisible({ x: 0, y: 0, z: 0 }), true);
+    assert.equal(world.fogGroup.visible, true);
+    assert.equal(r0.fogShroudMesh.visible, false);
+    assert.equal(r1.fogShroudMesh.visible, true);
+    assert.equal(r2.fogShroudMesh.visible, true);
 
     world.setFogEnabled(false);
     assert.equal(world.isWorldPosVisible({ x: 120, y: 8, z: 0 }), true);
     assert.equal(g2.visible, true);
+    assert.equal(world.fogGroup.visible, false);
+    assert.equal(r1.fogShroudMesh.visible, false);
+
+    world.setFogEnabled(true);
+    assert.equal(world.fogGroup.visible, true);
+    assert.equal(r1.fogShroudMesh.visible, true);
   });
 });

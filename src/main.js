@@ -482,7 +482,7 @@ function enterDamageLabMode(playerKey = 'knight') {
   gameMode = 'TURN_BASED_COMBAT';
   inputMode = 'move';
   combatManager.startDamageLab(playerKey);
-  if (btnFowToggle) btnFowToggle.textContent = 'FoW: Off';
+  syncFowButtons(false);
   damageLabPanel.open();
 }
 
@@ -495,7 +495,7 @@ function exitDamageLabMode(reloadDungeon = false) {
   if (combatManager.damageLabMode) {
     combatManager.exitDamageLab();
     syncWorldMode('nav3d');
-    if (btnFowToggle) btnFowToggle.textContent = combatManager.fowDisabled ? 'FoW: Off' : 'FoW: On';
+    syncFowButtons(!combatManager.fowDisabled);
   }
   if (reloadDungeon) {
     restartBattle(hud.selectedRoom, hud.getMissionOptions(), 1);
@@ -1091,7 +1091,7 @@ function restartBattle(room, opts, wave = 1) {
   }
   hud.updatePouchPill(combatManager.expeditionPouch);
   minimap.revealAll = Boolean(combatManager.fowDisabled);
-  if (btnFowToggle) btnFowToggle.textContent = combatManager.fowDisabled ? 'FoW: Off' : 'FoW: On';
+  syncFowButtons(!combatManager.fowDisabled);
   hud.renderRelicPills(combatManager.runRelics.map(getRelicById).filter(Boolean));
   freeRoam.setUnits(playerUnits);
   patrolMgr.initPods(pods);
@@ -2242,6 +2242,7 @@ function toggleLayerView() {
 btnLayerView?.addEventListener('click', toggleLayerView);
 
 const btnFowToggle = document.getElementById('btn-fow-toggle');
+const btnFowTopbar = document.getElementById('btn-fow-topbar');
 function renderCombatMinimap() {
   const focus = combatManager.activeUnit || freeRoam.leader;
   const pos = focus
@@ -2254,15 +2255,25 @@ combatManager.onVisibilityChanged = () => {
   renderCombatMinimap();
 };
 
-function toggleFogOfWar() {
+function syncFowButtons(enabled) {
+  const txt = enabled ? 'FoW: On' : 'FoW: Off';
+  if (btnFowToggle) {
+    btnFowToggle.textContent = txt;
+    btnFowToggle.classList.toggle('is-active', !enabled);
+  }
+  if (btnFowTopbar) {
+    btnFowTopbar.textContent = txt;
+    btnFowTopbar.classList.toggle('is-active', !enabled);
+  }
+}
+
+function toggleFogOfWar(forceState = null) {
   if (gameMode === 'TOWN_HUB') return;
-  const next = !sceneCtrl.grid.fogEnabled;
+  const next = forceState !== null ? Boolean(forceState) : !sceneCtrl.grid.fogEnabled;
   sceneCtrl.grid.setFogEnabled(next);
   combatManager.fowDisabled = !next;
   minimap.revealAll = !next;
-  if (btnFowToggle) {
-    btnFowToggle.textContent = next ? 'FoW: On' : 'FoW: Off';
-  }
+  syncFowButtons(next);
   if (gameMode === 'AMBUSH_SETUP') {
     refreshAmbushVisibility();
   } else if (gameMode === 'FREE_ROAM') {
@@ -2279,7 +2290,8 @@ function toggleFogOfWar() {
     );
   }
 }
-btnFowToggle?.addEventListener('click', toggleFogOfWar);
+btnFowToggle?.addEventListener('click', () => toggleFogOfWar());
+btnFowTopbar?.addEventListener('click', () => toggleFogOfWar());
 
 const pbrStudioDrawer = document.getElementById('pbr-studio-drawer');
 const btnPbrStudio = document.getElementById('btn-pbr-studio');
@@ -2768,6 +2780,7 @@ if (typeof window !== 'undefined') {
       refreshFreeRoamHud();
     },
     toggleDebug: (val) => (val === undefined ? debugOverlay?.toggle() : debugOverlay?.setEnabled(Boolean(val))),
+    toggleFogOfWar: (val) => toggleFogOfWar(val),
     setTexturesEnabled: (val) => setTexturesEnabled(val === undefined ? !texturesEnabled : val),
     selectActionMode: (mode) => selectMode(mode),
     startCombatNow: async (opening = 'PREEMPTIVE', skipOverwatch = true) => {
